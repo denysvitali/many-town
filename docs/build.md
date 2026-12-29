@@ -25,6 +25,7 @@ Read all of it first. It was written before any code ran against a real project,
 
 - **Licences:** code MIT, map data ODbL 1.0, contributed models CC0 or CC BY 4.0.
 - **Blend features, not cities.** Projects are taken apart into buildings and facts. Ten versions of a church compete, the best is shown and the others are kept.
+- **many-town makes the map, fsdviz shows it.** Everything that builds the map lives here. fsdviz is only a visualizer and uses the one global map published here.
 - **Terrain and streets come from one compiler** for the whole world. Projects contribute facts about them, never meshes. That is what avoids seams.
 - **One renderer and one material library.** Packages say what a surface is ("brick, this red"), never how to shade it. Local character comes in as data and rules, so that the world is consistent without every town looking the same.
 - **Joining is a pull request here.** It adds `towns/<place>.toml`: the author's public package repository and a commit. Updating changes the commit, leaving deletes the file. Only our own packages may name a `branch` instead and are followed without a review. The models themselves never enter this repository: git can't forget, and a rights complaint must be able to delete them for real.
@@ -107,7 +108,7 @@ Also build a synthetic town as a permanent test: the same building from five aut
 
 ### 4. One home for the map
 
-Move fsdviz's `crates/`, `proto/`, `regions/`, map assets and map workflows here with their history. fsdviz then uses `map-format`, `map-runtime` and `map-render` at a pinned version, and its own landmarks come in as a package like everybody else's. Ask me before you begin: the files need the new licence, and a car depends on fsdviz's build.
+**Decided, and next.** Move everything of fsdviz that builds the map here with its history: `map-builder` and the crates it needs, `proto/`, `regions/`, map assets and map workflows. fsdviz stays the visualizer: it reads the `maps` release of this repository, and takes shared crates such as `map-format` from here at a pinned version. Its own landmarks come in as a package like everybody else's. Until then `world.yml` compiles fsdviz's builder and lays our regions over its map; both end with the move. Settle first: the licence of the files. A car depends on fsdviz's build, so switch it over last.
 
 **Done when** all checks in both repositories pass, the replay and the car's build look and behave as before, and no code exists twice.
 

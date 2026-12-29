@@ -8,7 +8,7 @@ One open 3D map, merged from projects that already exist and brought by their au
 - `crates/map-page` — the live map behind the home page: a tour until the visitor takes the controls, in Rust around fsdviz's `map-explorer`, taken at a pinned commit. It reads the map that fsdviz publishes. When that changes its format, raise the commit.
 - `docs/build.md` — what to build, in which order. `docs/design.md` — why.
 
-All code is Rust. Crates follow fsdviz's workspace, whose map platform moves here in milestone 4.
+All code is Rust, the visualizer above all. JavaScript only starts it: the loader in `index.html` and `decoder.js`. Crates follow fsdviz's workspace, whose map platform moves here in milestone 4.
 
 Checks: `mise install`, then `mise exec -- cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. CI runs the same, lints `map-page` for wasm32 and publishes the site from `main`. For a change of the site look at the title, the text below it and the controls, wide and on a phone. Trials on other projects stay outside this checkout and are never published.
 

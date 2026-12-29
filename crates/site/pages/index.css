@@ -13,17 +13,30 @@ h1 { margin:0 0 20px; font-size:clamp(44px,6.4vw,80px); font-weight:800; letter-
 h2 { margin:0 0 24px; font-size:clamp(28px,3.2vw,38px); font-weight:750; letter-spacing:-.015em; }
 h3 { margin:0 0 6px; font-size:21px; font-weight:700; }
 p,ul,ol,dl,dd { margin:0; }
-/* The live map behind everything. A plain sky shows until it has loaded. */
-#stage { position:fixed; inset:0; background:linear-gradient(#5b8fc0,#b9cfe2 60%,#8fa58f); user-select:none; -webkit-user-select:none; cursor:grab; }
+/* Behind everything first the recorded tour, then the live map. */
+#film,#stage { position:fixed; inset:0; width:100%; height:100%; }
+#film { object-fit:cover; background:linear-gradient(#5b8fc0,#b9cfe2 60%,#8fa58f); }
+#stage { user-select:none; -webkit-user-select:none; }
 #stage canvas { display:block; width:100%; height:100%; opacity:0; transition:opacity .5s; }
+.shown #stage { background:#0d1722; cursor:grab; transition:background 0s .6s; }
 .shown #stage canvas { opacity:1; }
 .dim #stage canvas { opacity:0; }
-.dim #stage { background:#0d1722; }
+/* Loading: a line below the title, and the middle of the window for whoever is waiting to explore. */
+#loading { display:none; position:fixed; z-index:2; inset:auto 0 0; }
+.loading:not(.shown) #loading { display:block; }
+progress { display:block; width:100%; height:5px; border:0; appearance:none; -webkit-appearance:none; background:#ffffff40; }
+progress::-webkit-progress-bar { background:none; }
+progress::-webkit-progress-value { background:#fff; transition:width .3s; }
+progress::-moz-progress-bar { background:#fff; }
+.exploring:not(.shown) #loading { inset:calc(50% - 4px) auto auto 50%; width:min(360px,72vw); transform:translateX(-50%); border-radius:4px; overflow:hidden; }
+.exploring:not(.shown) #loading progress { height:8px; background:#101b28c0; }
+.exploring:not(.shown) #where { inset:calc(50% + 20px) auto auto 50%; transform:translateX(-50%); }
+.recorded .explore { display:none; }
 header { position:absolute; z-index:2; inset:0 0 auto; display:flex; align-items:center; justify-content:space-between; padding:22px clamp(20px,4vw,56px); color:#fff; pointer-events:none; }
 header > * { pointer-events:auto; }
 header nav { display:flex; gap:8px; }
-header nav a { padding:9px 15px 6px; border-radius:8px; background:#101b28b8; color:inherit; font-weight:600; text-decoration:none; }
-header nav a:hover { text-decoration:underline; }
+header nav :is(a,button) { padding:9px 15px 6px; border:0; border-radius:8px; background:#101b28b8; color:inherit; font:600 18px/1.55 Overpass,system-ui,sans-serif; text-decoration:none; }
+header nav :is(a,button):hover { text-decoration:underline; }
 .sign { padding:10px 17px 6px; border-radius:8px; background:var(--sign); box-shadow:inset 0 0 0 2px var(--sign),inset 0 0 0 4px #fff; color:#fff; font-size:21px; font-weight:750; text-decoration:none; }
 section { padding:56px 0; }
 main { position:relative; z-index:1; pointer-events:none; }
@@ -37,6 +50,8 @@ button,.button { display:inline-block; padding:13px 22px 10px; border:2px solid 
 button:hover { background:#083b7a; border-color:#083b7a; }
 .button { border-color:var(--line); background:none; color:var(--ink); }
 .button:hover { border-color:var(--ink); }
+.hero .explore { border-color:#fff; background:#fff; color:#0b4c9c; }
+.hero .explore:hover { border-color:#dbe8f6; background:#dbe8f6; }
 button.quiet { border-color:#ffffffb0; background:#101b2899; }
 button.quiet:hover { border-color:#fff; background:#101b28e0; }
 .steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:32px; padding:0; list-style:none; counter-reset:step; }
@@ -62,6 +77,7 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
   section { padding:40px 0; }
   .hero { padding-bottom:76px; background:linear-gradient(0deg,#08111bf0 10%,#08111b99 48%,#08111b00 80%); }
   .hero p { font-size:18px; }
+  header nav .explore { display:none; }
   .steps { grid-template-columns:minmax(0,1fr); gap:26px; }
   .steps li { display:grid; grid-template-columns:44px 1fr; }
   .steps li::before { grid-row:1/3; margin:0; padding:0; border:0; color:var(--link); }
@@ -74,7 +90,7 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 
 /* Whoever takes the controls has the whole window. The rest is fsdviz's explorer. */
 #controls { display:none; }
-.exploring #controls { display:block; }
+.exploring.shown #controls { display:block; }
 .exploring { overflow:hidden; }
 .exploring :is(main,header nav) { display:none; }
 .exploring header { padding:12px; }

@@ -33,11 +33,14 @@ fn main() -> Result<()> {
         fs::copy(pages.join(name), assets.join(name))?;
     }
 
+    // For the progress bar: a compressed download doesn't say its length.
+    let size = fs::metadata(&binary)?.len();
     let folder = hash(&assets)?;
     let dist = root.join("dist");
     empty(&dist)?;
     fs::rename(&assets, dist.join(&folder))?;
     let page = fs::read_to_string(pages.join("index.html"))?;
+    let page = page.replace("{{wasm}}", &size.to_string());
     fs::write(dist.join("index.html"), page.replace("{{assets}}", &folder).replace("{{prompt}}", &escape(&prompt)))?;
     fs::write(dist.join("join.md"), &prompt)?;
     fs::write(dist.join("llms.txt"), LLMS)?;

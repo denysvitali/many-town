@@ -13,11 +13,14 @@
 <link rel="stylesheet" href="{{assets}}/index.css">
 </head>
 <body>
+<!-- The tour as a recording, until the live map has loaded or if it can't. -->
+<video id="film" autoplay muted loop playsinline disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
 <div id="stage"></div>
+<div id="loading"><progress id="progress" value="0" aria-label="The live map is loading"></progress></div>
 
 <header>
   <a class="sign" href="./">many.town</a>
-  <nav><a href="#join">How to join</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
+  <nav><button class="explore" type="button">Explore</button><a href="#join">How to join</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
 </header>
 
 <!-- For those who took the controls. The layout is that of fsdviz's explorer. -->
@@ -75,8 +78,8 @@
   <h1>Many towns.<br>One Earth.</h1>
   <p>Built your town in 3D with an AI agent? Paste one prompt into that project, and your agent gets it ready for this map, with your name on every building.</p>
   <p class="actions">
-    <button class="copy" type="button">Copy the prompt</button>
-    <button id="take" class="quiet" type="button">Take the controls</button>
+    <button class="explore" type="button">Explore the map</button>
+    <button class="copy quiet" type="button">Bring your town</button>
   </p>
 </section>
 
@@ -139,6 +142,7 @@
 <section class="state">
   <h2>Where this stands</h2>
   <p>This is early. The prompt is being tested on real projects, and it may still change. The map above shows the base it will all stand on: streets, terrain and buildings of Zürich, Lugano and southern Ticino, compiled from open data by <a href="https://github.com/denysvitali/fsdviz">fsdviz</a>. No town that joined by prompt is in it yet, because the step that merges them is being built now.</p>
+  <p class="actions"><button class="explore" type="button">Explore the map</button></p>
 </section>
 
 <section id="prompt">
@@ -153,33 +157,66 @@
 </main>
 
 <p id="copied" role="status"></p>
-<script>
-  // Too little to load WebAssembly for.
-  const [prompt, copied] = [document.querySelector("#prompt pre"), document.getElementById("copied")];
+<script type="module">
+  // Shown before any WebAssembly is there, so this part is not Rust.
+  const find = (id) => document.getElementById(id);
+  const [state, bar, where, film, copied] = [document.body.classList, find("progress"), find("where"), find("film"), find("copied")];
+  const prompt = document.querySelector("#prompt pre");
   for (const button of document.querySelectorAll(".copy")) button.onclick = async () => {
     try {
       await navigator.clipboard.writeText(prompt.textContent);
-      copied.textContent = "Copied. Now paste it into your agent.";
+      copied.textContent = "Prompt copied. Paste it into your agent, inside your project.";
     } catch {
       getSelection().selectAllChildren(prompt);
       prompt.scrollIntoView();
       copied.textContent = "Selected. Copy it with Ctrl or ⌘ and C.";
     }
-    setTimeout(() => (copied.textContent = ""), 4000);
+    setTimeout(() => (copied.textContent = ""), 5000);
   };
-</script>
-<script type="module">
-  const folder = new URL("{{assets}}/", document.baseURI).href;
-  try {
-    const page = await import(folder + "page.js");
-    await page.default();
+
+  let map;
+  async function load() {
+    state.add("loading");
+    where.textContent = "Loading the map…";
+    const folder = new URL("{{assets}}/", document.baseURI).href;
+    const [page, wasm] = await Promise.all([import(folder + "page.js"), fetch(folder + "page_bg.wasm")]);
+    if (!wasm.ok) throw Error(`${wasm.url}: ${wasm.status}`);
+    let seen = 0;
+    const counted = wasm.body.pipeThrough(new TransformStream({
+      transform(part, out) {
+        seen += part.length;
+        bar.value = (0.45 * seen) / {{wasm}};
+        out.enqueue(part);
+      },
+    }));
+    await page.default({ module_or_path: new Response(counted, { headers: { "content-type": "application/wasm" } }) });
     await page.start(page.Explorer, folder);
-  } catch (error) {
-    // The sky and the instructions remain.
-    const message = document.getElementById("where");
-    message.textContent = "The 3D view can't run in this browser.";
-    throw error;
   }
+  const start = () => (map ??= load().catch((error) => {
+    state.remove("loading", "exploring", "shown");
+    state.add("recorded");
+    where.textContent = "The live map can't run in this browser.";
+    throw error;
+  }));
+
+  for (const button of document.querySelectorAll(".explore")) button.onclick = () => {
+    if (state.contains("recorded")) return;
+    state.add("exploring");
+    scrollTo(0, 0);
+    dispatchEvent(new Event("explore"));
+    start();
+  };
+
+  /** Whether the live tour would run smoothly here, on a graphics card. */
+  function smooth() {
+    const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    return !!gl;
+  }
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) film.pause();
+  // A link to a place on the map.
+  if (/^#-?\d/.test(location.hash)) state.add("exploring");
+  if (state.contains("exploring") || (smooth() && !navigator.connection?.saveData)) start();
 </script>
 </body>
 </html>

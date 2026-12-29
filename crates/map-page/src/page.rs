@@ -4,19 +4,22 @@ use js_sys::{Array, Reflect, Uint8Array};
 use map_explorer as _;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
-use std::fmt::Display;
 use wasm_bindgen::{prelude::*, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
     AddEventListenerOptions, Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlElement, HtmlInputElement,
-    HtmlOptionElement, HtmlSelectElement, KeyboardEvent, MouseEvent, PointerEvent, Response, WheelEvent, Window,
-    Worker, WorkerOptions, WorkerType,
+    HtmlMediaElement, HtmlOptionElement, HtmlProgressElement, HtmlSelectElement, KeyboardEvent, MouseEvent,
+    PointerEvent, Response, WheelEvent, Window, Worker, WorkerOptions, WorkerType,
 };
 
 /// fsdviz publishes the base map. GitHub Pages lets every site read it.
 const MAPS: &str = "https://denysvitali.github.io/fsdviz/maps/";
 /// Where the tour begins: above the Limmat in Zürich, along the river.
 const START: &str = "#47.3672000,8.5440000,500,345,-22";
+/// The share of loading that is done once the pictures are there, and once the
+/// graphics are ready.
+const PICTURES_DONE: f64 = 0.55;
+const READY: f64 = 0.65;
 /// The tour is one long ride. For each part the metres above the street (0.1
 /// for the seat of a car), the light and how many seconds it takes.
 const TOUR: [(f64, &str, f64); 6] = [
@@ -143,7 +146,7 @@ struct Page {
     introduced: bool,
     /// Whether a ride goes on that nobody has stopped.
     riding: bool,
-    /// Until the visitor takes the controls.
+    /// Until the visitor explores.
     tour: Option<Tour>,
 }
 
@@ -415,11 +418,15 @@ impl Page {
         }
         // Nothing half made: bare land would look like a broken map.
         if s.shown() {
-            body().class_list().add_1("shown").expect("a class");
-        } else if self.tour.is_some() {
-            line = "Loading Zürich…".into();
+            if !body().class_list().contains("shown") {
+                body().class_list().add_1("shown").expect("a class");
+                find::<HtmlMediaElement>("film").pause().ok();
+            }
+        } else {
+            line = "Loading the map…".into();
             if s.needed() > 0 {
-                line += &format!(" {} of {} tiles", s.loaded(), s.needed());
+                line = format!("Loading the map, {} of {} tiles", s.loaded(), s.needed());
+                progress(READY + (1.0 - READY) * f64::from(s.loaded()) / f64::from(s.needed()));
             }
         }
         find::<Element>("where").set_text_content(Some(&line));
@@ -485,7 +492,11 @@ fn tick(time: f64) {
     });
     if let Some(link) = lost {
         // A lost graphics device takes its canvas along.
-        spawn_local(open(link));
+        spawn_local(async move {
+            if open(link).await.is_err() {
+                say("The map stopped. Reload the page to go on.");
+            }
+        });
     }
     if again {
         wake();
@@ -503,6 +514,12 @@ fn dim(on: bool) {
 
 fn calm() -> bool {
     window().match_media("(prefers-reduced-motion: reduce)").ok().flatten().is_some_and(|m| m.matches())
+}
+
+/// How far loading is, 0 to 1. The page itself fills the first part while it
+/// fetches this module.
+fn progress(share: f64) {
+    find::<HtmlProgressElement>("progress").set_value(share);
 }
 
 /// Whether the address leads to a place on the map, not to a part of the page.
@@ -530,12 +547,7 @@ fn on_screen([x, y]: Point) -> Point {
     [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0]
 }
 
-fn fail(e: impl Display) {
-    find::<Element>("where").set_text_content(None);
-    say(&format!("The map can't be shown here: {e}"));
-}
-
-async fn open(link: String) {
+async fn open(link: String) -> Result<(), JsValue> {
     let (class, worker, pictures, sharp) = {
         let Some(parts) = PAGE.with_borrow(|page| {
             let page = page.as_ref()?;
@@ -544,7 +556,7 @@ async fn open(link: String) {
             let worker = Worker::new_with_options(&format!("{}decoder.js", page.assets), &options).ok()?;
             Some((page.class.clone().unchecked_into::<Class>(), worker, page.pictures.clone(), page.sharp))
         }) else {
-            return fail("no worker could be started");
+            return Err("no worker could be started".into());
         };
         parts
     };
@@ -560,6 +572,7 @@ async fn open(link: String) {
             view.set_light(&find::<HtmlSelectElement>("light").value());
             PAGE.with_borrow_mut(|page| {
                 if let Some(page) = page {
+                    progress(READY);
                     if view.status().software() {
                         page.sharp = page.sharp.min(0.75);
                     }
@@ -568,8 +581,9 @@ async fn open(link: String) {
                 }
             });
             wake();
+            Ok(())
         }
-        Err(e) => fail(e.as_string().unwrap_or_else(|| format!("{e:?}"))),
+        Err(e) => Err(e),
     }
 }
 
@@ -590,10 +604,7 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
         wasm_bindgen_futures::future_to_promise(async move { fetch(&url).await.map(Into::into) })
     });
     for load in loads {
-        match JsFuture::from(load).await {
-            Ok(picture) => pictures.push(&picture),
-            Err(e) => return Err(e),
-        };
+        pictures.push(&JsFuture::from(load).await?);
     }
     PAGE.set(Some(Page {
         class,
@@ -614,16 +625,14 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
         said: 0.0,
         introduced: false,
         riding: false,
-        tour: linked().is_none().then(Tour::default),
+        // The button may have been pressed while this was loading.
+        tour: (!body().class_list().contains("exploring")).then(Tour::default),
     }));
+    progress(PICTURES_DONE);
     pointers();
     keys();
     buttons();
-    if linked().is_some() {
-        body().class_list().add_1("exploring")?;
-    }
-    open(linked().unwrap_or_else(|| START.into())).await;
-    Ok(())
+    open(linked().unwrap_or_else(|| START.into())).await
 }
 
 fn pointers() {
@@ -810,7 +819,7 @@ fn buttons() {
             p.mention(if copied.is_ok() { "Link copied" } else { "The address bar has the link" });
         });
     });
-    on(&find::<EventTarget>("take"), "click", |_: Event| with(|p, _| p.take_over()));
+    on(&window(), "explore", |_: Event| with(|p, _| p.take_over()));
     on(&window(), "scroll", |_: Event| wake());
     on(&window(), "hashchange", |_: Event| {
         if let Some(place) = linked() {

@@ -245,7 +245,12 @@ jobs:
             tar -C "${file%.tar}" -xf "$file"
             rm "$file"
           done
-          ./map-builder merge in/region-*/maps --store maps | tee -a "$GITHUB_STEP_SUMMARY"
+          # Packages don't cover all of the live map yet: begin with fsdviz's, then lay ours over it.
+          # Its ch-ticino-south has the tiles of our smaller ch-lugano, and no tile may come twice.
+          mkdir base
+          curl -fsSL --retry 6 --retry-all-errors https://github.com/denysvitali/fsdviz/releases/download/maps/site.tar | tar -C base -x maps
+          ./map-builder merge base/maps in/region-*/maps --drop ch-lugano --store maps | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -r base
           ./map-builder prune 2 --store maps
           ./map-builder validate --store maps
           bash maps-release.sh publish

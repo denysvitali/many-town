@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 const MAX_RENDER_OBJECTS: usize = 64;
 const MAX_CITIES: usize = 8;
 const CLUSTER_METRES: f64 = 2_000.0;
+const PORTRAIT: [u32; 2] = [480, 320];
+/// Degrees from south towards east, and up from the horizon.
+pub const PORTRAIT_FROM: [f64; 2] = [34.0, 26.0];
 const CARD_W: u32 = 880;
 const CARD_H: u32 = 440;
 const CITY_W: u32 = 1440;
@@ -75,6 +78,16 @@ pub fn render_glb_file(glb_path: &Path, out: &Path) -> Result<RenderSummary, Str
     };
     card.save_png(&dest)?;
     Ok(RenderSummary { images: vec![dest], objects: 1, cities: 0, skipped: 0 })
+}
+
+/// A picture of one object without any text, from the south-east as [`PORTRAIT_FROM`] says.
+pub fn portrait(shape: &glb::Shape, heading: f64, path: &Path) -> Result<(), String> {
+    let placed = place_model_local(&shape.triangles, heading, [0.0, 0.0], 0.0);
+    let mut canvas = Canvas::new(PORTRAIT[0] * 2, PORTRAIT[1] * 2, [0; 3]);
+    canvas.fill_sky();
+    let [azimuth, elevation] = PORTRAIT_FROM;
+    render_scene_3d(&mut canvas, &placed, &shape.paints, &[], azimuth, elevation, true);
+    canvas.downsample_2x().save_png(path)
 }
 
 struct LoadedFeature {

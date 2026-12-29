@@ -1,5 +1,6 @@
 use flate2::{write::GzEncoder, Compression};
 use map_package::blend::{blend, PackageInput};
+use map_package::catalogue;
 use map_package::compile::plan_world;
 use map_package::geo::Plane;
 use map_package::towns::{discover, parse_decisions, parse_town, unpack_tar_gz, Pin};
@@ -473,4 +474,48 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
     assert!(catalog.contains("way: [9000000000000]"), "{catalog}");
     assert!(!catalog.contains("way: [77]"), "{catalog}");
+}
+
+#[test]
+fn the_catalogue_names_each_object_and_where_to_see_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plane = Plane::new(AT[0], AT[1]);
+    let feature = |id: &str, file: &str, cx: f64, base: Value| {
+        let at = plane.degrees(cx, 0.0);
+        json!({
+            "id": id, "kind": "building", "at": at, "outline": rect_outline(&plane, cx, 0.0, 20.0, 10.0), "outline_source": "osm",
+            "model": { "file": file, "at": at, "heading": 0, "base": base, "licence": "CC0-1.0", "evidence": "inferred", "source": "me" },
+        })
+    };
+    let files = ["models/ch/zh/zurich/town-hall.glb", "models/ch/ti/lugano/town-hall.glb"];
+    let features = [
+        feature("a", files[0], 0.0, json!({ "height": 410.0, "datum": "LN02" })),
+        feature("b", files[1], 60.0, json!("ground")),
+    ];
+    let models = files.map(|f| (f, rect_glb(20.0, 10.0, 12.0)));
+    let pkg = write_pkg(tmp.path(), "ch", "Ann", &features, &models);
+    let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
+
+    let out = tmp.path().join("out");
+    assert!(catalogue::write(&blended, &BTreeMap::new(), &out).is_err(), "nobody knows where the package came from");
+    let towns = json!([{ "id": "ch", "repository": "https://github.com/ann/town", "commit": "abc" }]);
+    assert_eq!(catalogue::write(&blended, &catalogue::origins(&towns).unwrap(), &out).unwrap(), 2);
+
+    let list: Value = serde_json::from_slice(&fs::read(out.join("objects.json")).unwrap()).unwrap();
+    let ids: Vec<_> = [0, 1].map(|i| list[i]["id"].as_str().unwrap()).into();
+    assert_eq!(ids, ["town-hall", "town-hall-2"]);
+    let first = list.as_array().unwrap().iter().find(|o| o["place"] == "zurich").unwrap();
+    assert_eq!(first["name"], "Town hall");
+    assert_eq!(first["size"], json!([20.0, 10.0, 12.0]));
+    assert_eq!(first["model"], "https://raw.githubusercontent.com/ann/town/abc/models/ch/zh/zurich/town-hall.glb");
+    for object in list.as_array().unwrap() {
+        assert!(out.join(format!("objects/{}.png", object["id"].as_str().unwrap())).is_file());
+        // South-east of it, looking down at it. The one without a height stands on its neighbour's.
+        let link: Vec<f64> =
+            object["link"].as_str().unwrap()[1..].split(',').map(|n| n.parse().unwrap()).collect::<Vec<_>>();
+        let [e, n] =
+            Plane::new(object["at"][0].as_f64().unwrap(), object["at"][1].as_f64().unwrap()).metres(link[0], link[1]);
+        assert!(e > 10.0 && n < -10.0 && link[2] > 422.0 && link[2] < 460.0, "{link:?}");
+        assert_eq!(link[3..], [326.0, -26.0]);
+    }
 }

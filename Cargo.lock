@@ -744,6 +744,7 @@ dependencies = [
 name = "map-package"
 version = "0.1.0"
 dependencies = [
+ "png",
  "regex-lite",
  "serde_json",
  "tempfile",

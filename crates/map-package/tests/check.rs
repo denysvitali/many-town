@@ -292,3 +292,56 @@ fn refuses_foreign_files() {
         |f| std::os::unix::fs::symlink("/etc/passwd", f.join("models/x.glb")).unwrap(),
     );
 }
+
+#[test]
+fn renders_package_and_standalone_glb_to_png() {
+    let pkg = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    Package::new().write(pkg.path());
+
+    let summary = map_package::render(pkg.path(), out.path()).unwrap();
+    assert_eq!((summary.objects, summary.cities, summary.skipped), (1, 1, 0));
+    for rel in ["city.png", "objects.png", "objects/hall.png"] {
+        let bytes = fs::read(out.path().join(rel)).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{rel} is not a PNG");
+        assert!(bytes.len() > 1000, "{rel} looks empty ({} bytes)", bytes.len());
+    }
+
+    // Standalone GLB rendering
+    let single = out.path().join("single.png");
+    let one = map_package::render(&pkg.path().join("models/hall.glb"), &single).unwrap();
+    assert_eq!((one.objects, one.cities), (1, 0));
+    assert!(fs::read(&single).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[test]
+fn splits_distant_towns_into_separate_city_views() {
+    let pkg = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut p = Package::new();
+    let lugano = [46.005, 8.952];
+    let second_ring = [[-10.0, -5.0], [10.0, -5.0], [10.0, 5.0], [-10.0, 5.0]]
+        .map(|[x, y]| Plane::new(lugano[0], lugano[1]).degrees(x, y));
+    p.more = json!({
+        "id": "lugano-box", "kind": "building", "at": lugano,
+        "outline": second_ring, "outline_source": "osm",
+        "claims": [{ "property": "name", "value": "Lugano", "evidence": "mapped", "source": "osm" }],
+    })
+    .to_string();
+    p.write(pkg.path());
+
+    let summary = map_package::render(pkg.path(), out.path()).unwrap();
+    assert_eq!((summary.objects, summary.cities), (1, 2));
+    assert!(out.path().join("city-1.png").is_file());
+    assert!(out.path().join("city-2.png").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn render_refuses_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("evil.glb");
+    std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+    let err = map_package::render(&link, dir.path()).unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+}

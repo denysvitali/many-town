@@ -6,6 +6,8 @@
 mod check;
 pub mod geo;
 pub mod glb;
+pub mod render;
 pub mod rules;
 
 pub use check::{check, Report, Summary};
+pub use render::{render, RenderSummary};

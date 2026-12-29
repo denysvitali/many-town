@@ -1,5 +1,5 @@
 use map_package::blend::{blend, PackageInput};
-use map_package::compile::plan_world;
+use map_package::compile::{needed_extracts, plan_world};
 use map_package::rules::MATERIALS;
 use map_package::towns::{discover, parse_decisions, unpack_tar_gz};
 use map_package::{check, render};
@@ -25,6 +25,7 @@ fn main() -> ExitCode {
         ["towns"] => run_towns("."),
         ["towns", root] => run_towns(root),
         ["unpack", archive, out] => run_unpack(archive, out),
+        ["extracts", packages_dir, geofabrik_json] => run_extracts(packages_dir, geofabrik_json),
         ["plan", packages_dir, geofabrik_json, md5s_json, out_dir] => {
             run_plan(packages_dir, geofabrik_json, md5s_json, None, out_dir)
         }
@@ -38,6 +39,7 @@ fn main() -> ExitCode {
                  many-town materials                   lists the shared materials\n\
                  many-town towns [root]                discovers and checks towns/**/*.toml\n\
                  many-town unpack <tar.gz> <out>       unpacks a package archive safely\n\
+                 many-town extracts <pkgs> <index.json>  lists the OSM extracts a plan needs\n\
                  many-town plan <pkgs> <index.json> <md5.json> [--decisions <file>] <out>"
             );
             ExitCode::from(u8::from(!args.is_empty()))
@@ -138,6 +140,29 @@ fn collect_package_dirs(base: &Path, prefix: &str, out: &mut Vec<PackageInput>) 
         }
     }
     Ok(())
+}
+
+fn run_extracts(packages_dir: &str, geofabrik_json: &str) -> ExitCode {
+    let mut pkgs = Vec::new();
+    if let Err(e) = collect_package_dirs(Path::new(packages_dir), "", &mut pkgs) {
+        return fail(&e);
+    }
+    let index: Value = match fs::read(geofabrik_json)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+    {
+        Ok(v) => v,
+        Err(e) => return fail(&format!("{geofabrik_json}: {e}")),
+    };
+    match blend(&pkgs, &BTreeMap::new()).and_then(|b| needed_extracts(&b, &index)) {
+        Ok(urls) => {
+            for url in urls {
+                println!("{url}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
 }
 
 fn run_plan(

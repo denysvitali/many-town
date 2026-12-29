@@ -337,6 +337,13 @@ pub fn plan_world(
     Ok(plan)
 }
 
+/// The Geofabrik extracts [`plan_world`] will need, so that their checksums can be fetched first.
+pub fn needed_extracts(blended: &BlendResult, geofabrik_index: &Value) -> Result<Vec<String>, String> {
+    let extracts = parse_geofabrik_index(geofabrik_index);
+    let urls: BTreeSet<String> = build_clusters(&blended.features, &extracts)?.into_iter().map(|c| c.pbf_url).collect();
+    Ok(urls.into_iter().collect())
+}
+
 struct Cluster {
     id: String,
     place_slug: String,

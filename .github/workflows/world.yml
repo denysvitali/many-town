@@ -1,0 +1,251 @@
+# The whole map, from every package in towns/. See docs/build.md.
+#
+#   plan    discover towns/**/*.toml, fetch each pinned commit, check it, blend
+#           all packages and plan regions (many-town plan)
+#   build   compile fsdviz's map-builder at the commit map-page uses
+#   region  one job per planned region (or part of one)
+#   publish merge the regions into one snapshot and move the `maps` release
+#
+# Packages are hostile input: plan has a read-only token and no secrets, and
+# only checked files (manifest, features, GLBs) ever leave it. Pull requests run
+# plan alone. The site still deploys fsdviz's map until the base map is here too.
+name: World map
+
+on:
+  push:
+    branches: [main]
+    paths: ["towns/**", "decisions.toml", "crates/map-package/**", ".github/workflows/world.yml"]
+  pull_request:
+    paths: ["towns/**", "decisions.toml", "crates/map-package/**", ".github/workflows/world.yml"]
+  schedule:
+    # Packages change in their own repositories: look again every Monday.
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: world-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      extracts: ${{ steps.plan.outputs.extracts }}
+      rev: ${{ steps.plan.outputs.rev }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --release -p map-package --bin many-town
+      - id: plan
+        run: |
+          set -euo pipefail
+          many=target/release/many-town
+          mkdir -p dl pkgs
+          # Discover and fetch. One bad package must not stop the world.
+          $many towns . | jq -r '.[] | [.id, .repository, .commit] | @tsv' | while IFS=$'\t' read -r id repo sha; do
+            echo "::group::$id ($repo@${sha:0:7})"
+            file="dl/${id//\//_}.tar.gz"
+            if ! curl -fsSL --retry 4 --max-filesize 524288000 -o "$file" "${repo/github.com/codeload.github.com}/tar.gz/$sha"; then
+              echo "::warning title=$id::could not download $repo at $sha"
+            elif ! $many unpack "$file" "pkgs/$id"; then
+              echo "::warning title=$id::could not unpack $repo at $sha"
+            elif ! $many check "pkgs/$id"; then
+              echo "::warning title=$id::package failed its check and is left out"
+              rm -rf "pkgs/$id"
+            fi
+            echo "::endgroup::"
+          done
+          # What to download: the index, and the checksum of each extract used.
+          curl -fsSL --retry 4 -o geofabrik.json https://download.geofabrik.de/index-v1.json
+          $many extracts pkgs geofabrik.json > extracts.txt
+          cat extracts.txt
+          while read -r url; do
+            echo "$url $(curl -fsSL --retry 4 "$url.md5" | cut -d' ' -f1)"
+          done < extracts.txt | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' > md5.json
+          $many plan pkgs geofabrik.json md5.json --decisions decisions.toml world > /dev/null
+          jq . world/blend-report.json | head -n 60
+          {
+            echo "jobs=$(jq -c .jobs world/plan.json)"
+            echo "extracts=$(jq -r '[.extracts[] | "\(.md5) \(.url)"] | join(";")' world/plan.json)"
+            # The compiler is fsdviz's, at the commit the map page reads its tiles with.
+            echo "rev=$(grep -oP 'rev = "\K[0-9a-f]{40}' crates/map-page/Cargo.toml)"
+          } | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "### World plan"
+            jq -r '"\(.regions | length) regions, \(.landmarks) landmarks, \(.overlays) overlays, \(.jobs | length) jobs"' world/plan.json
+            jq -r '.ambiguous[] | "- ambiguous: \(.key): \(.detail)"' world/blend-report.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: world
+          path: world
+          retention-days: 5
+
+  build:
+    needs: plan
+    if: github.event_name != 'pull_request' && needs.plan.outputs.jobs != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: denysvitali/fsdviz
+          ref: ${{ needs.plan.outputs.rev }}
+          path: fsdviz
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          working_directory: fsdviz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fsdviz
+      - run: cargo build --locked --release -p map-builder
+        working-directory: fsdviz
+      - run: cp fsdviz/scripts/maps-release.sh fsdviz/target/release/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: map-builder
+          path: |
+            fsdviz/target/release/map-builder
+            fsdviz/target/release/maps-release.sh
+          retention-days: 5
+
+  # One download for all jobs, which would otherwise ask for it at once.
+  extracts:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - &extracts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .maps/osm
+          key: osm-${{ needs.plan.outputs.extracts }}
+      - env:
+          EXTRACTS: ${{ needs.plan.outputs.extracts }}
+        run: |
+          mkdir -p .maps/osm && cd .maps/osm
+          tr ';' '\n' <<< "$EXTRACTS" | while read -r md5 url; do
+            file="${url##*/}"
+            echo "$md5  $file" | md5sum --check --status 2>/dev/null && continue
+            curl -fsSL --retry 10 --retry-all-errors --retry-max-time 1800 -o "$file" "$url"
+            echo "$md5  $file" | md5sum --check
+          done
+
+  region:
+    needs: [plan, build, extracts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    env:
+      REGION: ${{ matrix.region }}
+      FSDVIZ_MAP_CACHE: ${{ github.workspace }}/.maps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: denysvitali/fsdviz
+          ref: ${{ needs.plan.outputs.rev }}
+          path: fsdviz
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: map-builder
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: world
+          path: world
+      - *extracts
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .maps
+            !.maps/osm
+            !.maps/photo
+            !.maps/registers
+          key: world-${{ matrix.region }}-${{ github.run_id }}
+          restore-keys: world-${{ matrix.region }}-
+      - name: Put the planned regions, landmarks and overlays where the builder looks
+        run: |
+          set -euo pipefail
+          cp -r world/regions/. fsdviz/regions/
+          # Landmarks come from packages only: the catalogue is replaced, not extended.
+          rm -f fsdviz/assets/landmarks/catalog.textproto
+          cp -r world/assets/landmarks/. fsdviz/assets/landmarks/
+          # Pinned by checksum, so the builder never needs to download them.
+          cp world/osm/*.osm.pbf .maps/osm/
+      - run: |
+          set -euo pipefail
+          chmod +x bin/map-builder
+          cd fsdviz
+          builder=../bin/map-builder
+          for pause in 60 300 0; do
+            $builder fetch "$REGION" 2>&1 | sed -u "s|^Without |::warning title=$REGION::&|" && break
+            [ "$pause" -gt 0 ] && sleep "$pause" || exit 1
+          done
+          $builder build "$REGION"
+          $builder validate | tee -a "$GITHUB_STEP_SUMMARY"
+          $builder prune 1
+          name="region-${REGION//\//-of-}"
+          tar -C ../.maps -cf "../$name.tar" maps
+          echo "NAME=$name" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.tar
+          compression-level: 0
+          retention-days: 5
+
+  publish:
+    needs: [plan, build, region]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.region.result == 'success' }}
+    concurrency: world-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: map-builder
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: region-*
+          path: in
+          merge-multiple: true
+      - name: Merge the regions and move the rolling channel
+        run: |
+          set -euo pipefail
+          chmod +x ./map-builder
+          bash maps-release.sh restore
+          for file in in/region-*.tar; do
+            mkdir "${file%.tar}"
+            tar -C "${file%.tar}" -xf "$file"
+            rm "$file"
+          done
+          ./map-builder merge in/region-*/maps --store maps | tee -a "$GITHUB_STEP_SUMMARY"
+          ./map-builder prune 2 --store maps
+          ./map-builder validate --store maps
+          bash maps-release.sh publish

@@ -34,6 +34,12 @@ jobs:
       - *cache
       - run: cargo run --locked -p site
       - run: cargo clippy --locked --release -p map-page --target wasm32-unknown-unknown -- -D warnings
+      # fsdviz's latest map, made for a site on Pages: below 700 MB. Without it nothing is published.
+      - if: github.event_name == 'push'
+        run: |
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/map.tar" https://github.com/denysvitali/fsdviz/releases/download/maps/site.tar
+          tar -xf "$RUNNER_TEMP/map.tar" -C dist maps
+          test -s dist/maps/channels/rolling.pb
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist

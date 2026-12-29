@@ -12,8 +12,9 @@ use web_sys::{
     WheelEvent, Window, Worker, WorkerOptions, WorkerType,
 };
 
-/// fsdviz publishes the base map. GitHub Pages lets every site read it.
-const MAPS: &str = "https://denysvitali.github.io/fsdviz/maps/";
+/// Our copy of the base map (main.yml). Pages lets every site read it, so a
+/// page on this machine or a fork shows the map too.
+const MAPS: &str = "https://many.town/maps/";
 /// Where the tour begins: above the Limmat in Zürich, along the river.
 const START: &str = "#47.3672000,8.5440000,500,345,-22";
 /// The share of loading that is done once the pictures are there, and once the

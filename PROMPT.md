@@ -68,7 +68,7 @@ Show the table of these points in step 6. Convert **each building by itself** th
 - Models or textures from other games, and from shops or libraries unless their licence is CC0 or CC BY and you can name the author.
 - Anything under a licence with NC (non-commercial), ND or SA for models. Anything whose licence you can't find.
 - Photos themselves. Looking at a photo to learn what a building looks like is fine, unless it comes from the services above. Name in the report which photos the project mentions.
-- Names, faces, number plates or anything else about private persons. Logos and brand names on models: leave them blank.
+- Names, faces, number plates or anything else about private persons. Building signage and lettering that belong to the real building may stay.
 
 ## Step 4. Write the package
 

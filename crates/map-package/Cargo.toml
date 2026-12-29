@@ -1,0 +1,19 @@
+[package]
+name = "map-package"
+description = "The package format of many.town, and the check of a package"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "many-town"
+path = "src/main.rs"
+
+[dependencies]
+regex-lite = "0.1"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

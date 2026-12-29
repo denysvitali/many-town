@@ -193,7 +193,7 @@ Then these questions, all at once:
 2. Did you or your agent use Google Maps, Street View or similar pictures as a model for any of these buildings? Those stay out.
 3. May everyone use the models, also commercially? **With your name (CC BY 4.0)** or **without conditions (CC0)**? You can't take this back later. Facts that come from OpenStreetMap stay under its licence, the ODbL.
 4. Which name and link should the credit show?
-5. May I publish the package now, in a public GitHub repository of yours? I'll tell you its name first.
+5. May I publish the package now? That means a public GitHub repository of yours, whose name I'll tell you first, and a public pull request from your account that enters it into the map.
 
 Wait for my answers. Then add `credit` and `confirmed` with exactly what I said, take out what I excluded, and run the checks again. Any "no" or "not sure" about somebody's rights means that thing stays out.
 
@@ -204,7 +204,14 @@ Only after a clear yes to question 5.
 1. Make a public repository `many-town-<place>` in my account, with the tools that are signed in here already. Never ask me for a password or token in this chat. Can't you do it? Give me the few commands to run myself.
 2. Put into it the contents of `map-package/` at the top level, and a README with one picture, the place, the credit, the sources with their licences, and a link to the project. Not `map-package-tools/` and nothing else of the project, unless I ask for it.
 3. Check the list of files once more for secrets and private things. Then push.
-4. Give the repository the topic **`many-town`**. That is how the map finds it.
-5. Tell me the address, and that the map takes in packages from there as it grows: being listed doesn't mean being shown yet. To update, I run this prompt again. To leave, I remove the topic or the repository.
+4. Open a pull request at [denysvitali/many-town](https://github.com/denysvitali/many-town) that adds or changes one file, `towns/<place>.toml`. If another author has that name already, add my account name: `towns/<place>-<account>.toml`. Models and other files don't belong in the pull request.
+
+   ```toml
+   repository = "https://github.com/ada/many-town-zurich"
+   commit = "0123456789abcdef0123456789abcdef01234567"
+   ```
+
+   `commit` is the full hash of what you just pushed. In the text say in two sentences what the package brings, and show the picture.
+5. Give me both addresses, and tell me that a person looks at the first package of every author, and that being accepted doesn't mean being shown yet. To update, I run this prompt again: it pushes, then changes `commit` in a new pull request. To leave, I open one that deletes the file.
 
 Close with the report: what you took, what you left out, new material words you'd propose, and what a next run could improve first.

@@ -143,7 +143,7 @@ The part that can sink the project. Not legal advice: ask OSMF's Licensing Worki
 
 [PROMPT.md](../PROMPT.md) is what somebody pastes into Claude Code, Codex or any other agent, inside their own project. It works alone: the agent understands the project, tests its frame, sorts out what is real and made for it, writes a package, checks it, asks the author and publishes.
 
-**Uploading needs no server.** The package goes to a public repository of the author with the topic `many-town`. The map finds it there. Updates are pushes, history and authorship come for free, and whoever leaves removes the topic.
+**Uploading needs no server.** The package goes to a public repository of the author, and a pull request here adds its address and a commit to `towns/`. The check, the review, the consent and the history are then in one place, and the author's account vouches for them. A topic to search for would need a harvester, and nobody would see why a town is missing. Whole packages in the pull request would be simpler still, but every model would stay in the history of this repository for good: too large, and impossible to delete after a rights complaint.
 
 **Why anyone would:** credit on every building, a pin on the globe that leads to their game, and `pull`, which gives the project what it lacks: true streets, terrain and the neighbouring town, in its own frame. Giving has to pay off the same day.
 
@@ -217,6 +217,12 @@ Routing stays with Valhalla and OSM. We keep the way IDs, so a route finds its l
 | 3 | Landmarks and corrections by people | Where they live |
 
 A tier is shown on the map, so tier 1 never passes for tier 2.
+
+### Publishing
+
+**GitHub Releases first.** They are free, keep each file by its hash, and files can really be deleted. fsdviz already publishes its map there as packs that are read by byte range. The limits: 2 GiB for a file, 1,000 files for a release, and **no CORS headers, so a web page can't read them directly**. Native programs, games and downloads can.
+
+For the site there are two ways out, both for the same packs: fsdviz's small Cloudflare Worker, which adds the headers, or a copy on R2. Start with the Worker. Move to R2 when its free quota or the 1,000 files run out. Nothing but an address changes.
 
 ### Cost
 

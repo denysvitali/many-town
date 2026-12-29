@@ -1,0 +1,232 @@
+//! Reads what a check needs from a GLB, trusting nothing in it.
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+type Matrix = [f64; 16];
+const ONE: Matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+pub type Triangle = [[f64; 3]; 3];
+
+/// Triangles with their places in metres, and the names of the materials used.
+#[derive(Debug)]
+pub struct Shape {
+    pub triangles: Vec<Triangle>,
+    pub materials: BTreeSet<String>,
+}
+
+fn must(ok: bool, text: &str) -> Result<(), String> {
+    if ok {
+        Ok(())
+    } else {
+        Err(text.into())
+    }
+}
+
+/// Those that only change how a surface looks. Compressed geometry can't be
+/// measured here and isn't accepted yet.
+fn harmless(extension: &str) -> bool {
+    extension.starts_with("KHR_materials_")
+        || ["KHR_texture_transform", "KHR_mesh_quantization", "EXT_texture_webp"].contains(&extension)
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn index(v: &Value) -> Option<usize> {
+    v.as_u64().and_then(|n| usize::try_from(n).ok())
+}
+
+pub fn read(bytes: &[u8], limit: usize) -> Result<Shape, String> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    must(bytes.len() >= 20 && bytes.starts_with(b"glTF"), "not a GLB file")?;
+    must(word(4) == Some(2), "not glTF 2.0")?;
+    must(word(8).is_some_and(|n| n as usize == bytes.len()), "the length in the header is wrong")?;
+    let (mut json, mut bin, mut at) = (None, None, 12);
+    while at < bytes.len() {
+        let cut = || "a chunk is cut off".to_string();
+        let (size, kind) = word(at).zip(word(at + 4)).ok_or_else(cut)?;
+        let end = (at + 8).checked_add(size as usize).ok_or_else(cut)?;
+        let part = bytes.get(at + 8..end).ok_or_else(cut)?;
+        match &kind.to_le_bytes() {
+            b"JSON" if json.is_none() => {
+                json = Some(serde_json::from_slice::<Value>(part).map_err(|_| "its JSON is broken")?)
+            }
+            b"BIN\0" if bin.is_none() => bin = Some(part),
+            _ => {}
+        }
+        at = end;
+    }
+    let json = json.filter(Value::is_object).ok_or("no JSON chunk")?;
+    let odd: BTreeSet<&str> = ["extensionsUsed", "extensionsRequired"]
+        .iter()
+        .flat_map(|k| list(&json[k]))
+        .map(|e| e.as_str().unwrap_or("something unnamed"))
+        .filter(|e| !harmless(e))
+        .collect();
+    if !odd.is_empty() {
+        let odd = odd.into_iter().collect::<Vec<_>>().join(", ");
+        return Err(format!("uses {odd}. Export without compression and without this extension"));
+    }
+    must(
+        ["buffers", "images"].iter().flat_map(|k| list(&json[k])).all(|part| part.get("uri").is_none()),
+        "points to a file or address outside. Embed everything",
+    )?;
+    must(
+        ["skins", "animations"].iter().all(|k| list(&json[k]).is_empty()),
+        "has bones or animations. Only what stands still belongs on the map",
+    )?;
+
+    let mut reader = Reader {
+        seen: vec![false; list(&json["nodes"]).len()],
+        json: &json,
+        bin: bin.unwrap_or_default(),
+        limit,
+        shape: Shape { triangles: vec![], materials: BTreeSet::new() },
+    };
+    let scene = json.get("scene").map_or(Some(0), index).unwrap_or(usize::MAX);
+    for root in list(&json["scenes"][scene]["nodes"]) {
+        reader.visit(root, &ONE, 0)?;
+    }
+    must(!reader.shape.triangles.is_empty(), "has no triangles in its scene")?;
+    Ok(reader.shape)
+}
+
+struct Reader<'a> {
+    json: &'a Value,
+    bin: &'a [u8],
+    limit: usize,
+    seen: Vec<bool>,
+    shape: Shape,
+}
+
+impl<'a> Reader<'a> {
+    fn visit(&mut self, node: &Value, parent: &Matrix, depth: usize) -> Result<(), String> {
+        // Each node once, as glTF asks. Shared children would let a small file
+        // unfold without end.
+        let broken = || "the node tree is broken".to_string();
+        let i = index(node).filter(|i| depth < 64 && self.seen.get(*i) == Some(&false)).ok_or_else(broken)?;
+        self.seen[i] = true;
+        let json = self.json;
+        let node = &json["nodes"][i];
+        let m = mul(parent, &local(node)?);
+        if let Some(mesh) = node.get("mesh") {
+            let mesh = index(mesh).and_then(|i| json["meshes"].get(i)).ok_or_else(broken)?;
+            for part in list(&mesh["primitives"]) {
+                self.part(part, &m)?;
+            }
+        }
+        list(&node["children"]).iter().try_for_each(|child| self.visit(child, &m, depth + 1))
+    }
+
+    fn part(&mut self, part: &Value, m: &Matrix) -> Result<(), String> {
+        must(part.get("mode").is_none_or(|mode| mode == 4), "only plain triangles")?;
+        let places = self.column(&part["attributes"]["POSITION"], true)?;
+        let order = part.get("indices").map(|i| self.column(i, false)).transpose()?;
+        let count = order.as_ref().map_or(places.count, |o| o.count);
+        // An empty part would cost time without counting towards the limit.
+        must(count >= 3 && count % 3 == 0, "a part whose corners don't make whole triangles")?;
+        if self.shape.triangles.len() + count / 3 > self.limit {
+            return Err(format!("more than {} triangles", self.limit));
+        }
+        let corner = |i: usize| {
+            let k = order.as_ref().map_or(i, |o| o.whole(i));
+            must(k < places.count, "an index points nowhere")?;
+            let p = [0, 1, 2].map(|axis| places.float(k, axis));
+            let out = [0, 1, 2].map(|r| m[r] * p[0] + m[r + 4] * p[1] + m[r + 8] * p[2] + m[r + 12]);
+            must(out.iter().all(|v| v.is_finite()), "a corner is not a number")?;
+            Ok::<_, String>(out)
+        };
+        for i in (0..count).step_by(3) {
+            self.shape.triangles.push([corner(i)?, corner(i + 1)?, corner(i + 2)?]);
+        }
+        let name = part.get("material").and_then(index).and_then(|i| self.json["materials"][i]["name"].as_str());
+        self.shape.materials.insert(name.unwrap_or_default().into());
+        Ok(())
+    }
+
+    fn column(&self, accessor: &Value, places: bool) -> Result<Column<'a>, String> {
+        let odd = "geometry in a form that cannot be read (sparse, signed or missing)";
+        let a = index(accessor).and_then(|i| self.json["accessors"].get(i)).ok_or(odd)?;
+        let view = index(&a["bufferView"]).and_then(|i| self.json["bufferViews"].get(i)).ok_or(odd)?;
+        let kind = a["componentType"].as_u64();
+        must(a.get("sparse").is_none(), odd)?;
+        let size = if places {
+            must(a["type"] == "VEC3" && kind == Some(5126), "positions must be VEC3 of 32 bit floats")?;
+            12
+        } else {
+            must(a["type"] == "SCALAR", odd)?;
+            match kind {
+                Some(5121) => 1,
+                Some(5123) => 2,
+                Some(5125) => 4,
+                _ => return Err(odd.into()),
+            }
+        };
+        let number = |v: &Value, k: &str, default| v.get(k).map_or(Some(default), index).ok_or(odd);
+        let count = index(&a["count"]).ok_or(odd)?;
+        let step = number(view, "byteStride", size)?;
+        let from = number(view, "byteOffset", 0)?.saturating_add(number(a, "byteOffset", 0)?);
+        let end = step.saturating_mul(count.saturating_sub(1)).saturating_add(from).saturating_add(size);
+        must(step >= size && (count == 0 || end <= self.bin.len()), "geometry outside of the file")?;
+        Ok(Column { data: self.bin, from, step, size, count })
+    }
+}
+
+/// An accessor whose range has been checked against the file.
+struct Column<'a> {
+    data: &'a [u8],
+    from: usize,
+    step: usize,
+    size: usize,
+    count: usize,
+}
+
+impl Column<'_> {
+    fn whole(&self, i: usize) -> usize {
+        let at = self.from + i * self.step;
+        self.data[at..at + self.size].iter().rev().fold(0, |n, b| n << 8 | usize::from(*b))
+    }
+
+    fn float(&self, i: usize, axis: usize) -> f64 {
+        let at = self.from + i * self.step + axis * 4;
+        f64::from(f32::from_le_bytes([self.data[at], self.data[at + 1], self.data[at + 2], self.data[at + 3]]))
+    }
+}
+
+fn mul(a: &Matrix, b: &Matrix) -> Matrix {
+    std::array::from_fn(|i| (0..4).map(|k| a[i % 4 + 4 * k] * b[i / 4 * 4 + k]).sum())
+}
+
+fn numbers<const N: usize>(v: Option<&Value>, default: [f64; N]) -> Result<[f64; N], String> {
+    let Some(v) = v else { return Ok(default) };
+    let all: Option<Vec<f64>> = list(v).iter().map(Value::as_f64).collect();
+    all.and_then(|n| n.try_into().ok()).ok_or_else(|| "a node's place is not made of numbers".into())
+}
+
+fn local(node: &Value) -> Result<Matrix, String> {
+    if let Some(m) = node.get("matrix") {
+        return numbers(Some(m), ONE);
+    }
+    let [x, y, z, w] = numbers(node.get("rotation"), [0.0, 0.0, 0.0, 1.0])?;
+    let [a, b, c] = numbers(node.get("scale"), [1.0; 3])?;
+    let [t, u, v] = numbers(node.get("translation"), [0.0; 3])?;
+    Ok([
+        (1.0 - 2.0 * (y * y + z * z)) * a,
+        2.0 * (x * y + z * w) * a,
+        2.0 * (x * z - y * w) * a,
+        0.0,
+        2.0 * (x * y - z * w) * b,
+        (1.0 - 2.0 * (x * x + z * z)) * b,
+        2.0 * (y * z + x * w) * b,
+        0.0,
+        2.0 * (x * z + y * w) * c,
+        2.0 * (y * z - x * w) * c,
+        (1.0 - 2.0 * (x * x + y * y)) * c,
+        0.0,
+        t,
+        u,
+        v,
+        1.0,
+    ])
+}

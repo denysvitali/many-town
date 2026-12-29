@@ -1,4 +1,11 @@
-use map_package::{check, render, rules::MATERIALS};
+use map_package::blend::{blend, PackageInput};
+use map_package::compile::plan_world;
+use map_package::rules::MATERIALS;
+use map_package::towns::{discover, parse_decisions, unpack_tar_gz};
+use map_package::{check, render};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
 use std::{path::Path, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -15,11 +22,23 @@ fn main() -> ExitCode {
         ["render"] => run_render("map-package", "render"),
         ["render", input] => run_render(input, "render"),
         ["render", input, out] => run_render(input, out),
+        ["towns"] => run_towns("."),
+        ["towns", root] => run_towns(root),
+        ["unpack", archive, out] => run_unpack(archive, out),
+        ["plan", packages_dir, geofabrik_json, md5s_json, out_dir] => {
+            run_plan(packages_dir, geofabrik_json, md5s_json, None, out_dir)
+        }
+        ["plan", packages_dir, geofabrik_json, md5s_json, "--decisions", decisions_toml, out_dir] => {
+            run_plan(packages_dir, geofabrik_json, md5s_json, Some(decisions_toml), out_dir)
+        }
         _ => {
             println!(
                 "many-town check [folder]              checks a package, offline\n\
                  many-town render [folder|glb] [out]   renders city and object PNG previews\n\
-                 many-town materials                   lists the shared materials"
+                 many-town materials                   lists the shared materials\n\
+                 many-town towns [root]                discovers and checks towns/**/*.toml\n\
+                 many-town unpack <tar.gz> <out>       unpacks a package archive safely\n\
+                 many-town plan <pkgs> <index.json> <md5.json> [--decisions <file>] <out>"
             );
             ExitCode::from(u8::from(!args.is_empty()))
         }
@@ -29,6 +48,11 @@ fn main() -> ExitCode {
 /// Text of a hostile package must not steer the terminal or a CI log.
 fn clean(s: &str) -> String {
     s.replace(|c: char| c.is_control(), "\u{fffd}")
+}
+
+fn fail(msg: &str) -> ExitCode {
+    eprintln!("ERROR    {}", clean(msg));
+    ExitCode::FAILURE
 }
 
 fn run_check(folder: &str) -> ExitCode {
@@ -63,9 +87,102 @@ fn run_render(input: &str, out: &str) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("ERROR    {}", clean(&e));
-            ExitCode::FAILURE
+        Err(e) => fail(&e),
+    }
+}
+
+fn run_towns(root: &str) -> ExitCode {
+    match discover(Path::new(root)) {
+        Ok(towns) => {
+            let out: Vec<_> =
+                towns.iter().map(|t| json!({ "id": t.id, "repository": t.repository, "commit": t.commit })).collect();
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            ExitCode::SUCCESS
         }
+        Err(e) => fail(&e),
+    }
+}
+
+fn run_unpack(archive: &str, out: &str) -> ExitCode {
+    let bytes = match fs::read(archive) {
+        Ok(b) => b,
+        Err(e) => return fail(&format!("{archive}: {e}")),
+    };
+    match unpack_tar_gz(&bytes, Path::new(out)) {
+        Ok(n) => {
+            println!("Unpacked {n} package file(s) into {}", clean(out));
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+fn collect_package_dirs(base: &Path, prefix: &str, out: &mut Vec<PackageInput>) -> Result<(), String> {
+    if !base.exists() {
+        return Ok(());
+    }
+    if base.join("manifest.json").is_file() {
+        let id = if prefix.is_empty() {
+            base.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        } else {
+            prefix.trim_end_matches('/').to_owned()
+        };
+        out.push(PackageInput { id, folder: base.to_path_buf() });
+        return Ok(());
+    }
+    for entry in fs::read_dir(base).map_err(|e| format!("{}: {e}", base.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", base.display()))?;
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            collect_package_dirs(&entry.path(), &format!("{prefix}{name}/"), out)?;
+        }
+    }
+    Ok(())
+}
+
+fn run_plan(
+    packages_dir: &str,
+    geofabrik_json: &str,
+    md5s_json: &str,
+    decisions_file: Option<&str>,
+    out_dir: &str,
+) -> ExitCode {
+    let mut pkgs = Vec::new();
+    if let Err(e) = collect_package_dirs(Path::new(packages_dir), "", &mut pkgs) {
+        return fail(&e);
+    }
+    let decisions = match decisions_file {
+        Some(path) if Path::new(path).is_file() => {
+            match fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| parse_decisions(&s)) {
+                Ok(d) => d,
+                Err(e) => return fail(&e),
+            }
+        }
+        _ => BTreeMap::new(),
+    };
+    let geo_val: Value = match fs::read(geofabrik_json)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+    {
+        Ok(v) => v,
+        Err(e) => return fail(&format!("{geofabrik_json}: {e}")),
+    };
+    let md5_map: BTreeMap<String, String> = match fs::read(md5s_json)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+    {
+        Ok(m) => m,
+        Err(e) => return fail(&format!("{md5s_json}: {e}")),
+    };
+    let blended = match blend(&pkgs, &decisions) {
+        Ok(b) => b,
+        Err(e) => return fail(&e),
+    };
+    match plan_world(&blended, &geo_val, &md5_map, Path::new(out_dir)) {
+        Ok(plan) => {
+            println!("{}", plan.to_json());
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
     }
 }

@@ -1,0 +1,421 @@
+use flate2::{write::GzEncoder, Compression};
+use map_package::blend::{blend, PackageInput};
+use map_package::compile::plan_world;
+use map_package::geo::Plane;
+use map_package::towns::{discover, parse_decisions, parse_town, unpack_tar_gz};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+const AT: [f64; 2] = [47.3750000, 8.5400000];
+
+fn make_glb(quads: &[([[f32; 3]; 4], &str)]) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let mut primitives = Vec::new();
+    let mut materials = Vec::new();
+    let mut buffer_views = Vec::new();
+    let mut accessors = Vec::new();
+
+    for (quad, mat_name) in quads {
+        let pos_off = bin.len();
+        for p in quad {
+            for c in p {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let pos_len = bin.len() - pos_off;
+        let idx_off = bin.len();
+        for i in [0u16, 1, 2, 0, 2, 3] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let idx_len = bin.len() - idx_off;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let mat_idx = materials.len();
+        materials.push(json!({
+            "name": mat_name,
+            "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.3, 0.2, 1.0] }
+        }));
+        let bv_pos = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": pos_off, "byteLength": pos_len }));
+        let bv_idx = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": idx_off, "byteLength": idx_len }));
+        let acc_pos = accessors.len();
+        accessors.push(json!({ "bufferView": bv_pos, "componentType": 5126, "count": 4, "type": "VEC3" }));
+        let acc_idx = accessors.len();
+        accessors.push(json!({ "bufferView": bv_idx, "componentType": 5123, "count": 6, "type": "SCALAR" }));
+        primitives.push(json!({ "attributes": { "POSITION": acc_pos }, "indices": acc_idx, "material": mat_idx }));
+    }
+
+    let doc = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": primitives }],
+        "materials": materials,
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+    });
+    let mut jbytes = doc.to_string().into_bytes();
+    jbytes.resize(jbytes.len().next_multiple_of(4), b' ');
+    let mut out = b"glTF\x02\0\0\0".to_vec();
+    out.extend_from_slice(&(28 + jbytes.len() as u32 + bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(jbytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&jbytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+/// Asymmetric L-shaped roof + base at height `h`, optionally mirrored on X.
+fn l_shape_glb(h: f32, mirror_x: bool) -> Vec<u8> {
+    let sx = if mirror_x { -1.0 } else { 1.0 };
+    // Horizontal bar: x in [-15, 15], north in [-10, 0] -> glTF z = -north in [0, 10]
+    // Vertical leg on west side: x in [-15, -3], north in [0, 14] -> glTF z in [-14, 0]
+    let bar = [[-15.0 * sx, h, 10.0], [15.0 * sx, h, 10.0], [15.0 * sx, h, 0.0], [-15.0 * sx, h, 0.0]];
+    let leg = [[-15.0 * sx, h, 0.0], [-3.0 * sx, h, 0.0], [-3.0 * sx, h, -14.0], [-15.0 * sx, h, -14.0]];
+    let ground_anchor = [[-1.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0]];
+    make_glb(&[(bar, "roof-tiles"), (leg, "roof-tiles"), (ground_anchor, "stone.ashlar")])
+}
+
+fn l_shape_outline(plane: &Plane) -> Value {
+    let pts = [[-15.0, -10.0], [15.0, -10.0], [15.0, 0.0], [-3.0, 0.0], [-3.0, 14.0], [-15.0, 14.0]];
+    json!(pts.map(|[e, n]| plane.degrees(e, n)))
+}
+
+fn rect_glb(w: f32, d: f32, h: f32) -> Vec<u8> {
+    let roof = [[-w / 2.0, h, d / 2.0], [w / 2.0, h, d / 2.0], [w / 2.0, h, -d / 2.0], [-w / 2.0, h, -d / 2.0]];
+    let foot = [[-0.5, 0.0, 0.5], [0.5, 0.0, 0.5], [0.5, 0.0, -0.5], [-0.5, 0.0, -0.5]];
+    make_glb(&[(roof, "membrane"), (foot, "brick")])
+}
+
+fn rect_outline(plane: &Plane, cx: f64, cy: f64, w: f64, d: f64) -> Value {
+    let pts = [
+        [cx - w / 2.0, cy - d / 2.0],
+        [cx + w / 2.0, cy - d / 2.0],
+        [cx + w / 2.0, cy + d / 2.0],
+        [cx - w / 2.0, cy + d / 2.0],
+    ];
+    json!(pts.map(|[e, n]| plane.degrees(e, n)))
+}
+
+fn write_pkg(root: &Path, name: &str, credit: &str, features: &[Value], models: &[(&str, Vec<u8>)]) -> PackageInput {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "format": 1,
+        "project": { "name": name, "url": format!("https://example.org/{name}"), "credit": credit },
+        "confirmed": { "by": credit, "date": "2026-12-29", "own_work": true, "licence": "CC0-1.0" },
+        "sources": [
+            { "id": "me", "name": "Own model", "own": true, "licence": "CC0-1.0" },
+            { "id": "osm", "name": "OpenStreetMap", "url": "https://www.openstreetmap.org/copyright", "licence": "ODbL-1.0" },
+            { "id": "scan", "name": "City LiDAR 2025", "url": "https://example.org/scan", "licence": "CC0-1.0" }
+        ]
+    });
+    fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    let lines: Vec<String> = features.iter().map(Value::to_string).collect();
+    fs::write(dir.join("features.jsonl"), lines.join("\n") + "\n").unwrap();
+    for (rel, bytes) in models {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, bytes).unwrap();
+    }
+    PackageInput { id: name.to_owned(), folder: dir }
+}
+
+#[test]
+fn committed_towns_directory_is_valid() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let towns = discover(&repo_root).expect("all towns/**/*.toml must be valid");
+    assert!(!towns.is_empty(), "expected at least towns/ch.toml");
+    assert!(parse_town(
+        "bad",
+        "repository = \"https://evil.example/a/b\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\""
+    )
+    .is_err());
+    assert!(parse_town(
+        "bad",
+        "repository = \"https://github.com/a/b/\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\""
+    )
+    .is_err());
+    assert!(parse_town("bad", "repository = \"https://github.com/a/b\"\ncommit = \"main\"").is_err());
+}
+
+fn tar_header(name: &str, size: usize, typeflag: u8) -> [u8; 512] {
+    let mut h = [0u8; 512];
+    let nb = name.as_bytes();
+    h[..nb.len().min(100)].copy_from_slice(&nb[..nb.len().min(100)]);
+    h[100..107].copy_from_slice(b"0000644");
+    h[108..115].copy_from_slice(b"0000000");
+    h[116..123].copy_from_slice(b"0000000");
+    let sz = format!("{size:011o}");
+    h[124..135].copy_from_slice(sz.as_bytes());
+    h[136..147].copy_from_slice(b"00000000000");
+    h[148..156].fill(b' ');
+    h[156] = typeflag;
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    let chk = format!("{sum:06o}\0 ");
+    h[148..156].copy_from_slice(chk.as_bytes());
+    h
+}
+
+fn append_tar_entry(tar: &mut Vec<u8>, path: &str, data: &[u8], typeflag: u8) {
+    if path.len() > 99 {
+        let rec_body = format!("path={path}\n");
+        let mut total_len = rec_body.len() + 3;
+        while format!("{total_len} {rec_body}").len() != total_len {
+            total_len = format!("{total_len} {rec_body}").len();
+        }
+        let pax = format!("{total_len} {rec_body}");
+        tar.extend_from_slice(&tar_header("PaxHeaders.0/entry", pax.len(), b'x'));
+        tar.extend_from_slice(pax.as_bytes());
+        tar.resize(tar.len().next_multiple_of(512), 0);
+        tar.extend_from_slice(&tar_header("truncated", data.len(), typeflag));
+    } else {
+        tar.extend_from_slice(&tar_header(path, data.len(), typeflag));
+    }
+    tar.extend_from_slice(data);
+    tar.resize(tar.len().next_multiple_of(512), 0);
+}
+
+#[test]
+fn unpacker_handles_pax_long_paths_ignores_extras_and_rejects_symlinks() {
+    let mut tar = Vec::new();
+    let prefix = "many-town-ch-6173f12ac9aa53d2640c57f424359edce22a466c";
+    append_tar_entry(&mut tar, &format!("{prefix}/manifest.json"), b"{}", b'0');
+    append_tar_entry(&mut tar, &format!("{prefix}/features.jsonl"), b"", b'0');
+    append_tar_entry(&mut tar, &format!("{prefix}/README.md"), b"ignored", b'0');
+    append_tar_entry(&mut tar, &format!("{prefix}/.env"), b"SECRET=1", b'0');
+    let long_glb = format!("{prefix}/models/ch/zh/zurich/letzigraben-entry-south.glb");
+    assert!(long_glb.len() > 100);
+    append_tar_entry(&mut tar, &long_glb, b"glTF", b'0');
+    tar.resize(tar.len() + 1024, 0);
+
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&tar).unwrap();
+    let bytes = gz.finish().unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    let count = unpack_tar_gz(&bytes, out.path()).unwrap();
+    assert_eq!(count, 3);
+    assert!(out.path().join("manifest.json").is_file());
+    assert!(out.path().join("models/ch/zh/zurich/letzigraben-entry-south.glb").is_file());
+    assert!(!out.path().join("README.md").exists());
+    assert!(!out.path().join(".env").exists());
+
+    // Symlink at a package path must fail
+    let mut bad_tar = Vec::new();
+    append_tar_entry(&mut bad_tar, &format!("{prefix}/manifest.json"), b"", b'2');
+    bad_tar.resize(bad_tar.len() + 1024, 0);
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&bad_tar).unwrap();
+    let bad_out = tempfile::tempdir().unwrap();
+    assert!(unpack_tar_gz(&gz.finish().unwrap(), bad_out.path()).is_err());
+}
+
+#[test]
+fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plane = Plane::new(AT[0], AT[1]);
+    let outline = l_shape_outline(&plane);
+
+    // 1. Good author: accurate L-shape, 18 m tall, + measured 18 m scan claim
+    let pkg_good = write_pkg(
+        tmp.path(),
+        "author-good",
+        "Ada Good",
+        &[json!({
+            "id": "ch/zh/zurich/church", "kind": "building", "at": AT,
+            "outline": outline, "outline_source": "osm", "same": ["osm:way/1"],
+            "claims": [{ "property": "height", "value": 18.0, "evidence": "measured", "source": "scan", "observed": "2025" }],
+            "model": {
+                "file": "models/church.glb", "at": AT, "heading": 0, "base": "ground",
+                "licence": "CC0-1.0", "evidence": "observed", "source": "me", "observed": "2026-01"
+            }
+        })],
+        &[("models/church.glb", l_shape_glb(18.0, false))],
+    );
+
+    // 2. Shifted author: 5 m east of the true building (with its own shifted outline so check passes)
+    let shifted_at = plane.degrees(5.0, 0.0);
+    let shifted_plane = Plane::new(shifted_at[0], shifted_at[1]);
+    let pkg_shifted = write_pkg(
+        tmp.path(),
+        "author-shifted",
+        "Bob Shifted",
+        &[json!({
+            "id": "ch/zh/zurich/church", "kind": "building", "at": shifted_at,
+            "outline": l_shape_outline(&shifted_plane), "outline_source": "me", "same": ["osm:way/1"],
+            "model": {
+                "file": "models/church.glb", "at": shifted_at, "heading": 0, "base": "ground",
+                "licence": "CC0-1.0", "evidence": "observed", "source": "me", "observed": "2026-01"
+            }
+        })],
+        &[("models/church.glb", l_shape_glb(18.0, false))],
+    );
+
+    // 3. Mirrored author: mirrored L-shape (with its own mirrored outline so package check passes)
+    let mirrored_pts = [[-15.0, -10.0], [15.0, -10.0], [15.0, 14.0], [3.0, 14.0], [3.0, 0.0], [-15.0, 0.0]];
+    let pkg_mirrored = write_pkg(
+        tmp.path(),
+        "author-mirrored",
+        "Carl Mirrored",
+        &[json!({
+            "id": "ch/zh/zurich/church", "kind": "building", "at": AT,
+            "outline": json!(mirrored_pts.map(|[e, n]| plane.degrees(e, n))), "outline_source": "me", "same": ["osm:way/1"],
+            "model": {
+                "file": "models/church.glb", "at": AT, "heading": 0, "base": "ground",
+                "licence": "CC0-1.0", "evidence": "observed", "source": "me", "observed": "2026-01"
+            }
+        })],
+        &[("models/church.glb", l_shape_glb(18.0, true))],
+    );
+
+    // 4. Wrong-height author: 36 m tall instead of measured 18 m, Plus a merged 2-part hall
+    let hall_at = plane.degrees(80.0, 0.0);
+    let hall_plane = Plane::new(hall_at[0], hall_at[1]);
+    let pkg_wrong_h = write_pkg(
+        tmp.path(),
+        "author-wrong-height",
+        "Dana Tall",
+        &[
+            json!({
+                "id": "ch/zh/zurich/church", "kind": "building", "at": AT,
+                "outline": outline, "outline_source": "osm", "same": ["osm:way/1"],
+                "model": {
+                    "file": "models/church.glb", "at": AT, "heading": 0, "base": "ground",
+                    "licence": "CC0-1.0", "evidence": "observed", "source": "me", "observed": "2026-01"
+                }
+            }),
+            json!({
+                "id": "ch/zh/zurich/market-merged", "kind": "building", "at": hall_at,
+                "outline": rect_outline(&hall_plane, 0.0, 0.0, 40.0, 16.0), "outline_source": "osm",
+                "same": ["osm:way/100", "osm:way/101"],
+                "model": {
+                    "file": "models/merged.glb", "at": hall_at, "heading": 0, "base": "ground",
+                    "licence": "CC0-1.0", "evidence": "inferred", "source": "me", "observed": "2025"
+                }
+            }),
+        ],
+        &[("models/church.glb", l_shape_glb(36.0, false)), ("models/merged.glb", rect_glb(40.0, 16.0, 10.0))],
+    );
+
+    // Split building author: models way/100 and way/101 separately with stronger `observed` evidence
+    let west_at = hall_plane.degrees(-10.0, 0.0);
+    let east_at = hall_plane.degrees(10.0, 0.0);
+    let pkg_split = write_pkg(
+        tmp.path(),
+        "author-split",
+        "Eve Split",
+        &[
+            json!({
+                "id": "ch/zh/zurich/market-west", "kind": "building", "at": west_at,
+                "outline": rect_outline(&hall_plane, -10.0, 0.0, 20.0, 16.0), "outline_source": "osm",
+                "same": ["osm:way/100"],
+                "model": {
+                    "file": "models/west.glb", "at": west_at, "heading": 0, "base": "ground",
+                    "licence": "CC0-1.0", "evidence": "observed", "source": "me", "observed": "2026"
+                }
+            }),
+            json!({
+                "id": "ch/zh/zurich/market-east", "kind": "building", "at": east_at,
+                "outline": rect_outline(&hall_plane, 10.0, 0.0, 20.0, 16.0), "outline_source": "osm",
+                "same": ["osm:way/101"],
+                "model": {
+                    "file": "models/east.glb", "at": east_at, "heading": 0, "base": "ground",
+                    "licence": "CC0-1.0", "evidence": "observed", "source": "me", "observed": "2026"
+                }
+            }),
+        ],
+        &[("models/west.glb", rect_glb(20.0, 16.0, 10.0)), ("models/east.glb", rect_glb(20.0, 16.0, 10.0))],
+    );
+
+    // A) Standing competition across 4 church authors + split market, tested across shuffled orders!
+    let orders = [
+        vec![pkg_good.clone(), pkg_shifted.clone(), pkg_mirrored.clone(), pkg_wrong_h.clone(), pkg_split.clone()],
+        vec![pkg_split.clone(), pkg_wrong_h.clone(), pkg_mirrored.clone(), pkg_shifted.clone(), pkg_good.clone()],
+        vec![pkg_mirrored.clone(), pkg_good.clone(), pkg_split.clone(), pkg_shifted.clone(), pkg_wrong_h.clone()],
+    ];
+    let baseline = blend(&orders[0], &BTreeMap::new()).unwrap();
+    for order in &orders[1..] {
+        let again = blend(order, &BTreeMap::new()).unwrap();
+        assert_eq!(baseline, again, "shuffled package order must produce identical BlendResult");
+    }
+
+    let church = baseline.features.iter().find(|f| f.same.contains(&"osm:way/1".to_owned())).unwrap();
+    assert!(!church.gone);
+    assert_eq!(church.model.as_ref().unwrap().package, "author-good");
+    assert_eq!(church.alternatives.len(), 3);
+    assert_eq!(baseline.ambiguous.len(), 1, "split vs merged market must be reported as ambiguous");
+    assert_eq!(
+        baseline.features.iter().filter(|f| f.id.contains("market-")).count(),
+        2,
+        "split wings won cleanly without duplicate merged model"
+    );
+
+    // B) Human decision override (`decisions.toml`) picks `author-shifted`
+    let decisions = parse_decisions("\"osm:way/1\" = \"author-shifted\"\n").unwrap();
+    let overruled = blend(&orders[1], &decisions).unwrap();
+    let overruled_church = overruled.features.iter().find(|f| f.same.contains(&"osm:way/1".to_owned())).unwrap();
+    assert_eq!(overruled_church.model.as_ref().unwrap().package, "author-shifted");
+
+    // C) 5th author reports newer demolition (`gone: true` in 2026-11) -> building is demolished!
+    let pkg_demolished = write_pkg(
+        tmp.path(),
+        "author-demolished",
+        "Frank Inspector",
+        &[json!({
+            "id": "ch/zh/zurich/church", "kind": "building", "at": AT,
+            "outline": outline, "outline_source": "osm", "same": ["osm:way/1"],
+            "claims": [{ "property": "gone", "value": true, "evidence": "observed", "source": "me", "observed": "2026-11" }]
+        })],
+        &[],
+    );
+    let mut all_five = orders[2].clone();
+    all_five.push(pkg_demolished);
+    let after_demo = blend(&all_five, &BTreeMap::new()).unwrap();
+    let demo_church = after_demo.features.iter().find(|f| f.same.contains(&"osm:way/1".to_owned())).unwrap();
+    assert!(demo_church.gone);
+    assert!(demo_church.model.is_none());
+    assert_eq!(demo_church.alternatives.len(), 4);
+
+    // D) Plan world regions, landmark OBJs, catalog.textproto, and overlay PBF!
+    let geofabrik = json!({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "properties": {
+                "id": "switzerland",
+                "name": "Switzerland",
+                "iso3166-1:alpha2": ["CH"],
+                "urls": { "pbf": "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf" }
+            },
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[5.9, 45.8], [10.6, 45.8], [10.6, 47.9], [5.9, 47.9], [5.9, 45.8]]]
+            }
+        }]
+    });
+    let md5s = BTreeMap::from([(
+        "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf".to_owned(),
+        "0123456789abcdef0123456789abcdef".to_owned(),
+    )]);
+    let plan_dir = tmp.path().join("world-plan");
+    let plan = plan_world(&baseline, &geofabrik, &md5s, &plan_dir).unwrap();
+    assert_eq!(plan.regions.len(), 1);
+    assert_eq!(plan.regions[0].id, "ch-zurich");
+    assert_eq!(plan.landmarks, 3);
+    assert!(plan_dir.join("regions/ch/zurich.toml").is_file());
+    assert!(plan_dir.join("assets/landmarks/catalog.textproto").is_file());
+    assert!(plan_dir.join("osm/overlay-ch-zurich.osm.pbf").is_file());
+}

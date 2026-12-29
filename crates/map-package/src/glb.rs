@@ -12,11 +12,12 @@ pub type Triangle = [[f64; 3]; 3];
 pub struct Paint {
     pub color: [f32; 3],
     pub double_sided: bool,
+    pub material: usize,
 }
 
 impl Default for Paint {
     fn default() -> Self {
-        Self { color: [0.72, 0.72, 0.70], double_sided: false }
+        Self { color: [0.72, 0.72, 0.70], double_sided: false, material: 0 }
     }
 }
 
@@ -25,6 +26,7 @@ impl Default for Paint {
 pub struct Shape {
     pub triangles: Vec<Triangle>,
     pub paints: Vec<Paint>,
+    pub material_names: Vec<String>,
     pub materials: BTreeSet<String>,
 }
 
@@ -96,7 +98,7 @@ pub fn read(bytes: &[u8], limit: usize) -> Result<Shape, String> {
         json: &json,
         bin: bin.unwrap_or_default(),
         limit,
-        shape: Shape { triangles: vec![], paints: vec![], materials: BTreeSet::new() },
+        shape: Shape { triangles: vec![], paints: vec![], material_names: vec![], materials: BTreeSet::new() },
     };
     let scene = json.get("scene").map_or(Some(0), index).unwrap_or(usize::MAX);
     for root in list(&json["scenes"][scene]["nodes"]) {
@@ -152,13 +154,21 @@ impl<'a> Reader<'a> {
             Ok::<_, String>(out)
         };
         let mat = part.get("material").and_then(index).and_then(|i| self.json["materials"].get(i));
-        let paint = material_paint(mat);
+        let name = mat.and_then(|m| m["name"].as_str()).unwrap_or_default().to_owned();
+        let mat_idx = match self.shape.material_names.iter().position(|n| n == &name) {
+            Some(idx) => idx,
+            None => {
+                self.shape.material_names.push(name.clone());
+                self.shape.material_names.len() - 1
+            }
+        };
+        let mut paint = material_paint(mat);
+        paint.material = mat_idx;
         for i in (0..count).step_by(3) {
             self.shape.triangles.push([corner(i)?, corner(i + 1)?, corner(i + 2)?]);
             self.shape.paints.push(paint);
         }
-        let name = mat.and_then(|m| m["name"].as_str());
-        self.shape.materials.insert(name.unwrap_or_default().into());
+        self.shape.materials.insert(name);
         Ok(())
     }
 
@@ -223,7 +233,7 @@ fn material_paint(mat: Option<&Value>) -> Paint {
         .map(|c| c.map(|v| v.clamp(0.0, 1.0) as f32))
         .unwrap_or(Paint::default().color);
     let double_sided = mat.get("doubleSided").and_then(Value::as_bool).unwrap_or(false);
-    Paint { color, double_sided }
+    Paint { color, double_sided, material: 0 }
 }
 
 fn mul(a: &Matrix, b: &Matrix) -> Matrix {

@@ -79,7 +79,7 @@ jobs:
             echo "$url $(curl -fsSL --retry 4 "$url.md5" | cut -d' ' -f1)"
           done < extracts.txt | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' > md5.json
           $many plan pkgs geofabrik.json md5.json --decisions decisions.toml world > /dev/null
-          jq . world/blend-report.json | head -n 60
+          jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
             echo "extracts=$(jq -r '[.extracts[] | "\(.md5) \(.url)"] | join(";")' world/plan.json)"

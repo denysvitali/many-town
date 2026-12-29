@@ -36,6 +36,9 @@ impl fmt::Display for Summary {
     }
 }
 
+/// The outer ring in metres, then the courtyards.
+type Outline = [Vec<[f64; 2]>];
+
 /// Checks the package in a folder.
 pub fn check(folder: &Path) -> Report {
     let mut check = Check { folder, ..Check::default() };
@@ -302,30 +305,54 @@ impl Check<'_> {
         }
     }
 
-    fn outline(&mut self, at: &str, f: &Value, plane: &Plane) -> Option<Vec<[f64; 2]>> {
+    fn outline(&mut self, at: &str, f: &Value, plane: &Plane) -> Option<Vec<Vec<[f64; 2]>>> {
         let Some(outline) = f.get("outline") else {
             if f["kind"] == "building" {
                 self.error(format!("{at}: a building needs its \"outline\", from the project's map data"));
             }
             return None;
         };
-        let places: Option<Vec<_>> = outline.as_array().and_then(|o| o.iter().map(place).collect());
+        match f["outline_source"].as_str() {
+            Some(id) => self.cite(at, "outline", id),
+            None => self.error(format!("{at}: \"outline_source\" is missing: which source the outline is from")),
+        }
+        let mut rings = vec![self.ring(at, "outline", outline, plane)?];
+        if let Some(holes) = f.get("holes") {
+            let Some(holes) = holes.as_array() else {
+                self.error(format!("{at}: \"holes\" is a list of rings"));
+                return None;
+            };
+            for hole in holes {
+                rings.push(self.ring(at, "holes", hole, plane)?);
+            }
+        }
+        Some(rings)
+    }
+
+    fn ring(&mut self, at: &str, name: &str, ring: &Value, plane: &Plane) -> Option<Vec<[f64; 2]>> {
+        let places: Option<Vec<_>> = ring.as_array().and_then(|o| o.iter().map(place).collect());
         let Some(places) = places.filter(|p| p.len() >= 3) else {
-            self.error(format!("{at}: \"outline\" needs three or more [latitude, longitude]"));
+            self.error(format!("{at}: \"{name}\" needs three or more [latitude, longitude]"));
             return None;
         };
         let ring: Vec<_> = places.iter().map(|[lat, lon]| plane.metres(*lat, *lon)).collect();
         let far = ring.iter().map(|[x, y]| x.hypot(*y)).fold(0.0, f64::max);
         if far > 3000.0 {
-            self.error(format!(
-                "{at}: its outline reaches {far:.0} m from \"at\". Are latitude and longitude swapped?"
-            ));
+            self.error(format!("{at}: its {name} reaches {far:.0} m from \"at\". Are latitude and longitude swapped?"));
             None
         } else if area(&ring).abs() < 0.5 {
-            self.error(format!("{at}: its outline has no area"));
+            self.error(format!("{at}: its {name} has no area"));
             None
         } else {
             Some(ring)
+        }
+    }
+
+    /// Marks a source as used, or says that it is unknown.
+    fn cite(&mut self, at: &str, what: &str, id: &str) {
+        match self.sources.get_mut(id) {
+            Some(source) => source.used = true,
+            None => self.error(format!("{at}: {what}: source \"{id}\" is not in the manifest")),
         }
     }
 
@@ -363,15 +390,13 @@ impl Check<'_> {
             self.error(format!("{at}: {what}: \"evidence\" must be one of {}", EVIDENCE.join(", ")));
         }
         let id = c["source"].as_str().unwrap_or_default();
-        if let Some(source) = self.sources.get_mut(id) {
-            source.used = true;
+        self.cite(at, what, id);
+        if let Some(source) = self.sources.get(id) {
             if source.own && !source.method && ["surveyed", "measured", "mapped"].contains(&evidence) {
                 self.error(format!(
                     "{at}: {what}: \"{evidence}\" from own work needs a \"method\" at its source, or call it observed, inferred or invented"
                 ));
             }
-        } else {
-            self.error(format!("{at}: {what}: source \"{id}\" is not in the manifest"));
         }
         match c.get("observed") {
             Some(date) if !is_date(date) => {
@@ -384,12 +409,17 @@ impl Check<'_> {
         }
     }
 
-    fn model(&mut self, at: &str, m: &Value, plane: &Plane, ring: Option<&[[f64; 2]]>, height: Option<f64>) {
+    fn model(&mut self, at: &str, m: &Value, plane: &Plane, ring: Option<&Outline>, height: Option<f64>) {
         let Some(file) = m["file"].as_str().filter(|f| is_model_name(f)) else {
             return self.error(format!("{at}: \"model.file\" must be models/<name>.glb"));
         };
         self.report.summary.models += 1;
         self.proof(at, "model", m);
+        match m.get("basis").map(|b| b.as_array().map(|b| b.iter().map(Value::as_str).collect::<Option<Vec<_>>>())) {
+            None => {}
+            Some(Some(Some(ids))) => ids.into_iter().for_each(|id| self.cite(at, "model.basis", id)),
+            Some(_) => self.error(format!("{at}: \"model.basis\" is a list of sources")),
+        }
         let licence = m["licence"].as_str().unwrap_or_default();
         if !MODEL_LICENCES.contains(&licence) {
             self.error(format!(
@@ -448,13 +478,13 @@ impl Check<'_> {
             .collect();
         let heights = shape.triangles.iter().flatten().map(|p| p[1]);
         let (low, high) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), y| (low.min(y), high.max(y)));
-        let tall = if ground { high } else { high - low };
-        if ground && !(-30.0..=1.0).contains(&low) {
-            self.error(format!("{at}: {file}: its lowest point is {low:.1} m from the ground"));
+        // What lies below y = 0 is foundation, whatever the base.
+        if !(-30.0..=1.0).contains(&low) {
+            self.error(format!("{at}: {file}: its lowest point is {low:.1} m from the ground, which is y = 0"));
         }
-        if let Some(height) = height.filter(|h| (tall - h).abs() > (h * 0.1).max(2.0)) {
+        if let Some(height) = height.filter(|h| (high - h).abs() > (h * 0.1).max(2.0)) {
             self.error(format!(
-                "{at}: {file}: {tall:.1} m tall, but \"height\" says {height}. Wrong unit, wrong axis up, or a wrong claim"
+                "{at}: {file}: {high:.1} m tall, but \"height\" says {height}. Wrong unit, wrong axis up, or a wrong claim"
             ));
         }
         if let Some(ring) = ring {
@@ -462,12 +492,12 @@ impl Check<'_> {
         }
     }
 
-    fn fit(&mut self, at: &str, file: &str, model: &[[[f64; 2]; 3]], ring: &[[f64; 2]]) {
+    fn fit(&mut self, at: &str, file: &str, model: &[[[f64; 2]; 3]], ring: &Outline) {
         let (outline, own) = overlap(model, ring);
         let [covered, within] = [outline, own].map(|share| (share * 100.0).round());
         if outline < 0.5 {
             let [w, s, e, n] = bounds(model.iter().flatten().copied());
-            let [rw, rs, re, rn] = bounds(ring.iter().copied());
+            let [rw, rs, re, rn] = bounds(ring[0].iter().copied());
             self.error(format!(
                 "{at}: {file}: covers {covered}% of the outline. Its middle lies {:.1} m east and {:.1} m north of the outline's, \
                  its size is {:.1} × {:.1} m. Check origin, heading, mirrored axes and unit",
@@ -483,9 +513,9 @@ impl Check<'_> {
 }
 
 /// Shares of the outline under the model and of the model over the outline, on a grid.
-fn overlap(model: &[[[f64; 2]; 3]], ring: &[[f64; 2]]) -> (f64, f64) {
+fn overlap(model: &[[[f64; 2]; 3]], rings: &Outline) -> (f64, f64) {
     const N: usize = 96;
-    let [x0, y0, x1, y1] = bounds(ring.iter().chain(model.iter().flatten()).copied());
+    let [x0, y0, x1, y1] = bounds(rings[0].iter().chain(model.iter().flatten()).copied());
     let step = (x1 - x0).max(y1 - y0) / N as f64;
     // A cast saturates below zero.
     let cell = |v: f64, from: f64| (((v - from) / step) as usize).min(N - 1);
@@ -501,7 +531,8 @@ fn overlap(model: &[[[f64; 2]; 3]], ring: &[[f64; 2]]) -> (f64, f64) {
     }
     let (mut both, mut outline, mut own) = (0, 0, 0);
     for (k, under) in roof.into_iter().enumerate() {
-        let wanted = inside(middle(k % N, k / N), ring);
+        let at = middle(k % N, k / N);
+        let wanted = inside(at, &rings[0]) && !rings[1..].iter().any(|hole| inside(at, hole));
         outline += usize::from(wanted);
         own += usize::from(under);
         both += usize::from(wanted && under);

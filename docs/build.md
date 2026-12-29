@@ -76,6 +76,16 @@ Give `PROMPT.md`, and nothing else, to fresh agents in copies of three unlike pr
 
 These packages are tests. They stay on this machine: other people's work is published only by themselves.
 
+**So far** (29 December 2026, one fresh agent each, author played by an agent, eight buildings at most):
+
+| Project | Result |
+| --- | --- |
+| fsdviz | Valid. Eight buildings in Zürich and Ticino. Seven within 1 m of OpenStreetMap, the eighth 2.6 m off it but within 0.7 m of the laser scan |
+| [ride-around-sf](https://github.com/asadbekdev/ride-around-sf) (code MIT) | Valid. Eight landmarks, at most 1.7 m off. One basilica left out, 10 m taller than the city's survey |
+| [slop-zurich](https://github.com/colorfield/slop-zurich) (MIT) | Rightly nothing: every building is swisstopo's own model |
+
+TokyoRT wasn't tried: all of it comes from rules, nothing is modelled for one place. The prompt and the format were changed by what the agents reported (courtyards, the source of an outline, foundations, grid north, circular checks). **Open:** a run of the changed prompt with fresh agents, and a second Zürich with models of its own, which milestone 2 needs.
+
 ### 2. Two projects, one street
 
 The riskiest part, so it comes before any service. Blend both Zürich packages into one real street on fsdviz's ground and draw it with `map-render`. Use fsdviz at a pinned commit and translate models into its landmark catalogue, so that nothing there has to change yet.

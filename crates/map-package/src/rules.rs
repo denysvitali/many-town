@@ -38,7 +38,7 @@ impl Good {
 /// Property, what a good value is in words, and the test.
 pub const PROPERTIES: [(&str, &str, Good); 14] = [
     ("name", "a text", Good::Text),
-    ("height", "metres from the ground to the top, 0 to 1000", Good::Number(0.0, 1000.0)),
+    ("height", "metres from the lowest ground to the top, 0 to 1000", Good::Number(0.0, 1000.0)),
     ("levels", "storeys, 0 to 200", Good::Number(0.0, 200.0)),
     ("roof.shape", "flat, gabled, hipped, pyramidal, dome, round, skillion or mansard", Good::Roof),
     ("roof.colour", "#rrggbb", Good::Colour),
@@ -53,7 +53,7 @@ pub const PROPERTIES: [(&str, &str, Good); 14] = [
     ("species", "a scientific name", Good::Text),
 ];
 
-pub const MATERIALS: [(&str, &str); 25] = [
+pub const MATERIALS: [(&str, &str); 27] = [
     ("brick", "fired bricks in courses"),
     ("stone", "cut blocks"),
     ("rubble", "rough, unequal stones"),
@@ -66,8 +66,10 @@ pub const MATERIALS: [(&str, &str); 25] = [
     ("glass", "clear, with rooms behind"),
     ("frosted", "glass that only lets light through"),
     ("tiles", "ceramic on a wall"),
+    ("terracotta", "fired clay shaped for a wall"),
     ("roof-tiles", "clay tiles"),
     ("slate", "thin stone shingles"),
+    ("shingles", "wooden, on a roof or wall"),
     ("membrane", "flat roofs"),
     ("thatch", "straw or reed"),
     ("fabric", "awnings and sails"),

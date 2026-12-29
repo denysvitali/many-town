@@ -73,7 +73,7 @@ impl Package {
                 ],
             }),
             hall: json!({
-                "id": "hall", "kind": "building", "at": AT, "outline": ring(40.0, 10.0), "same": ["osm:way/1"],
+                "id": "hall", "kind": "building", "at": AT, "outline": ring(40.0, 10.0), "outline_source": "osm", "same": ["osm:way/1"],
                 "claims": [{ "property": "height", "value": 12, "evidence": "mapped", "source": "osm", "observed": "2026" }],
                 "model": {
                     "file": "models/hall.glb", "at": AT, "heading": 0, "base": "ground", "licence": "CC-BY-4.0",
@@ -136,6 +136,41 @@ fn a_heading_turns_the_model_clockwise() {
     // The long side points to 56 degrees from north, so 90 - 56 = 34 anticlockwise.
     assert!(errors(-34).is_empty(), "{:?}", errors(-34));
     assert!(!errors(34).is_empty());
+}
+
+#[test]
+fn a_courtyard_is_not_part_of_the_building() {
+    let run = |holes: Option<Value>| {
+        run(
+            |p| {
+                p.hall["outline"] = ring(40.0, 40.0);
+                p.hall["holes"] = holes.unwrap_or(json!([]));
+                // One wing of the four alone covers a quarter.
+                p.model.1 = block([40.0, 10.0, 12.0, 0.0], |_| {});
+                p.hall["model"]["at"] = json!(Plane::new(AT[0], AT[1]).degrees(0.0, 15.0));
+            },
+            |_| {},
+        )
+    };
+    assert!(run(None).errors[0].contains("covers 25%"));
+    // Without the courtyard 536 square metres are left, 400 of them under the wing.
+    let yard = [[-19.0, -19.0], [19.0, -19.0], [19.0, 9.0], [-19.0, 9.0]];
+    let r = run(Some(json!([yard.map(|[x, y]| Plane::new(AT[0], AT[1]).degrees(x, y))])));
+    assert!(r.errors.is_empty() && r.warnings[0].contains("covers 7"), "{r:#?}");
+}
+
+#[test]
+fn foundations_do_not_make_a_building_taller() {
+    for base in [json!("ground"), json!({ "height": 408.1, "datum": "LN02" })] {
+        let r = run(
+            |p| {
+                p.hall["model"]["base"] = base;
+                p.model.1 = block([40.0, 10.0, 17.0, -5.0], |_| {});
+            },
+            |_| {},
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
 }
 
 #[test]
@@ -210,6 +245,9 @@ fn refuses_unknown_words() {
         p.model.1 = block([40.0, 10.0, 12.0, 0.0], |j| j["materials"][0]["name"] = "Material.001".into())
     });
     refuses("needs a \"method\"", |p| p.hall["model"]["evidence"] = "measured".into());
+    refuses("\"outline_source\" is missing", |p| p.hall["outline_source"] = Value::Null);
+    refuses("not in the manifest", |p| p.hall["model"]["basis"] = json!(["scan"]));
+    refuses("list of sources", |p| p.hall["model"]["basis"] = "osm".into());
     refuses("is unknown", |p| p.hall["claims"][0]["property"] = "colour".into());
     refuses("not a JSON object", |p| p.more = "{".into());
     refuses("used twice", |p| p.more = p.hall.to_string());

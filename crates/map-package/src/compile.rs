@@ -211,6 +211,23 @@ pub fn plan_world(
                     || (matches!(model.base, ModelBase::Ground) && (ways.len() != 1 || !rels.is_empty()));
 
                 if needs_synth_or_override {
+                    // The model stands in for the tracks, walls and platforms it names. Under their IDs
+                    // go ways without a meaning, or the builder would draw both.
+                    if let (true, Some(ring)) = (feat.kind != "building", &feat.outline) {
+                        for &w in &ways {
+                            let tags = vec![("many_town:replaced_by".into(), feat.id.clone())];
+                            add_subdivided_way(
+                                w as i64,
+                                ring,
+                                tags,
+                                &mut next_synth_node,
+                                &mut pbf_nodes,
+                                &mut pbf_ways,
+                            );
+                            used_osm_ids.insert(format!("way/{w}"));
+                            total_overlays += 1;
+                        }
+                    }
                     ways.clear();
                     let wid = next_synth_way;
                     next_synth_way += 1;

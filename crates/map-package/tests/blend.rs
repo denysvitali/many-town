@@ -452,7 +452,8 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     assert!(with_bounds("47.37, 8.53, 47.38").is_err());
     let plan = plan_world(&blended, &geofabrik, &md5s, &BTreeMap::new(), &out).unwrap();
     assert_eq!(plan.regions[0].units, 9);
-    assert_eq!((plan.landmarks, plan.overlays), (1, 1));
+    // One way for its footprint, and one that takes the place of the tracks.
+    assert_eq!((plan.landmarks, plan.overlays), (1, 2));
     let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
     assert!(catalog.contains("way: [9000000000000]"), "{catalog}");
     assert!(!catalog.contains("way: [77]"), "{catalog}");

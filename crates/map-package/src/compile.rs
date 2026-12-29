@@ -196,8 +196,10 @@ pub fn plan_world(
                     .collect();
 
                 // Ground-based models in fsdviz require a single-way `building=yes` with `min_height == 0`.
-                // Also, unlinked models (without OSM ways/relations) need a synthetic `building=yes` footprint.
+                // Also, unlinked models (without OSM ways/relations) need a synthetic `building=yes` footprint,
+                // and so do bridges and the like: their ways are tracks or streets, not buildings.
                 let needs_synth_or_override = (ways.is_empty() && rels.is_empty())
+                    || feat.kind != "building"
                     || (matches!(model.base, ModelBase::Ground) && (ways.len() != 1 || !rels.is_empty()));
 
                 if needs_synth_or_override {

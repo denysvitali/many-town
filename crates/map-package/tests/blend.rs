@@ -419,3 +419,31 @@ fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
     assert!(plan_dir.join("assets/landmarks/catalog.textproto").is_file());
     assert!(plan_dir.join("osm/overlay-ch-zurich.osm.pbf").is_file());
 }
+
+/// A bridge names the tracks it carries. The map builder must not look for a building there.
+#[test]
+fn a_bridge_gets_a_footprint_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let feature = json!({
+        "id": "bridge", "kind": "bridge", "at": AT, "same": ["osm:way/77"],
+        "outline": rect_outline(&Plane::new(AT[0], AT[1]), 0.0, 0.0, 10.0, 40.0), "outline_source": "scan",
+        "model": {
+            "file": "models/bridge.glb", "at": AT, "heading": 0, "base": { "height": 414.0, "datum": "LN02" },
+            "licence": "CC0-1.0", "evidence": "inferred", "source": "me", "observed": "2024"
+        }
+    });
+    let pkg = write_pkg(tmp.path(), "rail", "Ada", &[feature], &[("models/bridge.glb", rect_glb(10.0, 40.0, 7.0))]);
+    let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
+    let url = "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf";
+    let geofabrik = json!({ "type": "FeatureCollection", "features": [{
+        "type": "Feature",
+        "properties": { "id": "switzerland", "name": "Switzerland", "iso3166-1:alpha2": ["CH"], "urls": { "pbf": url } },
+        "geometry": { "type": "Polygon", "coordinates": [[[5.9, 45.8], [10.6, 45.8], [10.6, 47.9], [5.9, 47.9], [5.9, 45.8]]] }
+    }] });
+    let out = tmp.path().join("plan");
+    let plan = plan_world(&blended, &geofabrik, &BTreeMap::from([(url.to_owned(), "0".repeat(32))]), &out).unwrap();
+    assert_eq!((plan.landmarks, plan.overlays), (1, 1));
+    let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
+    assert!(catalog.contains("way: [9000000000000]"), "{catalog}");
+    assert!(!catalog.contains("way: [77]"), "{catalog}");
+}

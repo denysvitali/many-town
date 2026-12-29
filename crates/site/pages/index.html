@@ -3,24 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>many.town – your town on one open 3D map</title>
-<meta name="description" content="Built your town in 3D with an AI agent? Paste one prompt into that project, and your agent brings it onto a shared, open map of the Earth.">
+<title>many.town – the real world in 3D, open to every game</title>
+<meta name="description" content="many.town is building one 3D copy of the real world that games, simulations and other software may use freely. Bring your town with one prompt.">
 <meta property="og:title" content="many.town">
-<meta property="og:description" content="Many towns. One Earth. Bring yours with one prompt.">
+<meta property="og:description" content="One 3D copy of the real world, open to every game and every other software.">
 <link rel="icon" href="icon.svg">
 <link rel="alternate" type="text/markdown" href="join.md" title="The prompt">
 <link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{assets}}/index.css">
 </head>
 <body>
-<!-- The tour as a recording, until the live map has loaded or if it can't. -->
-<video id="film" autoplay muted loop playsinline disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
+<!-- A picture of the map, until the live one has loaded or if it can't. -->
+<img id="still" src="{{assets}}/zurich.webp" alt="" fetchpriority="high">
 <div id="stage"></div>
 <div id="loading"><progress id="progress" value="0" aria-label="The live map is loading"></progress></div>
 
 <header>
   <a class="sign" href="./">many.town</a>
-  <nav><button class="explore" type="button">Explore</button><a href="#join">How to join</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
+  <nav><button class="explore" type="button">Explore</button><a href="#join">Add your town</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
 </header>
 
 <!-- For those who took the controls. The layout is that of fsdviz's explorer. -->
@@ -75,17 +75,26 @@
 
 <main>
 <section class="hero">
-  <h1>Many towns.<br>One Earth.</h1>
-  <p>Built your town in 3D with an AI agent? Paste one prompt into that project, and your agent gets it ready for this map, with your name on every building.</p>
+  <h1>The real world in 3D, open to every game.</h1>
+  <p>We are building one 3D copy of the Earth that games, simulations and any other software may use freely. People add it town by town.</p>
   <p class="actions">
     <button class="explore" type="button">Explore the map</button>
-    <button class="copy quiet" type="button">Bring your town</button>
+    <a class="button quiet" href="#join">Add your town</a>
   </p>
 </section>
 
 <div class="sheet">
+<section id="goal">
+  <h2>One world, built once</h2>
+  <div class="pair">
+    <p>Every game, simulator and city project that is set in a real place rebuilds the same streets from nothing. The commercial 3D maps can't be downloaded, changed or shipped inside a game. So the work is done again and again, and most of it is lost.</p>
+    <p>many.town joins that work into one map of the real world: true places, true sizes, one look. Everyone may use it, also commercially, for games, navigation, simulation and research. Every building says who made it and how it is known.</p>
+  </div>
+</section>
+
 <section id="join">
-  <h2>How to join</h2>
+  <h2>Add your town</h2>
+  <p>You have built a real place in 3D, perhaps with an AI agent? One prompt brings it in.</p>
   <ol class="steps">
     <li>
       <h3>Copy the prompt</h3>
@@ -141,7 +150,7 @@
 
 <section class="state">
   <h2>Where this stands</h2>
-  <p>This is early. The prompt is being tested on real projects, and it may still change. The map above shows the base it will all stand on: streets, terrain and buildings of Zürich, Lugano and southern Ticino, compiled from open data by <a href="https://github.com/denysvitali/fsdviz">fsdviz</a>. No town that joined by prompt is in it yet, because the step that merges them is being built now.</p>
+  <p>This is early. The prompt is being tested on real projects, and it may still change. The map above shows the base it will all stand on: streets, terrain and buildings of Zürich, Lugano and southern Ticino, compiled from open data by <a href="https://github.com/denysvitali/fsdviz">fsdviz</a>. No town that joined by prompt is in it yet, because the step that merges them is being built now. Downloads for game engines, as glTF and 3D Tiles, come after that.</p>
   <p class="actions"><button class="explore" type="button">Explore the map</button></p>
 </section>
 
@@ -160,7 +169,7 @@
 <script type="module">
   // Shown before any WebAssembly is there, so this part is not Rust.
   const find = (id) => document.getElementById(id);
-  const [state, bar, where, film, copied] = [document.body.classList, find("progress"), find("where"), find("film"), find("copied")];
+  const [state, bar, where, copied] = [document.body.classList, find("progress"), find("where"), find("copied")];
   const prompt = document.querySelector("#prompt pre");
   for (const button of document.querySelectorAll(".copy")) button.onclick = async () => {
     try {
@@ -194,13 +203,13 @@
   }
   const start = () => (map ??= load().catch((error) => {
     state.remove("loading", "exploring", "shown");
-    state.add("recorded");
+    state.add("failed");
     where.textContent = "The live map can't run in this browser.";
     throw error;
   }));
 
   for (const button of document.querySelectorAll(".explore")) button.onclick = () => {
-    if (state.contains("recorded")) return;
+    if (state.contains("failed")) return;
     state.add("exploring");
     scrollTo(0, 0);
     dispatchEvent(new Event("explore"));
@@ -210,13 +219,17 @@
   /** Whether the live tour would run smoothly here, on a graphics card. */
   function smooth() {
     const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
-    gl?.getExtension("WEBGL_lose_context")?.loseContext();
-    return !!gl;
+    if (!gl) return false;
+    const name = gl.getExtension("WEBGL_debug_renderer_info") ? gl.getParameter(37446) : gl.getParameter(gl.RENDERER);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return !/swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
   }
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) film.pause();
   // A link to a place on the map.
   if (/^#-?\d/.test(location.hash)) state.add("exploring");
-  if (state.contains("exploring") || (smooth() && !navigator.connection?.saveData)) start();
+  // The text comes first: the map waits until the page has settled.
+  const calm = window.requestIdleCallback ?? ((then) => setTimeout(then, 300));
+  if (state.contains("exploring")) start();
+  else addEventListener("load", () => calm(() => smooth() && !navigator.connection?.saveData && start()));
 </script>
 </body>
 </html>

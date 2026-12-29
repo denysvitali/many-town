@@ -8,8 +8,8 @@ use wasm_bindgen::{prelude::*, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
     AddEventListenerOptions, Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlElement, HtmlInputElement,
-    HtmlMediaElement, HtmlOptionElement, HtmlProgressElement, HtmlSelectElement, KeyboardEvent, MouseEvent,
-    PointerEvent, Response, WheelEvent, Window, Worker, WorkerOptions, WorkerType,
+    HtmlOptionElement, HtmlProgressElement, HtmlSelectElement, KeyboardEvent, MouseEvent, PointerEvent, Response,
+    WheelEvent, Window, Worker, WorkerOptions, WorkerType,
 };
 
 /// fsdviz publishes the base map. GitHub Pages lets every site read it.
@@ -20,6 +20,8 @@ const START: &str = "#47.3672000,8.5440000,500,345,-22";
 /// graphics are ready.
 const PICTURES_DONE: f64 = 0.55;
 const READY: f64 = 0.65;
+/// Milliseconds for a frame of the tour: 30 a second leave the page its time.
+const TOUR_FRAME: f64 = 1000.0 / 30.0;
 /// The tour is one long ride. For each part the metres above the street (0.1
 /// for the seat of a car), the light and how many seconds it takes.
 const TOUR: [(f64, &str, f64); 6] = [
@@ -114,13 +116,9 @@ extern "C" {
     #[wasm_bindgen(method, structural, getter)]
     fn software(this: &Status) -> bool;
     #[wasm_bindgen(method, structural, getter)]
-    fn high(this: &Status) -> bool;
-    #[wasm_bindgen(method, structural, getter)]
     fn needed(this: &Status) -> u32;
     #[wasm_bindgen(method, structural, getter)]
     fn loaded(this: &Status) -> u32;
-    #[wasm_bindgen(method, structural, getter)]
-    fn pace(this: &Status) -> f64;
 }
 
 struct Page {
@@ -140,7 +138,15 @@ struct Page {
     tapped: Option<(Point, f64)>,
     /// Device pixels for each CSS pixel. Falls when frames take too long.
     sharp: f64,
-    slow_since: Option<f64>,
+    /// Milliseconds between frames on average, when the last one was, and when
+    /// less was last drawn because of it.
+    pace: f64,
+    drawn: f64,
+    eased: f64,
+    /// The tour has stopped at one picture.
+    frozen: bool,
+    /// Nothing is on the canvas since its size changed.
+    empty: bool,
     described: f64,
     said: f64,
     introduced: bool,
@@ -281,6 +287,11 @@ impl Page {
     /// Ends the tour: the title goes, the buttons come.
     fn take_over(&mut self) {
         if self.tour.take().is_some() {
+            // Finer, unless the tour was already too much.
+            if self.sharp == 1.0 {
+                self.sharp = finest();
+            }
+            self.frozen = false;
             dim(false);
             find::<HtmlSelectElement>("light").set_value(TOUR[0].1);
             window().scroll_to_with_x_and_y(0.0, 0.0);
@@ -293,12 +304,16 @@ impl Page {
         view.street();
     }
 
-    fn resize(&self, view: &View) {
+    fn resize(&mut self, view: &View) {
         let [w, h] = canvas_size(self.sharp);
         if let Some(canvas) = document().query_selector("#stage canvas").ok().flatten() {
             let canvas: HtmlCanvasElement = canvas.unchecked_into();
-            canvas.set_width(w);
-            canvas.set_height(h);
+            // Setting the size empties the canvas, even to the size it has.
+            if (canvas.width(), canvas.height()) != (w, h) {
+                canvas.set_width(w);
+                canvas.set_height(h);
+                self.empty = true;
+            }
         }
         view.resize(w, h);
     }
@@ -391,7 +406,7 @@ impl Page {
             .expect("a note");
     }
 
-    fn describe(&mut self, view: &View, time: f64) {
+    fn describe(&mut self, view: &View) {
         self.introduce(view);
         let s = view.status();
         if self.riding && !s.riding() {
@@ -420,7 +435,6 @@ impl Page {
         if s.shown() {
             if !body().class_list().contains("shown") {
                 body().class_list().add_1("shown").expect("a class");
-                find::<HtmlMediaElement>("film").pause().ok();
             }
         } else {
             line = "Loading the map…".into();
@@ -441,23 +455,29 @@ impl Page {
         } else if now() - self.said > 2500.0 {
             say("");
         }
-        self.keep_pace(view, &s, time);
     }
 
-    /// Draws less when the last second was slow: first fewer pixels, then
-    /// fewer effects.
-    fn keep_pace(&mut self, view: &View, s: &Status, time: f64) {
-        if s.loading() || !s.high() || s.pace() < 30.0 {
-            self.slow_since = None;
-        } else if time - *self.slow_since.get_or_insert(time) > 1000.0 {
-            self.slow_since = None;
-            if self.sharp > 1.0 {
-                self.sharp = (self.sharp * 0.75).max(1.0);
-                self.resize(view);
-            } else {
+    /// Draws less as long as frames take too long, whatever the reason. During
+    /// the tour some tiles are always loading, so that is no excuse.
+    fn keep_pace(&mut self, view: &View, time: f64) {
+        let passed = (time - std::mem::replace(&mut self.drawn, time)).min(250.0);
+        self.pace += (passed - self.pace) * 0.1;
+        let most = if self.tour.is_some() { 1.4 * TOUR_FRAME } else { 28.0 };
+        if self.pace < most || time - self.eased < 1000.0 {
+            return;
+        }
+        (self.eased, self.pace) = (time, 0.0);
+        match self.sharp {
+            s if s > 1.0 => self.sharp = 1.0,
+            s if s > 0.75 => self.sharp = 0.75,
+            s if s > 0.5 => {
+                self.sharp = 0.5;
                 view.lower_quality();
             }
+            // As little as it gets. A still picture beats a stuttering tour.
+            _ => self.frozen = self.tour.is_some() && view.status().shown(),
         }
+        self.resize(view);
     }
 }
 
@@ -474,16 +494,29 @@ fn tick(time: f64) {
             view.free();
             return;
         }
-        // Nothing to draw behind the text further down.
-        if page.tour.is_some() && window().scroll_y().unwrap_or_default() > stage_size()[1] {
-            return;
+        if page.tour.is_some() && !page.empty && view.status().shown() {
+            // The picture stands still while the page scrolls over it.
+            if page.frozen || window().scroll_y().unwrap_or_default() > 40.0 {
+                page.drawn = time;
+                return;
+            }
+            if time - page.drawn < TOUR_FRAME - 6.0 {
+                again = true;
+                return;
+            }
+        }
+        if again_soon(time, page.drawn) {
+            page.keep_pace(&view, time);
+        } else {
+            page.drawn = time;
         }
         page.play(&view, time);
         page.flush(&view);
         again = view.frame(time);
+        page.empty = false;
         if !again || time - page.described > 150.0 {
             page.described = time;
-            page.describe(&view, time);
+            page.describe(&view);
         }
         if !again && page.introduced && page.tour.is_none() {
             let link = view.link();
@@ -526,6 +559,15 @@ fn progress(share: f64) {
 fn linked() -> Option<String> {
     let hash = window().location().hash().ok()?;
     hash.trim_start_matches('#').starts_with(|c: char| c.is_ascii_digit() || c == '-').then_some(hash)
+}
+
+/// Whether a frame follows the one before, not a rest.
+fn again_soon(time: f64, before: f64) -> bool {
+    time - before < 1000.0
+}
+
+fn finest() -> f64 {
+    window().device_pixel_ratio().min(1.5)
 }
 
 fn stage_size() -> [f64; 2] {
@@ -574,8 +616,10 @@ async fn open(link: String) -> Result<(), JsValue> {
                 if let Some(page) = page {
                     progress(READY);
                     if view.status().software() {
-                        page.sharp = page.sharp.min(0.75);
+                        page.sharp = 0.5;
                     }
+                    // Without the costliest effects, but with the sun's shadows.
+                    view.lower_quality();
                     page.resize(&view);
                     page.view = Some(view);
                 }
@@ -619,8 +663,13 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
         pan: false,
         pressed: None,
         tapped: None,
-        sharp: window().device_pixel_ratio().min(2.0),
-        slow_since: None,
+        // Behind the title nobody needs more. Exploring asks for more.
+        sharp: if body().class_list().contains("exploring") { finest() } else { 1.0 },
+        pace: 0.0,
+        drawn: 0.0,
+        eased: 0.0,
+        frozen: false,
+        empty: false,
         described: 0.0,
         said: 0.0,
         introduced: false,
@@ -650,6 +699,7 @@ fn pointers() {
                     return;
                 }
                 p.take_over();
+                p.resize(view);
             }
             target.set_pointer_capture(e.pointer_id()).ok();
             let at = place(&e);
@@ -819,7 +869,18 @@ fn buttons() {
             p.mention(if copied.is_ok() { "Link copied" } else { "The address bar has the link" });
         });
     });
-    on(&window(), "explore", |_: Event| with(|p, _| p.take_over()));
+    // Also while the view is still opening.
+    on(&window(), "explore", |_: Event| {
+        PAGE.with_borrow_mut(|page| {
+            if let Some(page) = page {
+                page.take_over();
+                if let Some(view) = page.view.clone() {
+                    page.resize(&view);
+                }
+            }
+        });
+        wake();
+    });
     on(&window(), "scroll", |_: Event| wake());
     on(&window(), "hashchange", |_: Event| {
         if let Some(place) = linked() {

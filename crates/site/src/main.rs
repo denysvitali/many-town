@@ -29,7 +29,7 @@ fn main() -> Result<()> {
         let name = format!("{picture}.webp");
         fs::copy(pictures.join(&name), assets.join(&name))?;
     }
-    for name in ["decoder.js", "index.css"] {
+    for name in ["decoder.js", "index.css", "zurich.webp"] {
         fs::copy(pages.join(name), assets.join(name))?;
     }
 
@@ -54,7 +54,8 @@ fn main() -> Result<()> {
 const LLMS: &str = "\
 # many.town
 
-> One open 3D map of the Earth, merged from towns that many people rebuilt with their own AI agents.
+> One 3D copy of the real world that games, simulations and other software may use freely, merged from towns that \
+many people rebuilt with their own AI agents.
 
 To bring the project you are working in to the map, follow join.md. It is written for you. Only your user can state \
 authorship, licence and consent, and nothing may be published before they agree.

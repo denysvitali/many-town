@@ -86,8 +86,8 @@ Also build a synthetic town as a permanent test: the same building from five aut
 
 ### 3. Open the door
 
-- **many.town:** what this is in one sentence, a button that copies the prompt, and a globe with a pin for each town.
-- `many.town/join.md` serves the prompt as plain text, `llms.txt` points agents to it. Both are generated from `PROMPT.md`, never copied by hand.
+- **many.town:** ~~what this is in one sentence, a button that copies the prompt~~ (done, on GitHub Pages, live over fsdviz's base map), and a globe with a pin for each town.
+- ~~`many.town/join.md` serves the prompt as plain text, `llms.txt` points agents to it. Both are generated from `PROMPT.md`, never copied by hand.~~ Done.
 - **A page for each town**, such as `many.town/zurich`: the 3D view, its authors with links to their projects, sources, and how much is measured or invented.
 - **Inspect:** click a building to see who made it, how it is known, and what else was offered.
 - Pull request, check, review, publish. An author can see why something was refused, in words their agent can act on.

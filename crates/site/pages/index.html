@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>many.town – your town on one open 3D map</title>
+<meta name="description" content="Built your town in 3D with an AI agent? Paste one prompt into that project, and your agent brings it onto a shared, open map of the Earth.">
+<meta property="og:title" content="many.town">
+<meta property="og:description" content="Many towns. One Earth. Bring yours with one prompt.">
+<link rel="icon" href="icon.svg">
+<link rel="alternate" type="text/markdown" href="join.md" title="The prompt">
+<link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{assets}}/index.css">
+</head>
+<body>
+<div id="stage"></div>
+
+<header>
+  <a class="sign" href="./">many.town</a>
+  <nav><a href="#join">How to join</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
+</header>
+
+<!-- For those who took the controls. The layout is that of fsdviz's explorer. -->
+<div id="controls">
+<nav class="bar modes" aria-label="View">
+  <button id="ride" title="Ride along the street, from any height (1 or Space)">Ride</button>
+  <button id="street" title="Down to the street (2)">Street</button>
+  <button id="above" title="The city from above (4)">Bird's eye</button>
+  <select id="light" aria-label="Lighting">
+    <option value="day">Daylight</option>
+    <option value="sunset">Sunset</option>
+    <option value="night">Night</option>
+  </select>
+</nav>
+<form id="go" class="bar">
+  <select id="places" aria-label="Places"><option disabled selected>Places</option></select>
+  <input id="coordinates" aria-label="Coordinates" placeholder="47.3700, 8.5432" autocomplete="off" enterkeyhint="go" spellcheck="false">
+  <button>Go</button>
+  <button type="button" id="copy">Copy link</button>
+</form>
+<div class="bar zoom" role="group" aria-label="Zoom">
+  <button id="closer" aria-label="Zoom in">+</button>
+  <button id="farther" aria-label="Zoom out">−</button>
+</div>
+<button id="forward" class="bar" aria-label="Move forward">▲</button>
+<details id="help" class="bar">
+  <summary aria-label="Controls">?</summary>
+  <dl class="touch">
+    <dt>Pinch</dt><dd>zoom in or out</dd>
+    <dt>Drag</dt><dd>look around on the street, pan from above</dd>
+    <dt>Two fingers</dt><dd>twist to turn, slide up or down to tilt</dd>
+    <dt>▲</dt><dd>go ahead</dd>
+    <dt>Double-tap</dt><dd>a step closer</dd>
+  </dl>
+  <dl class="keys">
+    <dt>Wheel, pinch</dt><dd>zoom in or out</dd>
+    <dt>Drag</dt><dd>look around</dd>
+    <dt>Right-drag</dt><dd>move the map, above the roofs</dd>
+    <dt>W A S D</dt><dd>move, or pick the turn on a ride</dd>
+    <dt>Q E</dt><dd>down, up</dd>
+    <dt>Shift</dt><dd>faster</dd>
+    <dt>Double-click</dt><dd>a step closer</dd>
+    <dt>Space</dt><dd>ride, stop</dd>
+    <dt>R</dt><dd>usual view</dd>
+    <dt>1–4</dt><dd>ride, street, roofs, bird's eye</dd>
+  </dl>
+</details>
+</div>
+<div id="where"></div>
+<div id="message" class="bar" role="status" hidden></div>
+<div id="credits"></div>
+
+<main>
+<section class="hero">
+  <h1>Many towns.<br>One Earth.</h1>
+  <p>Built your town in 3D with an AI agent? Paste one prompt into that project, and your agent gets it ready for this map, with your name on every building.</p>
+  <p class="actions">
+    <button class="copy" type="button">Copy the prompt</button>
+    <button id="take" class="quiet" type="button">Take the controls</button>
+  </p>
+</section>
+
+<div class="sheet">
+<section id="join">
+  <h2>How to join</h2>
+  <ol class="steps">
+    <li>
+      <h3>Copy the prompt</h3>
+      <p>It is plain text and works with Claude Code, Codex and other coding agents. <a href="#prompt">Read it first</a> if you like.</p>
+    </li>
+    <li>
+      <h3>Paste it into your agent</h3>
+      <p>Open the agent in your project's folder. It works out where your buildings stand, checks them against open maps and writes a package beside your code. Your project itself isn't changed.</p>
+    </li>
+    <li>
+      <h3>Answer five questions</h3>
+      <p>Whose work is it? Was Google Maps a model for any of it? Which licence, which name for the credit, and may it be published? Until you say yes, nothing leaves your computer.</p>
+    </li>
+    <li>
+      <h3>Your agent opens a pull request</h3>
+      <p>The package goes into a public repository of yours, and one small file with its address comes to ours. A person looks at the first package of every author.</p>
+    </li>
+  </ol>
+  <p class="actions"><button class="copy" type="button">Copy the prompt</button></p>
+</section>
+
+<section class="pair">
+  <div>
+    <h2>What the map takes</h2>
+    <ul>
+      <li>Buildings, landmarks, bridges and statues made for your project</li>
+      <li>Facts you found out: a height, a wall colour, a year, a house that is gone</li>
+      <li>Invented details too, as long as they say so</li>
+    </ul>
+  </div>
+  <div>
+    <h2>What stays out</h2>
+    <ul>
+      <li>Anything copied from Google, Bing, Apple or Yandex maps</li>
+      <li>Models whose licence forbids sharing or commercial use</li>
+      <li>Streets, terrain, light and shaders. The map makes those once, for everyone</li>
+      <li>Fictional places</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>What happens to your work</h2>
+  <dl>
+    <dt>It stays yours</dt>
+    <dd>Models are shared under CC BY 4.0 or CC0, whichever you choose. With CC BY, your name goes wherever the building goes.</dd>
+    <dt>It competes building by building</dt>
+    <dd>If five people made the same church, the one closest to the real church is shown and the others are kept.</dd>
+    <dt>You can leave</dt>
+    <dd>Delete your file in <code>towns/</code> with a pull request, and the map drops your package. Copies that others already made keep their licence.</dd>
+  </dl>
+</section>
+
+<section class="state">
+  <h2>Where this stands</h2>
+  <p>This is early. The prompt is being tested on real projects, and it may still change. The map above shows the base it will all stand on: streets, terrain and buildings of Zürich, Lugano and southern Ticino, compiled from open data by <a href="https://github.com/denysvitali/fsdviz">fsdviz</a>. No town that joined by prompt is in it yet, because the step that merges them is being built now.</p>
+</section>
+
+<section id="prompt">
+  <h2>The prompt</h2>
+  <p class="actions"><button class="copy" type="button">Copy the prompt</button> <a class="button" href="join.md">Open as text</a></p>
+  <pre tabindex="0" aria-label="The prompt">{{prompt}}</pre>
+</section>
+<footer>
+  <p>Code: <a href="https://github.com/denysvitali/many-town/blob/main/LICENSE">MIT</a>. Map data: <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> and the sources named on the map. Not for navigation.</p>
+</footer>
+</div>
+</main>
+
+<p id="copied" role="status"></p>
+<script>
+  // Too little to load WebAssembly for.
+  const [prompt, copied] = [document.querySelector("#prompt pre"), document.getElementById("copied")];
+  for (const button of document.querySelectorAll(".copy")) button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(prompt.textContent);
+      copied.textContent = "Copied. Now paste it into your agent.";
+    } catch {
+      getSelection().selectAllChildren(prompt);
+      prompt.scrollIntoView();
+      copied.textContent = "Selected. Copy it with Ctrl or ⌘ and C.";
+    }
+    setTimeout(() => (copied.textContent = ""), 4000);
+  };
+</script>
+<script type="module">
+  const folder = new URL("{{assets}}/", document.baseURI).href;
+  try {
+    const page = await import(folder + "page.js");
+    await page.default();
+    await page.start(page.Explorer, folder);
+  } catch (error) {
+    // The sky and the instructions remain.
+    const message = document.getElementById("where");
+    message.textContent = "The 3D view can't run in this browser.";
+    throw error;
+  }
+</script>
+</body>
+</html>

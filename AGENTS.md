@@ -4,10 +4,12 @@ One open 3D map, merged from projects that already exist and brought by their au
 
 - `PROMPT.md` — the product. It has to work alone, without a server or a tool of ours. Test every change with a fresh agent on a real project. Its JSON examples are a test.
 - `crates/map-package` — our side of it: `rules.rs` (what is allowed), `check.rs`, `glb.rs`, `geo.rs`, and the program `many-town`. Keep it in step with the prompt. Packages are hostile: execute nothing, follow no links, ask no network. Every new way to break it gets a test. Few dependencies.
+- `crates/site` — writes the website to `dist/`: `cargo run -p site`. Its pages are in `pages/`. The prompt on it comes from `PROMPT.md`, never by hand.
+- `crates/map-page` — the live map behind the home page: a tour until the visitor takes the controls, in Rust around fsdviz's `map-explorer`, taken at a pinned commit. It reads the map that fsdviz publishes. When that changes its format, raise the commit.
 - `docs/build.md` — what to build, in which order. `docs/design.md` — why.
 
 All code is Rust. Crates follow fsdviz's workspace, whose map platform moves here in milestone 4.
 
-Checks: `mise install`, then `mise exec -- cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. CI runs the same. Trials on other projects stay outside this checkout and are never published.
+Checks: `mise install`, then `mise exec -- cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. CI runs the same, lints `map-page` for wasm32 and publishes the site from `main`. For a change of the site look at the title, the text below it and the controls, wide and on a phone. Trials on other projects stay outside this checkout and are never published.
 
 Never add Google, Bing, Apple or Yandex imagery or anything derived from it, NC or SA models, models or packages themselves (git can't forget them), or a package its author hasn't agreed to.

@@ -13,23 +13,20 @@ h1 { max-width:12em; margin:0 0 20px; font-size:clamp(42px,6vw,76px); font-weigh
 h2 { margin:0 0 24px; font-size:clamp(28px,3.2vw,38px); font-weight:750; letter-spacing:-.015em; }
 h3 { margin:0 0 6px; font-size:21px; font-weight:700; }
 p,ul,ol,dl,dd { margin:0; }
-/* Behind everything first a picture of it, then the live map. */
+/* Behind everything first a picture, then the live map. */
 #still,#stage { position:fixed; inset:0; width:100%; height:100%; }
 #still { object-fit:cover; background:linear-gradient(#5b8fc0,#b9cfe2 60%,#8fa58f); }
 #stage { user-select:none; -webkit-user-select:none; }
 #stage canvas { display:block; width:100%; height:100%; opacity:0; transition:opacity .5s; }
 .shown #stage { background:#0d1722; cursor:grab; transition:background 0s .6s; }
 .shown #stage canvas { opacity:1; }
-.dim #stage canvas { opacity:0; }
-/* Loading: a line below the title, and the middle of the window for whoever is waiting to explore. */
-#loading { display:none; position:fixed; z-index:2; inset:auto 0 0; }
-.loading:not(.shown) #loading { display:block; }
-progress { display:block; width:100%; height:5px; border:0; appearance:none; -webkit-appearance:none; background:#ffffff40; }
+/* Loading, in the middle of the window. */
+#loading { display:none; position:fixed; z-index:2; inset:calc(50% - 4px) auto auto 50%; width:min(360px,72vw); transform:translateX(-50%); border-radius:4px; overflow:hidden; }
+progress { display:block; width:100%; height:8px; border:0; appearance:none; -webkit-appearance:none; background:#101b28c0; }
 progress::-webkit-progress-bar { background:none; }
 progress::-webkit-progress-value { background:#fff; transition:width .3s; }
 progress::-moz-progress-bar { background:#fff; }
-.exploring:not(.shown) #loading { inset:calc(50% - 4px) auto auto 50%; width:min(360px,72vw); transform:translateX(-50%); border-radius:4px; overflow:hidden; }
-.exploring:not(.shown) #loading progress { height:8px; background:#101b28c0; }
+.exploring:not(.shown) #loading { display:block; }
 .exploring:not(.shown) #where { inset:calc(50% + 20px) auto auto 50%; transform:translateX(-50%); }
 .failed .explore { display:none; }
 header { position:absolute; z-index:2; inset:0 0 auto; display:flex; align-items:center; justify-content:space-between; padding:22px clamp(20px,4vw,56px); color:#fff; pointer-events:none; }
@@ -98,7 +95,7 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 .exploring #stage:active { cursor:grabbing; }
 .bar { position:fixed; z-index:2; color:#f4f9ff; background:#101b28e0; border-radius:12px; font:500 15px/1.4 Overpass,system-ui,sans-serif; }
 .bar :is(button,select,input),button.bar { min-height:38px; padding:2px 11px 0; border:0; border-radius:8px; background:#ffffff14; color:inherit; font:inherit; }
-button.bar { background:#101b28e0; }
+button.bar { background:#101b28e0; color:#fff; }
 .bar :is(button,select) { cursor:pointer; }
 .bar :is(button,select):hover { background:#ffffff26; }
 .bar option { color:#111; background:#fff; }
@@ -123,10 +120,10 @@ body:not(.exploring) #message { display:none; }
 #help .touch { display:none; }
 #help dt { margin:0; color:#9ad4ff; font-weight:500; }
 #help dd { color:inherit; }
-#credits { position:fixed; z-index:0; inset:auto 0 0; padding:4px 8px 2px; background:#101920c4; color:#fff; font-size:11px; line-height:15px; }
-#credits:empty { display:none; }
+#credits { position:fixed; z-index:0; bottom:0; left:0; max-width:100%; padding:4px 8px 2px; border-radius:0 6px 0 0; background:#101920c4; color:#fff; font-size:11px; line-height:15px; }
+#credits summary { cursor:pointer; }
 #credits a { color:inherit; }
-.exploring #credits { z-index:2; }
+.exploring #credits { z-index:3; }
 @media (pointer:coarse) {
   #forward { display:block; }
   .zoom,#help .touch { display:grid; }
@@ -140,9 +137,9 @@ body:not(.exploring) #message { display:none; }
   #go select { max-width:27vw; }
   .modes { top:118px; left:8px; }
   .zoom { top:118px; bottom:auto; right:8px; }
-  .exploring #where { left:8px; bottom:92px; }
-  #help { right:8px; bottom:64px; }
-  #forward { bottom:128px; }
+  .exploring #where { left:8px; }
+  #help { right:8px; }
+  #forward { bottom:92px; }
 }
 @media (max-width:420px) {
   .modes :is(button,select) { padding-inline:8px; }

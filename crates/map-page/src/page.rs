@@ -1,4 +1,5 @@
 use crate::gesture::{Change, Gesture, Point};
+use crate::pace::{Effects, Pace};
 use js_sys::{Array, Reflect, Uint8Array};
 // Linked for what it exports to JavaScript: `Explorer` and `decode`.
 use map_explorer as _;
@@ -15,24 +16,12 @@ use web_sys::{
 /// Our copy of the base map (main.yml). Pages lets every site read it, so a
 /// page on this machine or a fork shows the map too.
 const MAPS: &str = "https://many.town/maps/";
-/// Where the tour begins: above the Limmat in Zürich, along the river.
+/// Where it opens: above the Limmat in Zürich, along the river.
 const START: &str = "#47.3672000,8.5440000,500,345,-22";
 /// The share of loading that is done once the pictures are there, and once the
 /// graphics are ready.
 const PICTURES_DONE: f64 = 0.55;
 const READY: f64 = 0.65;
-/// Milliseconds for a frame of the tour: 30 a second leave the page its time.
-const TOUR_FRAME: f64 = 1000.0 / 30.0;
-/// The tour is one long ride. For each part the metres above the street (0.1
-/// for the seat of a car), the light and how many seconds it takes.
-const TOUR: [(f64, &str, f64); 6] = [
-    (70.0, "day", 16.0),
-    (0.1, "day", 20.0),
-    (110.0, "sunset", 18.0),
-    (0.1, "sunset", 18.0),
-    (110.0, "night", 16.0),
-    (0.1, "night", 20.0),
-];
 /// In the order of `map_render::PICTURES`.
 const PICTURES: [&str; 8] = ["leaves", "bark", "ground", "facades", "lawn", "hills", "relief", "shops"];
 
@@ -90,6 +79,8 @@ extern "C" {
     fn go(this: &View, link: &str) -> bool;
     #[wasm_bindgen(method, structural, js_name = setLight)]
     fn set_light(this: &View, preset: &str);
+    #[wasm_bindgen(method, structural, js_name = setQuality)]
+    fn set_quality(this: &View, high: bool);
     #[wasm_bindgen(method, structural, js_name = lowerQuality)]
     fn lower_quality(this: &View);
     #[wasm_bindgen(method, structural)]
@@ -137,34 +128,19 @@ struct Page {
     /// Where and when a finger went down, and the tap before.
     pressed: Option<(Point, f64)>,
     tapped: Option<(Point, f64)>,
-    /// Device pixels for each CSS pixel. Falls when frames take too long.
-    sharp: f64,
-    /// Milliseconds between frames on average, when the last one was, and when
-    /// less was last drawn because of it.
-    pace: f64,
-    drawn: f64,
-    eased: f64,
-    /// The tour has stopped at one picture.
-    frozen: bool,
-    /// Nothing is on the canvas since its size changed.
-    empty: bool,
+    pace: Pace,
+    /// What the view draws with now.
+    effects: Effects,
+    /// Where the camera is, and since when.
+    at: String,
+    since: f64,
+    /// Nothing moves, so the picture is as sharp as it gets.
+    resting: bool,
     described: f64,
     said: f64,
     introduced: bool,
     /// Whether a ride goes on that nobody has stopped.
     riding: bool,
-    /// Until the visitor explores.
-    tour: Option<Tour>,
-}
-
-/// What the page does by itself: it rides on behind the title.
-#[derive(Default)]
-struct Tour {
-    part: usize,
-    /// When the next part begins, once the first has begun.
-    next: Option<f64>,
-    /// When to look for a street again.
-    retry: f64,
 }
 
 thread_local! {
@@ -258,62 +234,19 @@ impl Page {
         }
     }
 
-    fn play(&mut self, view: &View, time: f64) {
-        let Some(tour) = &mut self.tour else { return };
-        // Whoever asked for less motion gets a still picture.
-        if calm() || !view.status().shown() {
-            return;
-        }
-        if !view.status().riding() && time > tour.retry {
-            tour.retry = time + 1000.0;
-            view.ride(true);
-        }
-        let begin = match tour.next {
-            None => true,
-            Some(next) => {
-                dim(time > next - 500.0);
-                time > next
-            }
-        };
-        if begin {
-            tour.part = tour.next.map_or(0, |_| (tour.part + 1) % TOUR.len());
-            let (height, light, seconds) = TOUR[tour.part];
-            tour.next = Some(time + seconds * 1000.0);
-            view.set_light(light);
-            view.rise(height);
-            dim(false);
-        }
-    }
-
-    /// Ends the tour: the title goes, the buttons come.
-    fn take_over(&mut self) {
-        if self.tour.take().is_some() {
-            // Finer, unless the tour was already too much.
-            if self.sharp == 1.0 {
-                self.sharp = finest();
-            }
-            self.frozen = false;
-            dim(false);
-            find::<HtmlSelectElement>("light").set_value(TOUR[0].1);
-            window().scroll_to_with_x_and_y(0.0, 0.0);
-            body().class_list().add_1("exploring").expect("a class");
-        }
-    }
-
     fn street(&mut self, view: &View) {
         self.riding = false;
         view.street();
     }
 
     fn resize(&mut self, view: &View) {
-        let [w, h] = canvas_size(self.sharp);
+        let [w, h] = canvas_size(self.pace.sharp(stage_size(), ratio(), self.resting));
         if let Some(canvas) = document().query_selector("#stage canvas").ok().flatten() {
             let canvas: HtmlCanvasElement = canvas.unchecked_into();
             // Setting the size empties the canvas, even to the size it has.
             if (canvas.width(), canvas.height()) != (w, h) {
                 canvas.set_width(w);
                 canvas.set_height(h);
-                self.empty = true;
             }
         }
         view.resize(w, h);
@@ -389,7 +322,7 @@ impl Page {
             let option = HtmlOptionElement::new_with_text_and_value(&get(&p, "name"), &get(&p, "link"));
             list.append_child(&option.expect("an option")).expect("a place in the list");
         }
-        let credits: Element = find("credits");
+        let credits: Element = find("sources");
         credits.set_text_content(Some("Base map: "));
         for (i, s) in sources.iter().enumerate() {
             let url = get(&s, "url");
@@ -416,15 +349,11 @@ impl Page {
         self.riding = s.riding();
         let at = view.whereabouts();
         let up = if at[2] < 1000.0 { format!("{:.0} m", at[2]) } else { format!("{:.1} km", at[2] / 1000.0) };
-        let mut line = if self.tour.is_some() {
-            format!("Zürich, live · {up} up")
-        } else {
-            format!("{:.5}, {:.5} · {up} up", at[0], at[1])
-        };
+        let mut line = format!("{:.5}, {:.5} · {up} up", at[0], at[1]);
         if s.riding() {
             line += &format!(" · {:.0} km/h", at[4] * 3.6);
         }
-        if self.tour.is_none() && s.loading() && s.needed() > s.loaded() {
+        if s.loading() && s.needed() > s.loaded() {
             line += &format!(" · loading {} of {}", s.loaded(), s.needed());
         }
         let ride: Element = find("ride");
@@ -458,27 +387,36 @@ impl Page {
         }
     }
 
-    /// Draws less as long as frames take too long, whatever the reason. During
-    /// the tour some tiles are always loading, so that is no excuse.
-    fn keep_pace(&mut self, view: &View, time: f64) {
-        let passed = (time - std::mem::replace(&mut self.drawn, time)).min(250.0);
-        self.pace += (passed - self.pace) * 0.1;
-        let most = if self.tour.is_some() { 1.4 * TOUR_FRAME } else { 28.0 };
-        if self.pace < most || time - self.eased < 1000.0 {
-            return;
-        }
-        (self.eased, self.pace) = (time, 0.0);
-        match self.sharp {
-            s if s > 1.0 => self.sharp = 1.0,
-            s if s > 0.75 => self.sharp = 0.75,
-            s if s > 0.5 => {
-                self.sharp = 0.5;
+    /// Sets the size and the effects by the pace.
+    fn adjust(&mut self, view: &View) {
+        let effects = self.pace.effects();
+        if std::mem::replace(&mut self.effects, effects) != effects {
+            view.set_quality(effects != Effects::Low);
+            if effects == Effects::Balanced {
                 view.lower_quality();
             }
-            // As little as it gets. A still picture beats a stuttering tour.
-            _ => self.frozen = self.tour.is_some() && view.status().shown(),
         }
         self.resize(view);
+    }
+
+    /// Before each frame: less while it moves too slowly, all once it rests.
+    fn keep_pace(&mut self, view: &View, time: f64) {
+        let s = view.status();
+        let at = view.link();
+        let touched = !self.held.is_empty() || !self.fingers.is_empty() || self.drag.is_some();
+        if touched || at != self.at {
+            (self.at, self.since) = (at, time);
+        }
+        let resting = time - self.since > 250.0 && s.shown() && !s.software();
+        if std::mem::replace(&mut self.resting, resting) != resting {
+            self.resize(view);
+        }
+        // New tiles take time too, and drawing less wouldn't help.
+        if resting || !s.shown() || s.loading() {
+            self.pace.skip();
+        } else if self.pace.frame(time, stage_size(), ratio()) {
+            self.adjust(view);
+        }
     }
 }
 
@@ -495,31 +433,20 @@ fn tick(time: f64) {
             view.free();
             return;
         }
-        if page.tour.is_some() && !page.empty && view.status().shown() {
-            // The picture stands still while the page scrolls over it.
-            if page.frozen || window().scroll_y().unwrap_or_default() > 40.0 {
-                page.drawn = time;
-                return;
-            }
-            if time - page.drawn < TOUR_FRAME - 6.0 {
-                again = true;
-                return;
-            }
-        }
-        if again_soon(time, page.drawn) {
-            page.keep_pace(&view, time);
-        } else {
-            page.drawn = time;
-        }
-        page.play(&view, time);
+        page.keep_pace(&view, time);
         page.flush(&view);
         again = view.frame(time);
-        page.empty = false;
+        if !again {
+            page.pace.skip();
+            // Until it has stood still long enough for the sharp picture.
+            let s = view.status();
+            again = !page.resting && s.shown() && !s.software();
+        }
         if !again || time - page.described > 150.0 {
             page.described = time;
             page.describe(&view);
         }
-        if !again && page.introduced && page.tour.is_none() {
+        if !again && page.introduced {
             let link = view.link();
             window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&link))).ok();
         }
@@ -541,15 +468,6 @@ fn body() -> HtmlElement {
     document().body().expect("a body")
 }
 
-/// Darkens the picture for a moment, so that the light can change behind it.
-fn dim(on: bool) {
-    body().class_list().toggle_with_force("dim", on).expect("a class");
-}
-
-fn calm() -> bool {
-    window().match_media("(prefers-reduced-motion: reduce)").ok().flatten().is_some_and(|m| m.matches())
-}
-
 /// How far loading is, 0 to 1. The page itself fills the first part while it
 /// fetches this module.
 fn progress(share: f64) {
@@ -562,13 +480,9 @@ fn linked() -> Option<String> {
     hash.trim_start_matches('#').starts_with(|c: char| c.is_ascii_digit() || c == '-').then_some(hash)
 }
 
-/// Whether a frame follows the one before, not a rest.
-fn again_soon(time: f64, before: f64) -> bool {
-    time - before < 1000.0
-}
-
-fn finest() -> f64 {
-    window().device_pixel_ratio().min(1.5)
+/// Device pixels for each CSS pixel.
+fn ratio() -> f64 {
+    window().device_pixel_ratio()
 }
 
 fn stage_size() -> [f64; 2] {
@@ -597,7 +511,12 @@ async fn open(link: String) -> Result<(), JsValue> {
             let options = WorkerOptions::new();
             options.set_type(WorkerType::Module);
             let worker = Worker::new_with_options(&format!("{}decoder.js", page.assets), &options).ok()?;
-            Some((page.class.clone().unchecked_into::<Class>(), worker, page.pictures.clone(), page.sharp))
+            Some((
+                page.class.clone().unchecked_into::<Class>(),
+                worker,
+                page.pictures.clone(),
+                page.pace.sharp(stage_size(), ratio(), false),
+            ))
         }) else {
             return Err("no worker could be started".into());
         };
@@ -617,11 +536,10 @@ async fn open(link: String) -> Result<(), JsValue> {
                 if let Some(page) = page {
                     progress(READY);
                     if view.status().software() {
-                        page.sharp = 0.5;
+                        page.pace.least();
                     }
-                    // Without the costliest effects, but with the sun's shadows.
-                    view.lower_quality();
-                    page.resize(&view);
+                    (page.effects, page.resting) = (Effects::High, false);
+                    page.adjust(&view);
                     page.view = Some(view);
                 }
             });
@@ -664,19 +582,15 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
         pan: false,
         pressed: None,
         tapped: None,
-        // Behind the title nobody needs more. Exploring asks for more.
-        sharp: if body().class_list().contains("exploring") { finest() } else { 1.0 },
-        pace: 0.0,
-        drawn: 0.0,
-        eased: 0.0,
-        frozen: false,
-        empty: false,
+        pace: Pace::default(),
+        effects: Effects::High,
+        at: String::new(),
+        since: 0.0,
+        resting: false,
         described: 0.0,
         said: 0.0,
         introduced: false,
         riding: false,
-        // The button may have been pressed while this was loading.
-        tour: (!body().class_list().contains("exploring")).then(Tour::default),
     }));
     progress(PICTURES_DONE);
     pointers();
@@ -693,14 +607,6 @@ fn pointers() {
         with(|p, view| {
             if !matches!(e.button(), 0 | 2) || p.fingers.len() >= 2 {
                 return;
-            }
-            if p.tour.is_some() {
-                // A finger scrolls the page as long as the title is there.
-                if e.pointer_type() == "touch" {
-                    return;
-                }
-                p.take_over();
-                p.resize(view);
             }
             target.set_pointer_capture(e.pointer_id()).ok();
             let at = place(&e);
@@ -746,10 +652,6 @@ fn pointers() {
     }
     on(&stage, "wheel", |e: WheelEvent| {
         with(|p, view| {
-            // The wheel scrolls the page as long as the title is there.
-            if p.tour.is_some() {
-                return;
-            }
             e.prevent_default();
             if p.fingers.is_empty() {
                 // A trackpad's pinch comes as a wheel with Ctrl, in small steps.
@@ -793,9 +695,6 @@ fn keys() {
                 || matches!(&code[..], "Digit1" | "Digit2" | "Digit3" | "Digit4")
         };
         if !ours {
-            return;
-        }
-        if PAGE.with_borrow(|p| p.as_ref().is_none_or(|p| p.tour.is_some())) {
             return;
         }
         e.prevent_default();
@@ -870,23 +769,9 @@ fn buttons() {
             p.mention(if copied.is_ok() { "Link copied" } else { "The address bar has the link" });
         });
     });
-    // Also while the view is still opening.
-    on(&window(), "explore", |_: Event| {
-        PAGE.with_borrow_mut(|page| {
-            if let Some(page) = page {
-                page.take_over();
-                if let Some(view) = page.view.clone() {
-                    page.resize(&view);
-                }
-            }
-        });
-        wake();
-    });
-    on(&window(), "scroll", |_: Event| wake());
     on(&window(), "hashchange", |_: Event| {
         if let Some(place) = linked() {
-            with(|p, view| {
-                p.take_over();
+            with(|_, view| {
                 view.go(&place);
             });
         }

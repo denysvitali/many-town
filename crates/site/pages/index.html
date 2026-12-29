@@ -13,10 +13,10 @@
 <link rel="stylesheet" href="{{assets}}/index.css">
 </head>
 <body>
-<!-- A picture of the map, until the live one has loaded or if it can't. -->
+<!-- Drawn beforehand by the same renderer: the map itself starts when someone wants to explore. -->
 <img id="still" src="{{assets}}/zurich.webp" alt="" fetchpriority="high">
 <div id="stage"></div>
-<div id="loading"><progress id="progress" value="0" aria-label="The live map is loading"></progress></div>
+<div id="loading"><progress id="progress" value="0" aria-label="The map is loading"></progress></div>
 
 <header>
   <a class="sign" href="./">many.town</a>
@@ -71,7 +71,7 @@
 </div>
 <div id="where"></div>
 <div id="message" class="bar" role="status" hidden></div>
-<div id="credits"></div>
+<details id="credits"><summary>© OpenStreetMap contributors, swisstopo and others</summary><p id="sources"></p></details>
 
 <main>
 <section class="hero">
@@ -185,7 +185,6 @@
 
   let map;
   async function load() {
-    state.add("loading");
     where.textContent = "Loading the map…";
     const folder = new URL("{{assets}}/", document.baseURI).href;
     const [page, wasm] = await Promise.all([import(folder + "page.js"), fetch(folder + "page_bg.wasm")]);
@@ -202,34 +201,23 @@
     await page.start(page.Explorer, folder);
   }
   const start = () => (map ??= load().catch((error) => {
-    state.remove("loading", "exploring", "shown");
+    state.remove("exploring", "shown");
     state.add("failed");
-    where.textContent = "The live map can't run in this browser.";
+    where.textContent = "The map can't run in this browser.";
     throw error;
   }));
 
-  for (const button of document.querySelectorAll(".explore")) button.onclick = () => {
+  function explore() {
     if (state.contains("failed")) return;
     state.add("exploring");
     scrollTo(0, 0);
-    dispatchEvent(new Event("explore"));
     start();
-  };
-
-  /** Whether the live tour would run smoothly here, on a graphics card. */
-  function smooth() {
-    const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
-    if (!gl) return false;
-    const name = gl.getExtension("WEBGL_debug_renderer_info") ? gl.getParameter(37446) : gl.getParameter(gl.RENDERER);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
-    return !/swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
   }
+  for (const button of document.querySelectorAll(".explore")) button.onclick = explore;
   // A link to a place on the map.
-  if (/^#-?\d/.test(location.hash)) state.add("exploring");
-  // The text comes first: the map waits until the page has settled.
-  const calm = window.requestIdleCallback ?? ((then) => setTimeout(then, 300));
-  if (state.contains("exploring")) start();
-  else addEventListener("load", () => calm(() => smooth() && !navigator.connection?.saveData && start()));
+  const linked = () => /^#-?\d/.test(location.hash) && explore();
+  addEventListener("hashchange", linked);
+  linked();
 </script>
 </body>
 </html>

@@ -4,11 +4,11 @@
 #           all packages and plan regions (many-town plan)
 #   build   compile fsdviz's map-builder at the commit map-page uses
 #   region  one job per planned region (or part of one)
-#   publish merge the regions into one snapshot and move the `maps` release
+#   publish lay the regions over fsdviz's map and move the `maps` release
 #
 # Packages are hostile input: plan has a read-only token and no secrets, and
 # only checked files (manifest, features, GLBs) ever leave it. Pull requests run
-# plan alone. The site still deploys fsdviz's map until the base map is here too.
+# plan alone. main.yml puts the published map on the site.
 name: World map
 
 on:

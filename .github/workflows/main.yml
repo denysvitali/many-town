@@ -4,12 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A new map goes live by itself.
+  workflow_run:
+    workflows: [World map]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: &wanted github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -26,6 +32,7 @@ jobs:
       - run: cargo test --locked
 
   site:
+    if: *wanted
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -34,10 +41,10 @@ jobs:
       - *cache
       - run: cargo run --locked -p site
       - run: cargo clippy --locked --release -p map-page --target wasm32-unknown-unknown -- -D warnings
-      # fsdviz's latest map, made for a site on Pages: below 700 MB. Without it nothing is published.
-      - if: github.event_name == 'push'
+      # The latest map of world.yml, made for a site on Pages: below 700 MB. Without it nothing is published.
+      - if: github.event_name != 'pull_request'
         run: |
-          curl -fsSL --retry 4 -o "$RUNNER_TEMP/map.tar" https://github.com/denysvitali/fsdviz/releases/download/maps/site.tar
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/map.tar" https://github.com/denysvitali/many-town/releases/download/maps/site.tar
           tar -xf "$RUNNER_TEMP/map.tar" -C dist maps
           test -s dist/maps/channels/rolling.pb
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
@@ -45,7 +52,7 @@ jobs:
           path: dist
 
   deploy:
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     needs: [test, site]
     # Lets a running deployment finish.
     concurrency: pages

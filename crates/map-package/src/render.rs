@@ -123,12 +123,15 @@ pub fn render_package(folder: &Path, out: &Path) -> Result<RenderSummary, String
         let rings_opt = (!rings_en.is_empty()).then_some(rings_en.as_slice());
 
         let card = render_object_card(&feat.id, &world_tris, &model.paints, rings_opt);
-        let mut stem = safe_filename(&feat.id);
-        if !used_names.insert(stem.clone()) {
-            stem = format!("{stem}-{}", summary.objects + 1);
-            used_names.insert(stem.clone());
+        let mut rel_stem = safe_rel_stem(&feat.id);
+        if !used_names.insert(rel_stem.clone()) {
+            rel_stem = format!("{rel_stem}-{}", summary.objects + 1);
+            used_names.insert(rel_stem.clone());
         }
-        let obj_path = objects_dir.join(format!("{stem}.png"));
+        let obj_path = objects_dir.join(format!("{rel_stem}.png"));
+        if let Some(parent) = obj_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
         card.save_png(&obj_path)?;
         summary.images.push(obj_path);
         thumbs.push(card.downsample_2x());
@@ -146,10 +149,22 @@ pub fn render_package(folder: &Path, out: &Path) -> Result<RenderSummary, String
     // 3. Cluster features by proximity and render city / district overviews.
     let clusters = cluster_features(&features);
     let total_cities = clusters.len().min(MAX_CITIES);
+    let mut used_city_names = BTreeSet::new();
     for (idx, cluster) in clusters.into_iter().take(MAX_CITIES).enumerate() {
-        let city = render_city_cluster(&features, &cluster);
-        let name = if total_cities == 1 { "city.png".into() } else { format!("city-{}.png", idx + 1) };
-        let path = out.join(name);
+        let place_tag = cluster_place_tag(&features, &cluster);
+        let city = render_city_cluster(&features, &cluster, place_tag.as_deref());
+        let base_name = match &place_tag {
+            Some(tag) => format!("city-{}", tag.replace('/', "-")),
+            None if total_cities == 1 => "city".into(),
+            None => format!("city-{}", idx + 1),
+        };
+        let mut final_name = base_name.clone();
+        let mut suffix = 2usize;
+        while !used_city_names.insert(final_name.clone()) {
+            final_name = format!("{base_name}-{suffix}");
+            suffix += 1;
+        }
+        let path = out.join(format!("{final_name}.png"));
         city.save_png(&path)?;
         summary.images.push(path);
         summary.cities += 1;
@@ -240,10 +255,20 @@ fn load_model_for_feature(folder: &Path, v: &Value, total_bytes: &mut u64) -> Re
     Ok(Some(LoadedModel { at, heading, datum, triangles: shape.triangles, paints: shape.paints }))
 }
 
+fn is_safe_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && !s.starts_with('.')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
 fn is_safe_model_name(name: &str) -> bool {
-    name.strip_prefix("models/")
-        .and_then(|n| n.strip_suffix(".glb"))
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+    let Some(rest) = name.strip_prefix("models/").and_then(|n| n.strip_suffix(".glb")) else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    (1..=4).contains(&parts.len()) && parts.iter().all(|p| is_safe_segment(p))
 }
 
 fn parse_place(v: &Value) -> Option<[f64; 2]> {
@@ -264,6 +289,42 @@ fn safe_filename(id: &str) -> String {
         "model".into()
     } else {
         s
+    }
+}
+
+/// Preserves up to 4 safe `/`-separated segments (e.g. `ch/zh/zurich/jelmoli`).
+fn safe_rel_stem(id: &str) -> String {
+    let parts: Vec<String> =
+        id.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").take(4).map(safe_filename).collect();
+    if parts.is_empty() {
+        "model".into()
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Extracts a logical `<country>/<region>/<location>` (or `<country>/<region>`) tag
+/// when features in a cluster use hierarchical `country/region/location/poi` IDs.
+fn cluster_place_tag(features: &[LoadedFeature], cluster: &[usize]) -> Option<String> {
+    let split_dirs: Vec<Vec<&str>> = cluster
+        .iter()
+        .filter_map(|&i| {
+            let parts: Vec<&str> = features[i].id.split('/').collect();
+            (parts.len() >= 2 && parts.iter().all(|p| is_safe_segment(p))).then(|| parts[..parts.len() - 1].to_vec())
+        })
+        .collect();
+    if split_dirs.is_empty() {
+        return None;
+    }
+    let mut shared = split_dirs[0].clone();
+    for dirs in &split_dirs[1..] {
+        let k = shared.iter().zip(dirs.iter()).take_while(|(a, b)| a == b).count();
+        shared.truncate(k);
+    }
+    if shared.is_empty() {
+        None
+    } else {
+        Some(shared.join("/"))
     }
 }
 
@@ -352,7 +413,7 @@ fn render_object_card(id: &str, tris: &[Triangle], paints: &[Paint], rings_en: O
 }
 
 /// Renders one city/district cluster (`1440 × 720`): left 3D city view, right 2D map.
-fn render_city_cluster(features: &[LoadedFeature], cluster: &[usize]) -> Canvas {
+fn render_city_cluster(features: &[LoadedFeature], cluster: &[usize], place_tag: Option<&str>) -> Canvas {
     let header_h = 34u32;
     let body_h = CITY_H - header_h;
     let left_w = 760u32;
@@ -432,8 +493,9 @@ fn render_city_cluster(features: &[LoadedFeature], cluster: &[usize]) -> Canvas 
 
     // Header
     canvas.fill_rect(0, 0, CITY_W, header_h, [34, 41, 52]);
+    let heading = place_tag.map(|t| sanitize_label(t, 32)).unwrap_or_else(|| "CLUSTER".into());
     let title = format!(
-        "CLUSTER ({:.4}, {:.4})  |  {} features ({} models)  |  {} tris",
+        "{heading} ({:.4}, {:.4})  |  {} features ({} models)  |  {} tris",
         mid_la,
         mid_lo,
         cluster.len(),

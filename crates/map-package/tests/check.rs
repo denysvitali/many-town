@@ -345,3 +345,24 @@ fn render_refuses_symlinks() {
     let err = map_package::render(&link, dir.path()).unwrap_err();
     assert!(err.contains("symlink"), "{err}");
 }
+
+#[test]
+fn supports_country_region_location_poi_hierarchy() {
+    let pkg = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut p = Package::new();
+    p.hall["id"] = "ch/zh/zurich/hall".into();
+    p.hall["model"]["file"] = "models/ch/zh/zurich/hall.glb".into();
+    fs::create_dir_all(pkg.path().join("models/ch/zh/zurich")).unwrap();
+    fs::write(pkg.path().join("manifest.json"), p.manifest.to_string()).unwrap();
+    fs::write(pkg.path().join("features.jsonl"), format!("{}\n", p.hall)).unwrap();
+    fs::write(pkg.path().join("models/ch/zh/zurich/hall.glb"), &p.model.1).unwrap();
+
+    let report = check(pkg.path());
+    assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:#?}");
+
+    let summary = map_package::render(pkg.path(), out.path()).unwrap();
+    assert_eq!((summary.objects, summary.cities), (1, 1));
+    assert!(out.path().join("city-ch-zh-zurich.png").is_file());
+    assert!(out.path().join("objects/ch/zh/zurich/hall.png").is_file());
+}

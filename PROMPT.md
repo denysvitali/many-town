@@ -75,8 +75,8 @@ Show the table of these points in step 6. Convert **each building by itself** th
 ```text
 map-package/
   manifest.json
-  features.jsonl       one JSON object per line, one line per thing
-  models/<name>.glb    one file per building or object
+  features.jsonl                                       one JSON object per line, one line per thing
+  models/<country>/<region>/<location>/<poi>.glb       one file per building or object (flat models/<name>.glb also works)
 ```
 
 Nothing else goes into this folder: pictures and downloads belong in `map-package-tools/`. All places are `[latitude, longitude]` in WGS84 degrees with at least 7 decimals, all lengths are metres.
@@ -125,7 +125,7 @@ Spread out here to be readable. In the file each object is one line:
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Yours, readable, and the same in every later run |
+| `id` | Yours, readable, and the same in every later run — preferably `<country>/<region>/<location>/<poi>` (e.g. `ch/zh/zurich/town-hall`) |
 | `kind` | `building`, `bridge`, `wall`, `tree`, `furniture`, `street`, `area` or `other` |
 | `at` | A point on the thing, usually its middle |
 | `outline` | Its footprint from above, without repeating the first point. Needed for buildings. From map data if there is any, otherwise from the model |
@@ -214,7 +214,7 @@ Only after a clear yes to question 5.
 1. Make a public repository `many-town-<place>` in my account, with the tools that are signed in here already. Never ask me for a password or token in this chat. Can't you do it? Give me the few commands to run myself.
 2. Put into it the contents of `map-package/` at the top level, and a README with one picture, the place, the credit, the sources with their licences, and a link to the project. Not `map-package-tools/` and nothing else of the project, unless I ask for it.
 3. Check the list of files once more for secrets and private things, and that every model is in it: many projects tell git to ignore `*.glb`. Then push.
-4. Open a pull request at [denysvitali/many-town](https://github.com/denysvitali/many-town) that adds or changes one file, `towns/<place>.toml`. If another author has that name already, add my account name: `towns/<place>-<account>.toml`. Models and other files don't belong in the pull request.
+4. Open a pull request at [denysvitali/many-town](https://github.com/denysvitali/many-town) that adds or changes one file, `towns/<country>/<region>/<location>.toml` (or `towns/<place>.toml`). If another author has that name already, add my account name: `towns/<country>/<region>/<location>-<account>.toml`. Models and other files don't belong in the pull request.
 
    ```toml
    repository = "https://github.com/ada/many-town-zurich"

@@ -99,10 +99,20 @@ fn place(v: &Value) -> Option<[f64; 2]> {
     (lat.abs() <= 90.0 && lon.abs() <= 180.0).then_some([lat, lon])
 }
 
+fn is_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && !s.starts_with('.')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
 fn is_model_name(name: &str) -> bool {
-    name.strip_prefix("models/")
-        .and_then(|n| n.strip_suffix(".glb"))
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+    let Some(rest) = name.strip_prefix("models/").and_then(|n| n.strip_suffix(".glb")) else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    (1..=4).contains(&parts.len()) && parts.iter().all(|p| is_segment(p))
 }
 
 /// "osm:way/123": a lower-case register, then its ID without spaces.
@@ -126,7 +136,7 @@ impl Check<'_> {
 
     /// An error of its own ends the check: nothing after it could be trusted.
     fn run(&mut self) -> Result<(), String> {
-        self.list("").map_err(|_| format!("{}: no such folder", self.folder.display()))?;
+        self.list("", 0).map_err(|_| format!("{}: no such folder", self.folder.display()))?;
         if self.files.values().sum::<u64>() > MAX_TOTAL {
             return Err("the package is over 500 MB. Split it by district".into());
         }
@@ -148,21 +158,35 @@ impl Check<'_> {
         Ok(())
     }
 
-    fn list(&mut self, inside: &str) -> std::io::Result<()> {
+    fn list(&mut self, inside: &str, depth: usize) -> std::io::Result<usize> {
+        let mut found = 0usize;
         for entry in fs::read_dir(self.folder.join(inside))? {
             let entry = entry?;
-            let name = format!("{inside}{}", entry.file_name().to_string_lossy());
+            let seg = entry.file_name().to_string_lossy().into_owned();
+            let name = format!("{inside}{seg}");
             // Neither follows links.
             let (kind, size) = (entry.file_type()?, entry.metadata()?.len());
-            if kind.is_dir() && name == "models" {
-                self.list("models/")?;
+            if kind.is_dir()
+                && ((inside.is_empty() && seg == "models")
+                    || (inside.starts_with("models/") && depth < 4 && is_segment(&seg)))
+            {
+                let sub = self.list(&format!("{name}/"), depth + 1)?;
+                if sub == 0 && inside.starts_with("models/") {
+                    self.error(format!(
+                        "{name}: only manifest.json, features.jsonl and models/**/*.glb belong in a package"
+                    ));
+                }
+                found += sub;
             } else if kind.is_file() && (name == "manifest.json" || name == "features.jsonl" || is_model_name(&name)) {
                 self.files.insert(name, size);
+                found += 1;
             } else {
-                self.error(format!("{name}: only manifest.json, features.jsonl and models/*.glb belong in a package"));
+                self.error(format!(
+                    "{name}: only manifest.json, features.jsonl and models/**/*.glb belong in a package"
+                ));
             }
         }
-        Ok(())
+        Ok(found)
     }
 
     fn manifest(&mut self) -> Result<(), String> {
@@ -411,7 +435,9 @@ impl Check<'_> {
 
     fn model(&mut self, at: &str, m: &Value, plane: &Plane, ring: Option<&Outline>, height: Option<f64>) {
         let Some(file) = m["file"].as_str().filter(|f| is_model_name(f)) else {
-            return self.error(format!("{at}: \"model.file\" must be models/<name>.glb"));
+            return self.error(format!(
+                "{at}: \"model.file\" must be models/<name>.glb or models/<country>/<region>/<location>/<poi>.glb"
+            ));
         };
         self.report.summary.models += 1;
         self.proof(at, "model", m);

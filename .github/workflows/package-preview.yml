@@ -3,11 +3,11 @@ name: Preview town package
 on:
   pull_request:
     paths:
-      - 'towns/*.toml'
+      - 'towns/**/*.toml'
   workflow_dispatch:
     inputs:
       town:
-        description: 'Town file under towns/ (e.g. towns/zurich.toml)'
+        description: 'Town file under towns/ (e.g. towns/ch/zh/zurich.toml)'
         required: true
         type: string
 
@@ -40,18 +40,20 @@ jobs:
           if [ -n "$DISPATCH_TOWN" ]; then
             FILES="$DISPATCH_TOWN"
           else
-            FILES=$(git diff --name-only --diff-filter=AM "$BASE_SHA"...HEAD -- 'towns/*.toml')
+            FILES=$(git diff --name-only --diff-filter=AM "$BASE_SHA"...HEAD -- 'towns/**/*.toml')
           fi
           if [ -z "$FILES" ]; then
-            echo "No added or modified towns/*.toml files." >> "$GITHUB_STEP_SUMMARY"
+            echo "No added or modified towns/**/*.toml files." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           FAILED=0
           for toml in $FILES; do
-            name=$(basename "$toml" .toml)
+            rel="${toml#towns/}"
+            rel="${rel%.toml}"
+            slug="${rel//\//-}"
             echo "### Package: \`$toml\`" >> "$GITHUB_STEP_SUMMARY"
-            pkg_dir="$RUNNER_TEMP/pkg-$name"
-            out_dir="$OUT/$name"
+            pkg_dir="$RUNNER_TEMP/pkg-$slug"
+            out_dir="$OUT/$rel"
             mkdir -p "$pkg_dir" "$out_dir"
             python3 - "$toml" "$pkg_dir" << 'PY'
           import io, os, re, sys, tarfile, tomllib, urllib.request
@@ -74,7 +76,7 @@ jobs:
                   buf.extend(chunk)
                   if len(buf) > max_bytes:
                       raise SystemExit("Archive exceeds 500 MB limit")
-          model_re = re.compile(r"^models/[A-Za-z0-9_.-]+\.glb$")
+          model_re = re.compile(r"^models/(?:[A-Za-z0-9_.-]+/){0,3}[A-Za-z0-9_.-]+\.glb$")
           total_out = 0
           with tarfile.open(fileobj=io.BytesIO(buf), mode="r:gz") as tf:
               for m in tf.getmembers():
@@ -83,7 +85,10 @@ jobs:
                   parts = Path(m.name).parts
                   if len(parts) < 2:
                       continue
-                  rel = "/".join(parts[1:])
+                  rel_parts = parts[1:]
+                  if any(p in ("", ".", "..") or p.startswith(".") for p in rel_parts):
+                      continue
+                  rel = "/".join(rel_parts)
                   if rel not in ("manifest.json", "features.jsonl") and not model_re.fullmatch(rel):
                       continue
                   total_out += m.size

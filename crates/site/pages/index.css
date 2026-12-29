@@ -85,7 +85,7 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 }
 @media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
 
-/* Whoever takes the controls has the whole window. The rest is fsdviz's explorer. */
+/* Whoever takes the controls has the whole window. */
 #controls { display:none; }
 .exploring.shown #controls { display:block; }
 .exploring { overflow:hidden; }
@@ -97,7 +97,7 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 .bar :is(button,select,input),button.bar { min-height:38px; padding:2px 11px 0; border:0; border-radius:8px; background:#ffffff14; color:inherit; font:inherit; }
 button.bar { background:#101b28e0; color:#fff; }
 .bar :is(button,select) { cursor:pointer; }
-.bar :is(button,select):hover { background:#ffffff26; }
+@media (hover:hover) { .bar :is(button,select):hover { background:#ffffff26; } }
 .bar option { color:#111; background:#fff; }
 .bar input::placeholder { color:#b9c7d4; }
 .modes { top:70px; left:12px; display:flex; gap:4px; padding:5px; }
@@ -110,42 +110,50 @@ button.bar { background:#101b28e0; color:#fff; }
 #where:empty { display:none; }
 #message { top:50%; left:50%; transform:translate(-50%,-50%); width:max-content; max-width:80vw; padding:12px 18px; pointer-events:none; }
 body:not(.exploring) #message { display:none; }
-.zoom { display:none; right:12px; bottom:164px; padding:4px; gap:4px; }
-.zoom button { width:46px; height:46px; font-size:24px; touch-action:manipulation; }
-#forward { display:none; right:18px; bottom:84px; width:68px; height:68px; border-radius:50%; font-size:22px; touch-action:none; user-select:none; -webkit-user-select:none; }
 #help { right:12px; bottom:34px; max-width:calc(100vw - 24px); padding:8px 13px 6px; }
 #help summary { min-width:14px; cursor:pointer; list-style:none; text-align:right; }
 #help summary::-webkit-details-marker { display:none; }
 #help dl { grid-template-columns:auto 1fr; gap:3px 14px; margin:4px 0 6px; font-size:14px; }
-#help .touch { display:none; }
 #help dt { margin:0; color:#9ad4ff; font-weight:500; }
 #help dd { color:inherit; }
 #credits { position:fixed; z-index:0; bottom:0; left:0; max-width:100%; padding:4px 8px 2px; border-radius:0 6px 0 0; background:#101920c4; color:#fff; font-size:11px; line-height:15px; }
 #credits summary { cursor:pointer; }
 #credits a { color:inherit; }
 .exploring #credits { z-index:3; }
+.modes svg,#more,#go .touch,#stick { display:none; }
+/* Tiles are still coming, but there is something to look at. */
+.exploring.shown.busy #loading { display:block; inset:0 0 auto; width:100%; transform:none; border-radius:0; }
+.exploring.shown.busy progress { height:3px; background:#101b2880; }
+
+/* For thumbs: the views in a bar at the bottom, all else in a sheet above it. */
+@media (pointer:coarse),(max-width:700px) {
+  .exploring header { padding:10px; }
+  .exploring .sign { padding:7px 12px 4px; font-size:16px; }
+  .exploring.shown #where,#help { display:none; }
+  .bar { -webkit-tap-highlight-color:transparent; user-select:none; -webkit-user-select:none; }
+  .modes { top:auto; bottom:30px; left:50%; width:min(420px,100vw - 20px); transform:translateX(-50%); padding:5px; border-radius:18px; }
+  .modes button { flex:1; display:grid; justify-items:center; align-content:center; gap:3px; min-height:56px; padding:4px 2px 2px; border-radius:13px; background:none; font-size:13px; line-height:1.2; touch-action:manipulation; }
+  .modes svg { display:block; width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  #more { display:grid; }
+  #more[aria-expanded=true] { background:#ffffff26; }
+  #go { display:none; top:auto; right:auto; bottom:106px; left:50%; width:min(420px,100vw - 20px); max-height:calc(100% - 120px); overflow:auto; transform:translateX(-50%); grid-template-columns:1fr 1fr; gap:8px; padding:12px; border-radius:18px; background:#101b28f5; }
+  .more #go { display:grid; }
+  #go :is(select,input,button) { width:100%; max-width:none; min-height:48px; font-size:16px; }
+  #go #copy { grid-column:1/-1; }
+  #go .touch { display:grid; grid-column:1/-1; grid-template-columns:auto 1fr; gap:4px 14px; margin:6px 2px 0; font-size:14px; }
+  #go dt { margin:0; color:#9ad4ff; font-weight:500; }
+  #go dd { color:inherit; }
+  #message { top:64px; transform:translateX(-50%); font-size:16px; text-align:center; }
+}
 @media (pointer:coarse) {
-  #forward { display:block; }
-  .zoom,#help .touch { display:grid; }
-  #help .keys { display:none; }
-  #help summary { min-width:22px; line-height:30px; text-align:center; }
-  .modes :is(button,select) { min-height:44px; touch-action:manipulation; }
+  /* Walks. Only where a drag looks around, and out of the way of the sheet. */
+  .low:not(.more) #stick { display:block; }
+  #stick { position:fixed; z-index:2; bottom:116px; left:20px; width:116px; height:116px; border:2px solid #ffffff80; border-radius:50%; background:#101b2866; touch-action:none; user-select:none; -webkit-user-select:none; }
+  #stick i { position:absolute; inset:30px; border-radius:50%; background:#fff; box-shadow:0 2px 8px #08111b80; }
 }
-@media (max-width:860px) {
-  #go { top:62px; left:8px; right:8px; }
-  #go input { flex:1; width:0; font-size:16px; }
-  #go select { max-width:27vw; }
-  .modes { top:118px; left:8px; }
-  .zoom { top:118px; bottom:auto; right:8px; }
-  .exploring #where { left:8px; }
-  #help { right:8px; }
-  #forward { bottom:92px; }
-}
-@media (max-width:420px) {
-  .modes :is(button,select) { padding-inline:8px; }
-  .zoom { top:180px; }
-}
-@media (max-height:500px) {
-  .zoom { top:auto; bottom:90px; }
-  #forward { right:auto; bottom:90px; left:12px; width:56px; height:56px; }
+@media (pointer:coarse) and (max-height:500px) {
+  .modes { bottom:24px; }
+  .modes button { min-height:44px; }
+  #go { bottom:86px; max-height:calc(100% - 96px); }
+  #stick { bottom:40px; }
 }

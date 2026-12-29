@@ -1,4 +1,4 @@
-use crate::gesture::{Change, Gesture, Point};
+use crate::gesture::{stick, Change, Gesture, Point};
 use crate::pace::{Effects, Pace};
 use js_sys::{Array, Reflect, Uint8Array};
 // Linked for what it exports to JavaScript: `Explorer` and `decode`.
@@ -22,6 +22,9 @@ const START: &str = "#47.3672000,8.5440000,500,345,-22";
 /// graphics are ready.
 const PICTURES_DONE: f64 = 0.55;
 const READY: f64 = 0.65;
+/// Below this many metres a finger looks around and the joystick walks. Above,
+/// a finger moves the map.
+const STREET: f64 = 12.0;
 /// In the order of `map_render::PICTURES`.
 const PICTURES: [&str; 8] = ["leaves", "bark", "ground", "facades", "lawn", "hills", "relief", "shops"];
 
@@ -79,6 +82,8 @@ extern "C" {
     fn go(this: &View, link: &str) -> bool;
     #[wasm_bindgen(method, structural, js_name = setLight)]
     fn set_light(this: &View, preset: &str);
+    #[wasm_bindgen(method, structural, js_name = setFree)]
+    fn set_free(this: &View, free: bool);
     #[wasm_bindgen(method, structural, js_name = setQuality)]
     fn set_quality(this: &View, high: bool);
     #[wasm_bindgen(method, structural, js_name = lowerQuality)]
@@ -125,6 +130,10 @@ struct Page {
     moved: bool,
     drag: Option<Point>,
     pan: bool,
+    /// The second tap still lies on the map and zooms about where it is.
+    zoom: Option<Point>,
+    /// Right and ahead, as the joystick is held.
+    stick: Point,
     /// Where and when a finger went down, and the tap before.
     pressed: Option<(Point, f64)>,
     tapped: Option<(Point, f64)>,
@@ -218,11 +227,13 @@ impl Page {
 
     fn steer(&mut self, view: &View) {
         let any = |keys: &[&str]| f64::from(keys.iter().any(|k| self.held.contains(*k)));
+        let [right, ahead] = self.stick;
         view.steer(
-            any(&["KeyD", "ArrowRight"]) - any(&["KeyA", "ArrowLeft"]),
+            any(&["KeyD", "ArrowRight"]) - any(&["KeyA", "ArrowLeft"]) + right,
             any(&["KeyE"]) - any(&["KeyQ"]),
-            any(&["KeyW", "ArrowUp", "forward"]) - any(&["KeyS", "ArrowDown"]),
-            any(&["ShiftLeft", "ShiftRight"]) > 0.0,
+            any(&["KeyW", "ArrowUp"]) - any(&["KeyS", "ArrowDown"]) + ahead,
+            // All the way is a run, and a little is still a stroll.
+            any(&["ShiftLeft", "ShiftRight"]) > 0.0 || self.stick != [0.0; 2],
         );
     }
 
@@ -254,7 +265,7 @@ impl Page {
 
     fn start_drag(&mut self, view: &View, from: Point, touch: bool, right: bool) {
         // The same for the whole drag, even across sloping ground.
-        self.pan = right || (touch && !view.status().riding() && view.whereabouts()[2] >= 30.0);
+        self.pan = right || (touch && !view.status().riding() && view.whereabouts()[2] >= STREET);
         self.drag = Some(from);
     }
 
@@ -289,12 +300,10 @@ impl Page {
                 view.grab();
             }
             view.release();
-            self.drag = None;
+            (self.drag, self.zoom) = (None, None);
         }
         let (at, time) = (place(e), e.time_stamp());
-        let still = |tap: Option<(Point, f64)>, within: f64| {
-            tap.is_some_and(|(p, then)| time - then < within && (at[0] - p[0]).hypot(at[1] - p[1]) < 12.0)
-        };
+        let still = |tap: Option<(Point, f64)>, within: f64| tap.is_some_and(|tap| near(tap, at, time, within));
         if !up || !still(self.pressed, 350.0) {
             self.tapped = None;
         } else if still(self.tapped, 420.0) {
@@ -356,7 +365,13 @@ impl Page {
         if s.loading() && s.needed() > s.loaded() {
             line += &format!(" · loading {} of {}", s.loaded(), s.needed());
         }
-        let ride: Element = find("ride");
+        let class = body().class_list();
+        class.toggle_with_force("low", at[2] < STREET && !s.riding()).expect("a class");
+        class.toggle_with_force("busy", s.shown() && s.loading() && s.needed() > s.loaded()).expect("a class");
+        if s.shown() && s.needed() > 0 {
+            progress(f64::from(s.loaded()) / f64::from(s.needed()));
+        }
+        let ride: Element = document().query_selector("#ride span").ok().flatten().expect("a label");
         ride.set_text_content(Some(if s.riding() { "Stop" } else { "Ride" }));
         for (id, pressed) in [("ride", s.riding()), ("street", !s.riding() && at[2] < 5.0), ("above", at[2] > 300.0)] {
             find::<Element>(id).set_attribute("aria-pressed", &pressed.to_string()).expect("a state");
@@ -403,7 +418,8 @@ impl Page {
     fn keep_pace(&mut self, view: &View, time: f64) {
         let s = view.status();
         let at = view.link();
-        let touched = !self.held.is_empty() || !self.fingers.is_empty() || self.drag.is_some();
+        let touched =
+            !self.held.is_empty() || self.stick != [0.0; 2] || !self.fingers.is_empty() || self.drag.is_some();
         if touched || at != self.at {
             (self.at, self.since) = (at, time);
         }
@@ -494,6 +510,11 @@ fn canvas_size(sharp: f64) -> [u32; 2] {
     stage_size().map(|v| (v * sharp).round().max(1.0) as u32)
 }
 
+/// Whether something at that place and time belongs to an earlier tap.
+fn near((tap, then): (Point, f64), at: Point, time: f64, within: f64) -> bool {
+    time - then < within && (at[0] - tap[0]).hypot(at[1] - tap[1]) < 24.0
+}
+
 fn place(e: &MouseEvent) -> Point {
     [f64::from(e.client_x()), f64::from(e.client_y())]
 }
@@ -531,6 +552,8 @@ async fn open(link: String) -> Result<(), JsValue> {
     match class.open(&canvas, MAPS, &link, false, &worker, &pictures).await {
         Ok(view) => {
             let view: View = view.unchecked_into();
+            // Nobody is taken to a street or on a ride who hasn't asked for it.
+            view.set_free(true);
             view.set_light(&find::<HtmlSelectElement>("light").value());
             PAGE.with_borrow_mut(|page| {
                 if let Some(page) = page {
@@ -580,6 +603,8 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
         moved: false,
         drag: None,
         pan: false,
+        zoom: None,
+        stick: [0.0; 2],
         pressed: None,
         tapped: None,
         pace: Pace::default(),
@@ -602,8 +627,11 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
 fn pointers() {
     let stage: HtmlElement = find("stage");
     on(&stage, "contextmenu", |e: Event| e.prevent_default());
+    // Else a quick drag counts as a fling, and the browser swallows the next tap.
+    on(&stage, "touchstart", |e: Event| e.prevent_default());
     let target = stage.clone();
     on(&stage, "pointerdown", move |e: PointerEvent| {
+        more(false);
         with(|p, view| {
             if !matches!(e.button(), 0 | 2) || p.fingers.len() >= 2 {
                 return;
@@ -612,11 +640,14 @@ fn pointers() {
             let at = place(&e);
             p.fingers.push((e.pointer_id(), at));
             if let [(_, a), (_, b)] = p.fingers[..] {
-                (p.pressed, p.tapped, p.drag) = (None, None, None);
+                (p.pressed, p.tapped, p.drag, p.zoom) = (None, None, None, None);
                 p.gesture = Some(Gesture::new([a, b]));
             } else {
                 p.pressed = (e.button() == 0).then(|| (at, e.time_stamp()));
-                p.start_drag(view, at, e.pointer_type() == "touch", e.button() == 2);
+                let touch = e.pointer_type() == "touch";
+                let again = p.tapped.is_some_and(|tap| near(tap, at, e.time_stamp(), 420.0));
+                p.zoom = (touch && again).then_some(at);
+                p.start_drag(view, at, touch, e.button() == 2);
             }
             view.grab();
         });
@@ -637,11 +668,17 @@ fn pointers() {
                 return;
             }
             p.pressed = None;
-            if p.pan {
+            if let Some(about) = p.zoom {
+                let [x, y] = on_screen(about);
+                // Down is closer, as on other maps. 90 pixels double it.
+                view.pinch(x, y, x, y, (dy / 130.0).exp(), 0.0);
+            } else if p.pan {
                 let ([x, y], [u, v]) = (on_screen(from), on_screen(to));
                 view.pinch(x, y, u, v, 1.0, 0.0);
             } else {
-                let scale = 1.05 / stage_size()[1];
+                let [w, h] = stage_size();
+                // A thumb has little way to go: most of a quarter turn for a phone's width.
+                let scale = if e.pointer_type() == "touch" { 2.6 / w.max(h) } else { 1.05 / h };
                 view.look(-dx * scale, dy * scale);
             }
             p.drag = Some(to);
@@ -662,21 +699,38 @@ fn pointers() {
             }
         });
     });
-    let forward: HtmlElement = find("forward");
-    on(&forward, "pointerdown", |_: PointerEvent| {
+    joystick();
+}
+
+fn joystick() {
+    let pad: HtmlElement = find("stick");
+    let knob: HtmlElement = pad.first_element_child().and_then(|k| k.dyn_into().ok()).expect("a knob");
+    let hold = move |to: Point| {
+        let far = to[0].hypot(to[1]).max(1.0);
+        let [x, y] = to.map(|v| (v / far * 40.0).round());
+        knob.style().set_property("transform", &format!("translate({x}px,{y}px)")).ok();
         with(|p, view| {
-            p.held.insert("forward".into());
+            p.riding = false;
+            p.stick = stick(to);
             p.steer(view);
         });
-    });
-    for kind in ["pointerup", "pointercancel", "pointerleave"] {
-        on(&forward, kind, |_: PointerEvent| {
-            with(|p, view| {
-                p.held.remove("forward");
-                p.steer(view);
-            });
+    };
+    for kind in ["pointerdown", "pointermove"] {
+        let (pad, hold) = (pad.clone(), hold.clone());
+        on(&pad.clone(), kind, move |e: PointerEvent| {
+            if e.type_() == "pointerdown" {
+                pad.set_pointer_capture(e.pointer_id()).ok();
+            } else if !pad.has_pointer_capture(e.pointer_id()) {
+                return;
+            }
+            let r = pad.get_bounding_client_rect();
+            let radius = r.width() / 2.0;
+            let [x, y] = place(&e);
+            hold([(x - r.left() - radius) / radius, (y - r.top() - radius) / radius]);
         });
     }
+    // Hiding it ends the capture too.
+    on(&pad, "lostpointercapture", move |_: PointerEvent| hold([0.0; 2]));
 }
 
 fn keys() {
@@ -730,23 +784,29 @@ fn keys() {
     });
 }
 
+/// Opens or closes the sheet of a phone.
+fn more(open: bool) {
+    body().class_list().toggle_with_force("more", open).expect("a class");
+    find::<Element>("more").set_attribute("aria-expanded", &open.to_string()).expect("a state");
+}
+
 fn buttons() {
     type Act = fn(&mut Page, &View);
-    let acts: [(&str, Act); 5] = [
-        ("ride", |p, view| p.ride(view)),
-        ("street", |p, view| p.street(view)),
-        ("above", |_, view| view.rise(0.0)),
-        ("closer", |_, view| view.wheel(0.0, 0.0, -std::f64::consts::LN_2)),
-        ("farther", |_, view| view.wheel(0.0, 0.0, std::f64::consts::LN_2)),
-    ];
+    let acts: [(&str, Act); 3] =
+        [("ride", |p, view| p.ride(view)), ("street", |p, view| p.street(view)), ("above", |_, view| view.rise(0.0))];
     for (id, act) in acts {
-        on(&find::<EventTarget>(id), "click", move |_: Event| with(act));
+        on(&find::<EventTarget>(id), "click", move |_: Event| {
+            more(false);
+            with(act);
+        });
     }
+    on(&find::<EventTarget>("more"), "click", |_: Event| more(!body().class_list().contains("more")));
     on(&find::<EventTarget>("light"), "change", |_: Event| {
         with(|_, view| view.set_light(&find::<HtmlSelectElement>("light").value()));
     });
     on(&find::<EventTarget>("places"), "change", |_: Event| {
         let list: HtmlSelectElement = find("places");
+        more(false);
         with(|_, view| {
             view.go(&list.value());
         });
@@ -756,7 +816,12 @@ fn buttons() {
     on(&find::<EventTarget>("go"), "submit", |e: Event| {
         e.prevent_default();
         with(|p, view| {
-            if !view.go(&find::<HtmlInputElement>("coordinates").value()) {
+            let field: HtmlInputElement = find("coordinates");
+            if view.go(&field.value()) {
+                // Puts a phone's keyboard away.
+                field.blur().ok();
+                more(false);
+            } else {
                 p.mention("Latitude and longitude, please, like 47.3700, 8.5432");
             }
         });

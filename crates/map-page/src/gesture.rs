@@ -76,6 +76,17 @@ impl Gesture {
     }
 }
 
+/// Where a joystick is held, right and ahead, from the finger's way off its
+/// middle in shares of its radius. Little near the middle, for small steps.
+pub fn stick([x, y]: Point) -> Point {
+    let far = x.hypot(y);
+    if far < 0.12 {
+        return [0.0; 2];
+    }
+    let much = far.min(1.0).powi(2);
+    [x / far * much, -y / far * much]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +115,12 @@ mod tests {
         g.step([[0.0, 0.0], [100.0, -30.0]]);
         let Some(Change::Pinch { turn, .. }) = g.step([[0.0, 0.0], [100.0, 30.0]]) else { panic!("no pinch") };
         assert!(turn.abs() < 1.0, "{turn}");
+    }
+
+    #[test]
+    fn a_joystick_goes_at_most_all_the_way() {
+        assert_eq!(stick([0.05, -0.05]), [0.0; 2]);
+        assert_eq!(stick([0.0, -3.0]), [0.0, 1.0]);
+        assert_eq!(stick([0.5, 0.0]), [0.25, 0.0]);
     }
 }

@@ -709,7 +709,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 [[package]]
 name = "map-explorer"
 version = "0.1.0"
-source = "git+https://github.com/denysvitali/fsdviz?rev=fc507614e626eccf2f3200ff97ffb4e9799425c1#fc507614e626eccf2f3200ff97ffb4e9799425c1"
+source = "git+https://github.com/denysvitali/fsdviz?rev=610e29db25cdb4a3d4d31cc91d154e1190c8aa76#610e29db25cdb4a3d4d31cc91d154e1190c8aa76"
 dependencies = [
  "console_error_panic_hook",
  "glam",
@@ -729,7 +729,7 @@ dependencies = [
 [[package]]
 name = "map-format"
 version = "0.1.0"
-source = "git+https://github.com/denysvitali/fsdviz?rev=fc507614e626eccf2f3200ff97ffb4e9799425c1#fc507614e626eccf2f3200ff97ffb4e9799425c1"
+source = "git+https://github.com/denysvitali/fsdviz?rev=610e29db25cdb4a3d4d31cc91d154e1190c8aa76#610e29db25cdb4a3d4d31cc91d154e1190c8aa76"
 dependencies = [
  "bytemuck",
  "glam",
@@ -763,7 +763,7 @@ dependencies = [
 [[package]]
 name = "map-render"
 version = "0.1.0"
-source = "git+https://github.com/denysvitali/fsdviz?rev=fc507614e626eccf2f3200ff97ffb4e9799425c1#fc507614e626eccf2f3200ff97ffb4e9799425c1"
+source = "git+https://github.com/denysvitali/fsdviz?rev=610e29db25cdb4a3d4d31cc91d154e1190c8aa76#610e29db25cdb4a3d4d31cc91d154e1190c8aa76"
 dependencies = [
  "bytemuck",
  "glam",
@@ -774,7 +774,7 @@ dependencies = [
 [[package]]
 name = "map-runtime"
 version = "0.1.0"
-source = "git+https://github.com/denysvitali/fsdviz?rev=fc507614e626eccf2f3200ff97ffb4e9799425c1#fc507614e626eccf2f3200ff97ffb4e9799425c1"
+source = "git+https://github.com/denysvitali/fsdviz?rev=610e29db25cdb4a3d4d31cc91d154e1190c8aa76#610e29db25cdb4a3d4d31cc91d154e1190c8aa76"
 dependencies = [
  "glam",
  "js-sys",

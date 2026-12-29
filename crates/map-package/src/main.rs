@@ -203,7 +203,7 @@ fn run_plan(
         Ok(b) => b,
         Err(e) => return fail(&e),
     };
-    match plan_world(&blended, &geo_val, &md5_map, Path::new(out_dir)) {
+    match plan_world(&blended, &geo_val, &md5_map, &decisions, Path::new(out_dir)) {
         Ok(plan) => {
             println!("{}", plan.to_json());
             ExitCode::SUCCESS

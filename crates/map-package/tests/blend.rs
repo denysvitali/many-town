@@ -411,7 +411,7 @@ fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
         "0123456789abcdef0123456789abcdef".to_owned(),
     )]);
     let plan_dir = tmp.path().join("world-plan");
-    let plan = plan_world(&baseline, &geofabrik, &md5s, &plan_dir).unwrap();
+    let plan = plan_world(&baseline, &geofabrik, &md5s, &BTreeMap::new(), &plan_dir).unwrap();
     assert_eq!(plan.regions.len(), 1);
     assert_eq!(plan.regions[0].id, "ch-zurich");
     assert_eq!(plan.landmarks, 3);
@@ -425,7 +425,7 @@ fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
 fn a_bridge_gets_a_footprint_of_its_own() {
     let tmp = tempfile::tempdir().unwrap();
     let feature = json!({
-        "id": "bridge", "kind": "bridge", "at": AT, "same": ["osm:way/77"],
+        "id": "ch/zh/zurich/bridge", "kind": "bridge", "at": AT, "same": ["osm:way/77"],
         "outline": rect_outline(&Plane::new(AT[0], AT[1]), 0.0, 0.0, 10.0, 40.0), "outline_source": "scan",
         "model": {
             "file": "models/bridge.glb", "at": AT, "heading": 0, "base": { "height": 414.0, "datum": "LN02" },
@@ -441,7 +441,17 @@ fn a_bridge_gets_a_footprint_of_its_own() {
         "geometry": { "type": "Polygon", "coordinates": [[[5.9, 45.8], [10.6, 45.8], [10.6, 47.9], [5.9, 47.9], [5.9, 45.8]]] }
     }] });
     let out = tmp.path().join("plan");
-    let plan = plan_world(&blended, &geofabrik, &BTreeMap::from([(url.to_owned(), "0".repeat(32))]), &out).unwrap();
+    let md5s = BTreeMap::from([(url.to_owned(), "0".repeat(32))]);
+    let with_bounds = |bounds: &str| {
+        let decisions = BTreeMap::from([("bbox:ch-zurich".to_owned(), bounds.to_owned())]);
+        plan_world(&blended, &geofabrik, &md5s, &decisions, &out)
+    };
+    // Bounds of our own replace the planned 3 × 3 tiles, but may not lose anything.
+    assert_eq!(with_bounds("8.53, 47.37, 8.55, 47.38").unwrap().regions[0].units, 2);
+    assert!(with_bounds("8.60, 47.37, 8.61, 47.38").unwrap_err().contains("leaves out \"ch/zh/zurich/bridge\""));
+    assert!(with_bounds("47.37, 8.53, 47.38").is_err());
+    let plan = plan_world(&blended, &geofabrik, &md5s, &BTreeMap::new(), &out).unwrap();
+    assert_eq!(plan.regions[0].units, 9);
     assert_eq!((plan.landmarks, plan.overlays), (1, 1));
     let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
     assert!(catalog.contains("way: [9000000000000]"), "{catalog}");

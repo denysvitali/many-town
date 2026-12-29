@@ -88,13 +88,21 @@ pub fn plan_world(
     blended: &BlendResult,
     geofabrik_index: &Value,
     osm_md5s: &BTreeMap<String, String>,
+    decisions: &BTreeMap<String, String>,
     out_dir: &Path,
 ) -> Result<WorldPlan, String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let extracts = parse_geofabrik_index(geofabrik_index);
 
     // 1. Group active features into geographic town clusters on the z14 grid.
-    let clusters = build_clusters(&blended.features, &extracts)?;
+    let mut clusters = build_clusters(&blended.features, &extracts)?;
+    for (key, value) in decisions {
+        if let Some(id) = key.strip_prefix("bbox:") {
+            let cluster = clusters.iter_mut().find(|c| c.id == id);
+            let cluster = cluster.ok_or_else(|| format!("decisions.toml: \"{key}\": there is no such region"))?;
+            set_bounds(cluster, value, &blended.features).map_err(|e| format!("decisions.toml: \"{key}\": {e}"))?;
+        }
+    }
 
     // 2. Write landmark OBJs, catalog.textproto, overlay PBFs, and region TOMLs.
     let landmarks_dir = out_dir.join("assets/landmarks");
@@ -448,11 +456,7 @@ fn build_clusters(features: &[ResolvedFeature], extracts: &[GeoExtract]) -> Resu
         let min_y = member_is.iter().map(|&i| items[i].tile[1]).min().unwrap().saturating_sub(1);
         let max_y = (member_is.iter().map(|&i| items[i].tile[1]).max().unwrap() + 1).min((1 << UNIT_Z) - 1);
 
-        // Inset tile outer edges slightly so `TileId::containing` hits exact [min_x..=max_x] × [min_y..=max_y].
-        let (north, west) = z14_unmercator(f64::from(min_x) + 0.05, f64::from(min_y) + 0.05);
-        let (south, east) = z14_unmercator(f64::from(max_x) + 0.95, f64::from(max_y) + 0.95);
-        let bbox = [round6(west), round6(south), round6(east), round6(north)];
-        let unit_count = ((max_x - min_x + 1) * (max_y - min_y + 1)) as usize;
+        let (bbox, unit_count) = tile_bounds([min_x, min_y], [max_x, max_y]);
 
         // Pick start camera at the highest-triangle landmark (or first feature) in the cluster.
         let start_fi = member_is
@@ -477,6 +481,36 @@ fn build_clusters(features: &[ResolvedFeature], extracts: &[GeoExtract]) -> Resu
 
     clusters.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(clusters)
+}
+
+/// Replaces the planned bounds with `"west, south, east, north"`, rounded out to whole z14 tiles.
+/// For a region whose border would otherwise cut through something that must stay in one piece.
+fn set_bounds(cluster: &mut Cluster, value: &str, features: &[ResolvedFeature]) -> Result<(), String> {
+    let edges: Vec<f64> = value.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let [west, south, east, north] = edges[..] else {
+        return Err("should be \"west, south, east, north\" in degrees".into());
+    };
+    if !(-180.0..east).contains(&west) || !(-85.0..north).contains(&south) || east >= 180.0 || north >= 85.0 {
+        return Err("should be \"west, south, east, north\" in degrees, in this order".into());
+    }
+    let ([min_x, min_y], [max_x, max_y]) = (z14_tile(north, west), z14_tile(south, east));
+    for &i in &cluster.feature_indices {
+        let [x, y] = z14_tile(features[i].at[0], features[i].at[1]);
+        if !(min_x..=max_x).contains(&x) || !(min_y..=max_y).contains(&y) {
+            return Err(format!("leaves out \"{}\"", features[i].id));
+        }
+    }
+    (cluster.bbox, cluster.unit_count) = tile_bounds([min_x, min_y], [max_x, max_y]);
+    Ok(())
+}
+
+/// The box around these z14 tiles and their number.
+fn tile_bounds([min_x, min_y]: [u32; 2], [max_x, max_y]: [u32; 2]) -> ([f64; 4], usize) {
+    // Inset tile outer edges slightly so `TileId::containing` hits exact [min_x..=max_x] × [min_y..=max_y].
+    let (north, west) = z14_unmercator(f64::from(min_x) + 0.05, f64::from(min_y) + 0.05);
+    let (south, east) = z14_unmercator(f64::from(max_x) + 0.95, f64::from(max_y) + 0.95);
+    let units = ((max_x - min_x + 1) * (max_y - min_y + 1)) as usize;
+    ([round6(west), round6(south), round6(east), round6(north)], units)
 }
 
 fn render_region_toml(c: &Cluster, osm_md5: &str, overlay_name: &str, overlay_md5: &str) -> String {

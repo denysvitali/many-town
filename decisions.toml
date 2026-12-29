@@ -1,0 +1,8 @@
+# What a person decided, over what the plan would choose. All values are text.
+#
+#   "<OSM id or feature>" = "<package>"               which package shows this thing
+#   "bbox:<region>" = "west, south, east, north"      the bounds of a region
+
+# The planned border cuts a motorway bridge near Altstetten, and the builder rejects the stump.
+# These are the bounds of the live map.
+"bbox:ch-zurich" = "8.4825, 47.3545, 8.5682, 47.3827"

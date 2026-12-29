@@ -72,11 +72,11 @@ jobs:
             echo "::endgroup::"
           done
           # What to download: the index, and the checksum of each extract used.
-          curl -fsSL --retry 4 -o geofabrik.json https://download.geofabrik.de/index-v1.json
+          curl -fsSL --retry 6 --retry-all-errors -o geofabrik.json https://download.geofabrik.de/index-v1.json
           $many extracts pkgs geofabrik.json > extracts.txt
           cat extracts.txt
           while read -r url; do
-            echo "$url $(curl -fsSL --retry 4 "$url.md5" | cut -d' ' -f1)"
+            echo "$url $(curl -fsSL --retry 6 --retry-all-errors "$url.md5" | cut -d' ' -f1)"
           done < extracts.txt | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' > md5.json
           $many plan pkgs geofabrik.json md5.json --decisions decisions.toml world > /dev/null
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job

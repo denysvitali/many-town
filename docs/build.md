@@ -27,7 +27,7 @@ Read all of it first. It was written before any code ran against a real project,
 - **Blend features, not cities.** Projects are taken apart into buildings and facts. Ten versions of a church compete, the best is shown and the others are kept.
 - **Terrain and streets come from one compiler** for the whole world. Projects contribute facts about them, never meshes. That is what avoids seams.
 - **One renderer and one material library.** Packages say what a surface is ("brick, this red"), never how to shade it. Local character comes in as data and rules, so that the world is consistent without every town looking the same.
-- **Joining is a pull request here.** It adds `towns/<place>.toml`: the author's public package repository and a commit. Updating changes the commit, leaving deletes the file. The models themselves never enter this repository: git can't forget, and a rights complaint must be able to delete them for real.
+- **Joining is a pull request here.** It adds `towns/<place>.toml`: the author's public package repository and a commit. Updating changes the commit, leaving deletes the file. Only our own packages may name a `branch` instead and are followed without a review. The models themselves never enter this repository: git can't forget, and a rights complaint must be able to delete them for real.
 - **All our code is Rust,** the site included, as in fsdviz. Only what a browser or GitHub can't do without is something else.
 - **Published as GitHub Releases:** copies of the accepted packages, and the map as packs. See [design](design.md#publishing) for when R2 takes over.
 - **Everything says how it is known:** surveyed, measured, mapped, observed, inferred or invented, with source and date.

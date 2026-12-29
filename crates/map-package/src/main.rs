@@ -1,7 +1,7 @@
 use map_package::blend::{blend, PackageInput};
 use map_package::compile::{needed_extracts, plan_world};
 use map_package::rules::MATERIALS;
-use map_package::towns::{discover, parse_decisions, unpack_tar_gz};
+use map_package::towns::{discover, parse_decisions, unpack_tar_gz, Pin};
 use map_package::{check, render};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -96,8 +96,16 @@ fn run_render(input: &str, out: &str) -> ExitCode {
 fn run_towns(root: &str) -> ExitCode {
     match discover(Path::new(root)) {
         Ok(towns) => {
-            let out: Vec<_> =
-                towns.iter().map(|t| json!({ "id": t.id, "repository": t.repository, "commit": t.commit })).collect();
+            let out: Vec<_> = towns
+                .iter()
+                .map(|t| {
+                    let (key, pin) = match &t.pin {
+                        Pin::Commit(sha) => ("commit", sha),
+                        Pin::Branch(name) => ("branch", name),
+                    };
+                    json!({ "id": t.id, "repository": t.repository, key: pin })
+                })
+                .collect();
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
             ExitCode::SUCCESS
         }

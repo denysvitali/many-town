@@ -1,6 +1,6 @@
 # The whole map, from every package in towns/. See docs/build.md.
 #
-#   plan    discover towns/**/*.toml, fetch each pinned commit, check it, blend
+#   plan    discover towns/**/*.toml, fetch and check each package, blend
 #           all packages and plan regions (many-town plan)
 #   build   compile fsdviz's map-builder at the commit map-page uses
 #   region  one job per planned region (or part of one)
@@ -14,11 +14,11 @@ name: World map
 on:
   push:
     branches: [main]
-    paths: ["towns/**", "decisions.toml", "crates/map-package/**", ".github/workflows/world.yml"]
+    paths: ["towns/**", "decisions.toml", "crates/map-package/**", ".github/fetch-towns.sh", ".github/workflows/world.yml"]
   pull_request:
-    paths: ["towns/**", "decisions.toml", "crates/map-package/**", ".github/workflows/world.yml"]
+    paths: ["towns/**", "decisions.toml", "crates/map-package/**", ".github/fetch-towns.sh", ".github/workflows/world.yml"]
   schedule:
-    # Packages change in their own repositories: look again every Monday.
+    # Open data changes too: a fresh map every Monday. follow.yml looks after the packages.
     - cron: "41 4 * * 1"
   workflow_dispatch:
 
@@ -45,6 +45,7 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs }}
       extracts: ${{ steps.plan.outputs.extracts }}
       rev: ${{ steps.plan.outputs.rev }}
+      towns: ${{ steps.plan.outputs.towns }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,21 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           many=target/release/many-town
-          mkdir -p dl pkgs
-          # Discover and fetch. One bad package must not stop the world.
-          $many towns . | jq -r '.[] | [.id, .repository, .commit] | @tsv' | while IFS=$'\t' read -r id repo sha; do
-            echo "::group::$id ($repo@${sha:0:7})"
-            file="dl/${id//\//_}.tar.gz"
-            if ! curl -fsSL --retry 4 --max-filesize 524288000 -o "$file" "${repo/github.com/codeload.github.com}/tar.gz/$sha"; then
-              echo "::warning title=$id::could not download $repo at $sha"
-            elif ! $many unpack "$file" "pkgs/$id"; then
-              echo "::warning title=$id::could not unpack $repo at $sha"
-            elif ! $many check "pkgs/$id"; then
-              echo "::warning title=$id::package failed its check and is left out"
-              rm -rf "pkgs/$id"
-            fi
-            echo "::endgroup::"
-          done
+          .github/fetch-towns.sh $many pkgs
           # What to download: the index, and the checksum of each extract used.
           curl -fsSL --retry 6 --retry-all-errors -o geofabrik.json https://download.geofabrik.de/index-v1.json
           $many extracts pkgs geofabrik.json > extracts.txt
@@ -82,6 +69,7 @@ jobs:
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
+            echo "towns=$(cat towns.json)"
             echo "extracts=$(jq -r '[.extracts[] | "\(.md5) \(.url)"] | join(";")' world/plan.json)"
             # The compiler is fsdviz's, at the commit the map page reads its tiles with.
             echo "rev=$(grep -oP 'rev = "\K[0-9a-f]{40}' crates/map-page/Cargo.toml)"
@@ -256,3 +244,9 @@ jobs:
           ./map-builder prune 2 --store maps
           ./map-builder validate --store maps
           bash maps-release.sh publish
+      # Which commits the map now shows: follow.yml compares them with the branches.
+      - env:
+          TOWNS: ${{ needs.plan.outputs.towns }}
+        run: |
+          printf '%s\n' "$TOWNS" > towns.json
+          gh release upload maps towns.json --clobber

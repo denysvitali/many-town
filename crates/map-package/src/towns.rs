@@ -13,8 +13,21 @@ pub struct Town {
     /// Relative path under `towns/` without `.toml` (e.g. `ch` or `ch/zh/zurich`).
     pub id: String,
     pub repository: String,
-    pub commit: String,
+    pub pin: Pin,
 }
+
+/// What of a repository is on the map.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pin {
+    /// Exactly what a person reviewed.
+    Commit(String),
+    /// Whatever the branch holds, without a review. Only for [`FOLLOWED_OWNER`].
+    Branch(String),
+}
+
+/// Whose repositories may name a `branch`: this map's owner. Everybody else's
+/// packages change only through a pull request with a new commit.
+const FOLLOWED_OWNER: &str = "denysvitali";
 
 /// Discovers and validates all `towns/**/*.toml` under `root/towns` (or `root` if named `towns`).
 pub fn discover(root: &Path) -> Result<Vec<Town>, String> {
@@ -33,11 +46,9 @@ pub fn discover(root: &Path) -> Result<Vec<Town>, String> {
 
     let mut seen_repos = BTreeSet::new();
     for t in &towns {
-        if !seen_repos.insert((t.repository.to_ascii_lowercase(), t.commit.clone())) {
-            return Err(format!(
-                "towns/{}.toml: duplicate repository and commit ({} @ {})",
-                t.id, t.repository, t.commit
-            ));
+        if !seen_repos.insert((t.repository.to_ascii_lowercase(), t.pin.clone())) {
+            let (Pin::Commit(pin) | Pin::Branch(pin)) = &t.pin;
+            return Err(format!("towns/{}.toml: duplicate repository and version ({} @ {pin})", t.id, t.repository));
         }
     }
     Ok(towns)
@@ -82,11 +93,13 @@ fn collect_towns(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<Town>) ->
     Ok(())
 }
 
-/// Strictly parses `repository = "https://github.com/<owner>/<repo>"` and `commit = "<40 hex>"`.
+/// Strictly parses `repository = "https://github.com/<owner>/<repo>"` and either
+/// `commit = "<40 hex>"` or, for [`FOLLOWED_OWNER`], `branch = "<name>"`.
 pub fn parse_town(id: &str, text: &str) -> Result<Town, String> {
     let pairs = parse_flat_toml(&format!("towns/{id}.toml"), text)?;
     let mut repository = None;
     let mut commit = None;
+    let mut branch = None;
     for (k, v) in pairs {
         match k.as_str() {
             "repository" => {
@@ -99,11 +112,15 @@ pub fn parse_town(id: &str, text: &str) -> Result<Town, String> {
                     return Err(format!("towns/{id}.toml: duplicate \"commit\""));
                 }
             }
+            "branch" => {
+                if branch.replace(v).is_some() {
+                    return Err(format!("towns/{id}.toml: duplicate \"branch\""));
+                }
+            }
             other => return Err(format!("towns/{id}.toml: unknown key \"{other}\" (expected repository and commit)")),
         }
     }
     let repo = repository.ok_or_else(|| format!("towns/{id}.toml: missing \"repository\""))?;
-    let sha = commit.ok_or_else(|| format!("towns/{id}.toml: missing \"commit\""))?;
 
     let valid_repo = repo.strip_prefix("https://github.com/").is_some_and(|rest| {
         let mut parts = rest.split('/');
@@ -117,10 +134,26 @@ pub fn parse_town(id: &str, text: &str) -> Result<Town, String> {
             "towns/{id}.toml: \"repository\" must be \"https://github.com/<owner>/<repo>\" without a trailing slash"
         ));
     }
-    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err(format!("towns/{id}.toml: \"commit\" must be a full 40-character lowercase hex SHA"));
-    }
-    Ok(Town { id: id.to_owned(), repository: repo, commit: sha })
+    let pin = match (commit, branch) {
+        (Some(sha), None) => {
+            if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err(format!("towns/{id}.toml: \"commit\" must be a full 40-character lowercase hex SHA"));
+            }
+            Pin::Commit(sha)
+        }
+        (None, Some(name)) => {
+            if repo.split('/').nth(3) != Some(FOLLOWED_OWNER) {
+                return Err(format!("towns/{id}.toml: only {FOLLOWED_OWNER}'s own repositories may follow a \"branch\". Give the \"commit\" to show"));
+            }
+            if name.starts_with('-') || !name.split('/').all(is_segment) {
+                return Err(format!("towns/{id}.toml: \"branch\" is not a plain branch name"));
+            }
+            Pin::Branch(name)
+        }
+        (None, None) => return Err(format!("towns/{id}.toml: missing \"commit\"")),
+        (Some(_), Some(_)) => return Err(format!("towns/{id}.toml: give \"commit\" or \"branch\", not both")),
+    };
+    Ok(Town { id: id.to_owned(), repository: repo, pin })
 }
 
 /// Parses optional human conflict overrides (`"<feature_or_same_id>" = "<town_id_or_gone>"`).

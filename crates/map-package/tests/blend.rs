@@ -2,7 +2,7 @@ use flate2::{write::GzEncoder, Compression};
 use map_package::blend::{blend, PackageInput};
 use map_package::compile::plan_world;
 use map_package::geo::Plane;
-use map_package::towns::{discover, parse_decisions, parse_town, unpack_tar_gz};
+use map_package::towns::{discover, parse_decisions, parse_town, unpack_tar_gz, Pin};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -147,6 +147,22 @@ fn committed_towns_directory_is_valid() {
     )
     .is_err());
     assert!(parse_town("bad", "repository = \"https://github.com/a/b\"\ncommit = \"main\"").is_err());
+}
+
+#[test]
+fn only_our_own_packages_may_follow_a_branch() {
+    let town = |repo: &str, rest: &str| parse_town("t", &format!("repository = \"https://github.com/{repo}\"\n{rest}"));
+    let ours = "denysvitali/many-town-ch";
+    assert_eq!(town(ours, "branch = \"main\"").unwrap().pin, Pin::Branch("main".into()));
+    // Anyone else could change what is shown after the review.
+    assert!(town("a/b", "branch = \"main\"").is_err());
+    assert!(town("denysvitali-x/b", "branch = \"main\"").is_err());
+    for bad in ["--upload-pack=x", "a b", "../x", "a//b", "", "refs/*", "$(id)"] {
+        assert!(town(ours, &format!("branch = \"{bad}\"")).is_err(), "{bad}");
+    }
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert!(town(ours, &format!("branch = \"main\"\ncommit = \"{sha}\"")).is_err());
+    assert!(town(ours, "").is_err());
 }
 
 fn tar_header(name: &str, size: usize, typeflag: u8) -> [u8; 512] {

@@ -148,7 +148,7 @@ impl Explorer {
     /// Call on every animation frame while it returns true, and after any
     /// other call. False: nothing moves or loads.
     pub fn frame(&mut self, now: f64) -> bool {
-        let dt = self.last.map_or(0., |l| (now - l) / 1000.);
+        let dt = self.last.map_or_else(|| self.scene.camera.first_step(&self.input), |l| (now - l) / 1000.);
         let begun = clock();
         self.scene.update(now, dt, &self.input);
         let due = self.scene.upload();
@@ -370,6 +370,12 @@ impl Explorer {
         let p = c.place();
         vec![p.lat, p.lon, above, p.heading, c.speed(above, self.input.fast)]
     }
+
+    // The frame scheduler only needs these two flags. Keep the diagnostics
+    // object and ground lookup off the animation path.
+    pub fn shown(&self) -> bool { self.scene.shown() }
+
+    pub fn loading(&self) -> bool { self.scene.loading() }
 
     pub fn status(&self) -> JsValue {
         let tiles = self.scene.map.stats();

@@ -87,6 +87,10 @@ extern "C" {
     fn link(this: &View) -> String;
     #[wasm_bindgen(method, structural)]
     fn whereabouts(this: &View) -> Vec<f64>;
+    #[wasm_bindgen(method, structural, js_name = shown)]
+    fn view_shown(this: &View) -> bool;
+    #[wasm_bindgen(method, structural, js_name = loading)]
+    fn view_loading(this: &View) -> bool;
     #[wasm_bindgen(method, structural)]
     fn status(this: &View) -> Status;
     #[wasm_bindgen(method, structural)]
@@ -136,6 +140,7 @@ struct Page {
     pressed: Option<(Point, f64)>,
     tapped: Option<(Point, f64)>,
     pace: Pace,
+    software: bool,
     /// What the view draws with now.
     effects: Effects,
     /// Where the camera is, and since when.
@@ -433,21 +438,25 @@ impl Page {
 
     /// Before each frame: less while it moves too slowly, all once it rests.
     fn keep_pace(&mut self, view: &View, time: f64) {
-        let s = view.status();
-        let at = view.link();
+        let shown = view.view_shown();
         let touched =
             !self.held.is_empty() || self.stick != [0.0; 2] || !self.fingers.is_empty() || self.drag.is_some();
-        if touched || at != self.at {
-            (self.at, self.since) = (at, time);
+        if touched {
+            self.since = time;
+        } else {
+            let at = view.link();
+            if at != self.at {
+                (self.at, self.since) = (at, time);
+            }
         }
-        let resting = time - self.since > 250.0 && s.shown() && !s.software();
+        let resting = time - self.since > 250.0 && shown && !self.software;
         if std::mem::replace(&mut self.resting, resting) != resting {
             self.resize(view);
         }
         // New tiles take time too, and drawing less wouldn't help.
-        if resting || !s.shown() || s.loading() {
+        if resting || !shown || view.view_loading() {
             self.pace.skip();
-        } else if self.pace.frame(time, stage_size(), ratio()) {
+        } else if self.pace.frame(time, || (stage_size(), ratio())) {
             self.adjust(view);
         }
     }
@@ -472,8 +481,7 @@ fn tick(time: f64) {
         if !again {
             page.pace.skip();
             // Until it has stood still long enough for the sharp picture.
-            let s = view.status();
-            again = !page.resting && s.shown() && !s.software();
+            again = !page.resting && !page.software && view.view_shown();
         }
         if !again || time - page.described > 150.0 {
             page.described = time;
@@ -576,7 +584,8 @@ async fn open(link: String) -> Result<(), JsValue> {
             PAGE.with_borrow_mut(|page| {
                 if let Some(page) = page {
                     progress(READY);
-                    if view.status().software() {
+                    page.software = view.status().software();
+                    if page.software {
                         page.pace.least();
                     }
                     (page.effects, page.resting) = (Effects::High, false);
@@ -637,6 +646,7 @@ pub async fn start(class: Class, assets: String, maps: String, link: String) -> 
         pressed: None,
         tapped: None,
         pace: Pace::default(),
+        software: false,
         effects: Effects::High,
         at: String::new(),
         since: 0.0,
@@ -714,6 +724,8 @@ fn pointers() {
                 let lines = if e.delta_mode() == 0 { 1.0 } else { 30.0 };
                 let turn = (e.delta_y() * lines).clamp(-120.0, 120.0);
                 let [x, y] = on_screen(place(&e));
+                // The camera applies the wheel during the next frame. Leave rest before sizing it.
+                p.at.clear();
                 view.wheel(x, y, turn * if e.ctrl_key() { 0.01 } else { 0.0022 });
             }
         });

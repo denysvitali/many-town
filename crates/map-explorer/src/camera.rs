@@ -610,6 +610,13 @@ impl Camera {
             .or_else(|| (!world.town.solid(lat, lon, EYE)).then_some(Site { lat, lon, heading: self.heading }))
     }
 
+    /// Start moving on the first animation frame after idle. There is no
+    /// previous tick to measure then, and a zero step redraws the old view.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn first_step(&self, input: &Input) -> f64 {
+        if self.moving() || !input.idle() { 1. / 60. } else { 0. }
+    }
+
     /// Whether a shortcut or the wheel still moves it.
     pub fn moving(&self) -> bool {
         self.touch.pull != 0. || self.touch.coasting || self.glide.is_some()
@@ -923,6 +930,19 @@ mod tests {
         }
         assert!((0.7..0.9).contains(&tilt(400.)) && (1.0..1.3).contains(&tilt(TOP)));
         assert!((apart(EYE, BIRD) + apart(BIRD, EYE)).abs() < 1e-9 && (3.0..4.5).contains(&apart(EYE, BIRD)));
+    }
+
+    #[test]
+    fn the_first_frame_after_idle_already_moves() {
+        let p = Place3::new();
+        let mut c = above(0.3, 0.55, 300.);
+        assert_eq!(c.first_step(&STILL), 0.);
+        assert!(c.update(c.first_step(&AHEAD), &AHEAD, p.world(), None));
+        let mut c = above(0.3, 0.55, 300.);
+        c.wheel([0.; 2], -0.2);
+        let height = c.height;
+        assert!(c.update(c.first_step(&STILL), &STILL, p.world(), None));
+        assert!(c.height < height);
     }
 
     #[test]

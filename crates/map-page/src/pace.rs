@@ -60,7 +60,7 @@ impl Pace {
     }
 
     /// Takes note of a frame. Returns whether to draw less from now on.
-    pub fn frame(&mut self, time: f64, stage: [f64; 2], ratio: f64) -> bool {
+    pub fn frame(&mut self, time: f64, display: impl FnOnce() -> ([f64; 2], f64)) -> bool {
         let Some(last) = self.last.replace(time) else { return false };
         if self.average == 0.0 {
             self.average = 1000.0 / 60.0;
@@ -70,9 +70,11 @@ impl Pace {
             self.slow_since = None;
             return false;
         }
-        if time - *self.slow_since.get_or_insert(time) < PATIENCE {
+        if self.level == LEVELS.len() - 1 || time - *self.slow_since.get_or_insert(time) < PATIENCE {
             return false;
         }
+        // Reading the stage size can force a browser layout.
+        let (stage, ratio) = display();
         let before = (self.sharp(stage, ratio, false), self.effects());
         // On a small window some levels are the same.
         while self.level < LEVELS.len() - 1 {
@@ -95,7 +97,7 @@ mod tests {
     /// Seconds of frames that take so long. Returns how often less was drawn.
     fn run(pace: &mut Pace, from: f64, seconds: f64, each: f64) -> usize {
         let frames = (seconds * 1000.0 / each) as usize;
-        (0..frames).filter(|i| pace.frame(from + *i as f64 * each, PHONE, 2.75)).count()
+        (0..frames).filter(|i| pace.frame(from + *i as f64 * each, || (PHONE, 2.75))).count()
     }
 
     #[test]
@@ -117,10 +119,22 @@ mod tests {
     }
 
     #[test]
+    fn only_reads_layout_when_considering_a_change() {
+        let mut pace = Pace::default();
+        for i in 0..100 {
+            assert!(!pace.frame(i as f64 * 16.0, || panic!("smooth frame")));
+        }
+        pace.least();
+        for i in 0..100 {
+            assert!(!pace.frame(1600.0 + i as f64 * 90.0, || panic!("already at minimum")));
+        }
+    }
+
+    #[test]
     fn one_long_frame_changes_nothing() {
         let mut pace = Pace::default();
         run(&mut pace, 0.0, 2.0, 16.0);
-        assert!(!pace.frame(4000.0, PHONE, 2.75));
+        assert!(!pace.frame(4000.0, || (PHONE, 2.75)));
         assert_eq!(run(&mut pace, 4016.0, 10.0, 16.0), 0);
     }
 }

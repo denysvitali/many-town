@@ -113,6 +113,9 @@ impl Scene {
     /// Gives tiles to the GPU. Returns whether a new picture is due.
     pub fn upload(&mut self) -> bool {
         let start = clock();
+        // Flush even on frames without a draw. Share a submission across
+        // chunks, bounding staging memory while a large tile streams in.
+        let mut pending = 0;
         while let Some(tile) = self.waiting.front() {
             if let Some(size) = self.renderer.upload(&tile.packed) {
                 let id = tile.packed.id();
@@ -123,10 +126,14 @@ impl Scene {
                 self.map.uploaded(id, size);
                 self.waiting.pop_front();
             }
-            // Else the parts would all go with the next picture.
-            self.queue.submit([]);
+            pending += 1;
+            if pending == 16 {
+                self.queue.submit([]);
+                pending = 0;
+            }
             if clock() - start >= self.spare { break; }
         }
+        if pending > 0 { self.queue.submit([]); }
         self.present();
         self.dirty
     }

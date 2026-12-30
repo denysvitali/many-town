@@ -113,18 +113,22 @@ fn unpack_normal(bits: u32) -> vec3f {
     return normalize(n);
 }
 
-@vertex
-fn vs_tile(@location(0) a: vec4u, @location(1) b: u32) -> TileOut {
-    var out: TileOut;
-    out.rel = place(a);
-    let material = (a.z >> 20u) & 31u;
+fn tile_clip(rel: vec3f, bits: u32, material: u32) -> vec4f {
     // What a host lays on the ground stays in sight.
     var by = 1.0;
     if (material < FACADE) { by += frame.host.y / max(frame.look.x, 1.0); }
     // Paint lies a hair above the asphalt. Bring it nearer by a share of the
     // distance, which works at every distance and on every backend.
     if (material >= PAINT_WHITE && material <= PAINT_RED) { by *= 0.9996; }
-    out.clip = unless_finer(deeper(out.rel, select(by, 1.0, frame.facing.w > 0.5)), a.z);
+    return unless_finer(deeper(rel, select(by, 1.0, frame.facing.w > 0.5)), bits);
+}
+
+@vertex
+fn vs_tile(@location(0) a: vec4u, @location(1) b: u32) -> TileOut {
+    var out: TileOut;
+    out.rel = place(a);
+    let material = (a.z >> 20u) & 31u;
+    out.clip = tile_clip(out.rel, a.z, material);
     out.site = (frame.ground * vec4f(out.rel, 1.0)).xyz;
     out.normal = unpack_normal(a.z);
     out.rgb = unpack_rgb(a.w);
@@ -875,8 +879,7 @@ fn embossed(n: vec3f, rel: vec3f) -> vec3f {
 
 // The height field accounts for most of the small triangles at the
 // horizon. Keep street materials out of its fragment program.
-fn land_colour(in: TileOut, foot: f32) -> vec3f {
-    let p = in.site.xz;
+fn land_colour(p: vec2f, foot: f32) -> vec3f {
     let fine = 1.0 + 0.22 * patches(p, 0.5, foot) + 0.4 * speckle(p, 0.04, foot);
     let broad = meadow(p, foot);
     let soil = mix(vec3f(0.095, 0.091, 0.054), vec3f(0.196, 0.146, 0.084), saturate(0.47 + broad));
@@ -884,25 +887,40 @@ fn land_colour(in: TileOut, foot: f32) -> vec3f {
     return mix(grass(p, foot, broad), soil * fine, 0.18 + 0.48 * bare);
 }
 
-fn ground_setup(in: TileOut) {
-    dithered(in.clip);
-    host_cut(frame.cut.x > 0.0 && opened(in.rel, 0.001) > grainy(in.clip.xy));
-    across = dpdx(in.site.xz);
-    down = dpdy(in.site.xz);
+fn ground_setup(clip: vec4f, rel: vec3f, p: vec2f) {
+    dithered(clip);
+    host_cut(frame.cut.x > 0.0 && opened(rel, 0.001) > grainy(clip.xy));
+    across = dpdx(p);
+    down = dpdy(p);
     relief = 0.0;
 }
 
+// Plain terrain has no colour, kerb coordinates or material variations.
+struct LandOut {
+    @builtin(position) clip: vec4f,
+    @location(0) rel: vec3f,
+    @location(1) site: vec2f,
+    @location(2) normal: vec3f,
+}
+
+@vertex
+fn vs_land(@location(0) a: vec4u) -> LandOut {
+    let rel = place(a);
+    let clip = tile_clip(rel, a.z, (a.z >> 20u) & 31u);
+    return LandOut(clip, rel, (frame.ground * vec4f(rel, 1.0)).xz, unpack_normal(a.z));
+}
+
 @fragment
-fn fs_land(in: TileOut) -> @location(0) vec4f {
-    ground_setup(in);
-    let n = upright(in);
-    let albedo = land_colour(in, footprint(in.rel));
+fn fs_land(in: LandOut) -> @location(0) vec4f {
+    ground_setup(in.clip, in.rel, in.site);
+    let n = normalize(in.normal);
+    let albedo = land_colour(in.site, footprint(in.rel));
     return finished(surface_light(albedo, n, embossed(n, in.rel), in.rel, 1.0, 0.0), in.rel);
 }
 
 @fragment
 fn fs_water(in: TileOut) -> @location(0) vec4f {
-    ground_setup(in);
+    ground_setup(in.clip, in.rel, in.site.xz);
     let foot = footprint(in.rel);
     let n = upright(in);
     let lake = vec3f(0.009, 0.062, 0.078);
@@ -924,7 +942,7 @@ fn fs_water(in: TileOut) -> @location(0) vec4f {
             let fine = 1.0 + 0.22 * patches(p, 0.5, foot) + 0.4 * speckle(p, 0.04, foot);
             albedo = distant(in, p, foot) * fine;
         } else {
-            albedo = land_colour(in, foot);
+            albedo = land_colour(p, foot);
         }
         c = surface_light(albedo, n, embossed(n, in.rel), in.rel, 1.0, 0.0);
     }
@@ -934,7 +952,7 @@ fn fs_water(in: TileOut) -> @location(0) vec4f {
 
 @fragment
 fn fs_ground(in: TileOut) -> @location(0) vec4f {
-    ground_setup(in);
+    ground_setup(in.clip, in.rel, in.site.xz);
     let foot = footprint(in.rel);
     let n = upright(in);
     let alongside = follows(in.aside);

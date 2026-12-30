@@ -16,7 +16,7 @@
 <body data-maps="{{maps}}" data-wasm="{{wasm}}" data-start="{{start}}">
 <header>
   <a class="sign" href="./">many.town</a>
-  <nav><button class="explore" type="button">Explore</button><a href="objects/">Objects</a><a href="skate/">Skate demo</a><a href="#join">Add your town</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
+  <nav><a href="objects/">Objects</a><a href="#use">Use</a><a href="#join">Add your town</a></nav>
 </header>
 
 {{map}}
@@ -54,6 +54,20 @@
   <div class="pair">
     <p>Every game, simulator and city project that is set in a real place rebuilds the same streets from nothing. The commercial 3D maps can't be downloaded, changed or shipped inside a game. So the work is done again and again, and most of it is lost.</p>
     <p>many.town joins that work into one map of the real world: true places, true sizes, one look. Everyone may use it, also commercially, for games, navigation, simulation and research. Every building says who made it and how it is known.</p>
+  </div>
+</section>
+
+<section class="pair" id="use">
+  <div>
+    <h2>Use the map</h2>
+    <p>Paste <a href="use.md">the import prompt</a> into your coding agent and tell it which area you want. It brings the streets, terrain, buildings and credits into your project as a GLB, 3D Tiles or GeoParquet.</p>
+  </div>
+  <div>
+    <h2 id="examples">Examples</h2>
+    <ul>
+      <li>The <a href="skate/">skate demo</a> streams streets into a Three.js game. <a href="https://github.com/denysvitali/many-town/tree/main/examples/skate">View source</a></li>
+      <li>The <a href="objects/">object viewer</a> displays individual models in WebGL. <a href="https://github.com/denysvitali/many-town/tree/main/crates/object-page">View source</a></li>
+    </ul>
   </div>
 </section>
 
@@ -115,8 +129,8 @@
 
 <section class="state">
   <h2>Where this stands</h2>
-  <p>This is early. Streets, terrain and most buildings of Zürich, Lugano and southern Ticino are compiled from open data, and <a href="https://github.com/denysvitali/many-town-ch">many-town-ch</a> brings the {{count}} objects above. You can already export any covered area as glTF 2.0 (GLB), 3D Tiles 1.1 or GeoParquet — paste <a href="use.md">use.md</a> into your agent to bring it into Three.js, Godot, Unity, Unreal or Blender.</p>
-  <p class="actions"><button class="explore" type="button">Explore the map</button> <a class="button quiet" href="skate/">Play skate demo</a> <a class="button quiet" href="use.md">Use the map</a></p>
+  <p>This is early. Streets, terrain and most buildings of Zürich, Lugano and southern Ticino are compiled from open data, and <a href="https://github.com/denysvitali/many-town-ch">many-town-ch</a> brings the {{count}} objects above.</p>
+  <p class="actions"><button class="explore" type="button">Explore the map</button></p>
 </section>
 
 <section id="prompt">
@@ -125,7 +139,7 @@
   <pre tabindex="0" aria-label="The prompt">{{prompt}}</pre>
 </section>
 <footer>
-  <p>Code: <a href="https://github.com/denysvitali/many-town/blob/main/LICENSE">MIT</a>. Map data: <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> and the sources named on the map. Not for navigation.</p>
+  <p><a href="https://github.com/denysvitali/many-town">Code on GitHub</a> (<a href="https://github.com/denysvitali/many-town/blob/main/LICENSE">MIT</a>). Map data: <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> and the sources named on the map. Not for navigation.</p>
 </footer>
 </div>
 </main>

@@ -159,6 +159,9 @@ struct Detail {
     load: Load,
     value: Option<Value>,
     asked: u64,
+    /// The worker strips most semantic layers. Once decoded, charge only
+    /// for the retained message so adjacent streets can fit together.
+    retained: Option<u64>,
 }
 
 struct Running {
@@ -337,7 +340,7 @@ impl<T: Build> Map<T> {
     fn detail(&mut self, what: What, unit: TileId, kind: usize) -> Option<&Value> {
         if !self.details.contains_key(&what) {
             let object = self.units.get(&unit)?[kind].clone()?;
-            self.details.insert(what, Detail { object, load: Load::default(), value: None, asked: 0 });
+            self.details.insert(what, Detail { object, load: Load::default(), value: None, asked: 0, retained: None });
         }
         let detail = self.details.get_mut(&what)?;
         detail.asked = self.frame;
@@ -693,7 +696,7 @@ impl<T: Build> Map<T> {
     /// Of those loaded or loading.
     fn detail_bytes(&self) -> u64 {
         self.details.iter().filter(|(what, d)| d.value.is_some() || d.load.request.is_some() && !self.decoding.contains_key(what))
-            .map(|(_, d)| reserve(&d.object)).sum()
+            .map(|(_, d)| d.retained.unwrap_or_else(|| reserve(&d.object))).sum()
     }
 
     fn start(&mut self, now: f64) {
@@ -752,13 +755,16 @@ impl<T: Build> Map<T> {
     fn start_details(&mut self, now: f64) {
         let limit = self.budget.cpu / 4;
         let mut asked: Vec<_> = self.details.iter().map(|(what, d)| (Reverse(d.asked), *what)).collect();
-        asked.sort_by_key(|a| a.0);
+        // Neighbours requested in the same frame must never crowd out the
+        // streets under the camera. A dense town can exceed the detail budget.
+        asked.sort_by_key(|&(when, what)| (when, !matches!(what, What::Semantic(id) if self.first.contains(&id))));
         // Decoded ones first: the others wait until those are no longer asked for.
         let mut held = 0;
         for (Reverse(when), what) in asked {
             let d = &self.details[&what];
             let current = when + 2 >= self.frame;
-            let fits = held + reserve(&d.object) <= limit;
+            let bytes = d.retained.unwrap_or_else(|| reserve(&d.object));
+            let fits = held + bytes <= limit;
             if !current && (!fits || d.value.is_none()) {
                 if let Some(request) = self.details.remove(&what).and_then(|d| d.load.request) {
                     self.cancel(request);
@@ -768,9 +774,9 @@ impl<T: Build> Map<T> {
             if !fits {
                 continue;
             }
-            held += reserve(&d.object);
+            held += bytes;
             if d.value.is_some() || !d.load.due(now) || self.decoding.contains_key(&what) || self.running.len() >= self.budget.requests
-                || self.usage()[2] + reserve(&d.object) > self.budget.cpu {
+                || self.usage()[2] + bytes > self.budget.cpu {
                 continue;
             }
             let (path, size) = (d.object.path(), d.object.size);
@@ -850,7 +856,10 @@ impl<T: Build> Map<T> {
             (_, Ok(done)) => {
                 let Some(detail) = self.details.get_mut(&what) else { return };
                 detail.value = match done {
-                    Done::Semantic(tile) => Some(Value::Semantic(Arc::new(tile))),
+                    Done::Semantic(tile) => {
+                        detail.retained = Some((EXPANSION * tile.encoded_len() as u64).min(reserve(&detail.object)));
+                        Some(Value::Semantic(Arc::new(tile)))
+                    }
                     Done::Debug(tile) => Some(Value::Debug(Arc::new(tile))),
                     Done::Index(_) | Done::Render(_) => None,
                 };

@@ -137,7 +137,7 @@ fn copy_skate(root: &Path, dist: &Path, folder: &str) -> Result<()> {
         &[("maps", MAPS.to_owned()), ("assets", format!("../{folder}/"))],
     )?;
     fs::write(dst.join("index.html"), html)?;
-    for name in ["audio.js", "geo.js"] {
+    for name in ["audio.js", "geo.js", "movement.js"] {
         fs::copy(src.join(name), dst.join(name))?;
     }
     let game = fs::read_to_string(src.join("game.js"))?.replace("../../sdk/three/materials.js", "./materials.js");
@@ -279,6 +279,7 @@ mod tests {
         copy_skate(&root, &tmp, "a-test").unwrap();
         assert!(tmp.join("skate/index.html").is_file());
         assert!(tmp.join("skate/geo.js").is_file());
+        assert!(tmp.join("skate/movement.js").is_file());
         assert!(tmp.join("skate/materials.js").is_file());
         assert!(tmp.join("sdk/three/materials.js").is_file());
         let html = fs::read_to_string(tmp.join("skate/index.html")).unwrap();

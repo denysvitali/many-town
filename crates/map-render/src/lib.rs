@@ -27,6 +27,7 @@ pub use renderer::{Debug, Segment};
 pub use host::{Depth, Host, HostViews, Stripe};
 pub use lamps::{Kind, Light as Lamp};
 pub use light::Light;
+pub use models::usual;
 pub use pack::Packed;
 pub use pipelines::DEPTH;
 pub use post::Post;

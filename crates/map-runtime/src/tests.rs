@@ -286,6 +286,26 @@ fn a_parked_car_loads_once_and_rests() {
 }
 
 #[test]
+fn streets_under_the_camera_come_before_neighbours_when_only_one_fits() {
+    let (lat, lon) = at(ZURICH);
+    let here = TileId::containing(lat, lon, 14);
+    let units: Vec<_> = here.ancestor(12).descendants(14).collect();
+    let tiles = units.iter().map(|u| SemanticTile {
+        x: u.x, y: u.y, props: vec![Default::default(); 1000], ..Default::default()
+    });
+    let files = store([tile(here.ancestor(12), 6)], tiles);
+    // A unit takes about 16 KB of the 24 KB available for details.
+    let mut d = Drive::new(&files, Budget { cpu: 96_000, ..budget() }, ZURICH);
+    d.settle();
+    for _ in 0..30 {
+        for &unit in &units { d.map.semantic(unit); }
+        d.frame();
+    }
+    assert!(d.map.semantic(here).is_some());
+    assert_eq!(units.iter().filter(|&&u| d.map.semantic(u).is_some()).count(), 1);
+}
+
+#[test]
 fn town_and_motorway_have_no_holes() {
     let files = world(&[ZURICH], 2);
     for (speed, seconds) in [(14., 60.), (36., 120.)] {

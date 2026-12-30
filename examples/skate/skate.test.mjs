@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as materials from "../../sdk/three/materials.js";
+import { carve, controls, move, RADIUS } from "./movement.js";
 import { cameraEuler, createPose, deltaGeo, distanceM, ecef, headingTo, stepGeo, wrapAngleDeg } from "./geo.js";
 
 test("game.js named imports exist in materials.js and geo.js", async () => {
@@ -72,4 +73,63 @@ test("headingTo, wrapAngleDeg and ecef produce sensible bearings", () => {
   assert.equal(wrapAngleDeg(-190), 170);
   const p = ecef(0, 0, 0);
   assert(Math.abs(p[0] - 6_378_137) < 1e-6 && Math.abs(p[1]) < 1e-6 && Math.abs(p[2]) < 1e-6);
+});
+
+function rider() {
+  return {
+    lat: 47.37, lon: 8.54, height: 410, heading: 0,
+    ve: 0, vs: 0, slopeE: 0, slopeS: 0, paved: true, bailTimer: 0,
+  };
+}
+
+test("arrows match WASD, the brake wins over pushing, and the board stays stopped", () => {
+  const press = (...codes) => controls(new Set(codes));
+  for (const [key, arrow] of [["W", "Up"], ["S", "Down"], ["A", "Left"], ["D", "Right"]]) {
+    assert.deepEqual(press("Key" + key), press("Arrow" + arrow));
+  }
+  const p = rider();
+  carve(p, press("KeyW", "KeyA"), 0.05);
+  assert(p.ve < 0 && p.vs < 0);
+  carve(p, press("KeyW", "ArrowDown"), 0.05);
+  assert.equal(Math.hypot(p.ve, p.vs), 0);
+  p.slopeS = 0.45;
+  carve(p, press("ArrowRight"), 0.05);
+  assert.equal(Math.hypot(p.ve, p.vs), 0);
+  assert(press("KeyQ").manual && !press("KeyS").manual);
+  assert.equal(press("KeyA", "KeyD").steer, 0);
+});
+
+test("a slide hits the second wall and cannot tunnel even at low frame rates", () => {
+  const p = rider();
+  const offset = (lat, lon) => deltaGeo(47.37, 8.54, lat, lon, p.height);
+  const map = {
+    groundAt: () => ({ height: 410 }),
+    sweep(lat, lon, lat1, lon1, above, radius) {
+      const [x, y] = offset(lat, lon);
+      const [tx, ty] = offset(lat1, lon1);
+      const e = tx > x ? (1 - radius - x) / (tx - x) : Infinity;
+      const s = ty > y ? (2 - radius - y) / (ty - y) : Infinity;
+      return { fraction: Math.min(1, e, s), east: e < s ? -1 : 0, south: e < s ? 0 : -1, wall: true };
+    },
+  };
+  for (const above of [0, 0.55, 2]) {
+    p.ve = p.vs = 20;
+    move(map, p, 0.2, above);
+    const [x, y] = offset(p.lat, p.lon);
+    assert(x <= 1 - RADIUS && x > 1 - RADIUS - 0.01);
+    assert(y <= 2 - RADIUS && y > 2 - RADIUS - 0.01);
+    assert.equal(Math.hypot(p.ve, p.vs), 0);
+  }
+  p.ve = -5;
+  move(map, p, 0.1, 0);
+  assert(offset(p.lat, p.lon)[0] < 0);
+});
+
+test("missing ground or collision data stops travel", () => {
+  for (const ready of [false, true]) {
+    const p = rider();
+    p.vs = -12;
+    move({ sweep: () => ready ? { fraction: 1 } : null, groundAt: () => ready ? null : {} }, p, 0.05, 0);
+    assert.deepEqual(p, rider());
+  }
 });

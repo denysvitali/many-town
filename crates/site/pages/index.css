@@ -83,6 +83,10 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
   dd + dt { margin-top:16px; }
   .state { padding:26px 24px; }
 }
+@media (max-width:360px) {
+  header nav :is(a,button) { padding-inline:9px; font-size:16px; }
+  .sign { padding-inline:12px; font-size:19px; }
+}
 @media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
 
 /* Pictures that become the live map where they are. */

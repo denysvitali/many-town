@@ -1,5 +1,8 @@
 //! What a landing camera must know of the town: streets to stand on, and
 //! walls and crowns to keep out of.
+mod sweep;
+pub use sweep::Contact;
+use sweep::{upright, Obstacle};
 use map_runtime::ground::Ground;
 use crate::roads::{drivable, lane, wrap};
 use map_format::proto::{Building, Model, Prop, Road, SemanticTile, Structure};
@@ -40,6 +43,7 @@ pub struct Block {
     metres: f64,
     streets: Vec<Street>,
     houses: Vec<House>,
+    obstacles: Vec<Obstacle>,
     /// Trees: where, and how far their crowns reach.
     crowns: Vec<(P, f64)>,
 }
@@ -104,7 +108,7 @@ pub fn trim(tile: &mut SemanticTile) {
     let roads = all.roads.into_iter().filter(|r| drivable(r) || open(r)).map(|r| Road { name: String::new(), ..r }).collect();
     let buildings = all.buildings.into_iter()
         .map(|b| Building { polygon: b.polygon, height_cm: b.height_cm, min_height_cm: b.min_height_cm, ..Default::default() }).collect();
-    let props = all.props.into_iter().filter(tree).map(|p| Prop { model: p.model, x: p.x, y: p.y, width_mm: p.width_mm, ..Default::default() }).collect();
+    let props = all.props.into_iter().filter(upright).collect();
     *tile = SemanticTile { x: all.x, y: all.y, roads, buildings, props, ..Default::default() };
 }
 
@@ -124,7 +128,8 @@ impl Block {
             Some(House { bounds, from: f64::from(b.min_height_cm) * 0.01, to: f64::from(b.height_cm) * 0.01, rings })
         }).collect();
         let crowns = tile.props.iter().filter(|p| tree(p)).map(|p| (at([p.x, p.y]), f64::from(p.width_mm) * 0.5e-3 + 0.6)).collect();
-        Self { id, metres, streets, houses, crowns }
+        let obstacles = tile.props.iter().filter(|p| upright(p)).map(|p| Obstacle::new(p, at([p.x, p.y]))).collect();
+        Self { id, metres, streets, houses, crowns, obstacles }
     }
 
     fn local(&self, lat: f64, lon: f64) -> P {
@@ -136,7 +141,9 @@ impl Block {
     }
 
     fn blocked(&self, p: P) -> bool {
-        self.near(p, 0.4).any(|h| h.from < 3. && (inside(&h.rings, p) || away(&h.rings, p) < 0.4)) || self.crowns.iter().any(|(c, r)| (c[0] - p[0]).hypot(c[1] - p[1]) < *r)
+        self.near(p, 0.6).any(|h| h.from < 3. && (inside(&h.rings, p) || away(&h.rings, p) < 0.6))
+            || self.obstacles.iter().any(|o| o.overlaps(p, 0.6))
+            || self.crowns.iter().any(|(c, r)| (c[0] - p[0]).hypot(c[1] - p[1]) < *r)
     }
 
     /// The best place on a street within `best.0` of `p`.

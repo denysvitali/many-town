@@ -281,6 +281,18 @@ impl Explorer {
         object(&[("height", height.into()), ("paved", paved.into())])
     }
 
+    /// Sweep a rider from one WGS84 position to another. Null while loading,
+    /// otherwise the free fraction of the move and the east/south contact normal.
+    pub fn sweep(&self, lat: f64, lon: f64, end_lat: f64, end_lon: f64, above: f64, radius: f64) -> JsValue {
+        let Some(hit) = self.scene.town().sweep(
+            (lat.to_radians(), lon.to_radians()), (end_lat.to_radians(), end_lon.to_radians()), above, radius,
+        ) else { return JsValue::NULL };
+        object(&[
+            ("fraction", hit.fraction.into()), ("east", hit.normal.x.into()),
+            ("south", hit.normal.y.into()), ("wall", hit.wall.into()),
+        ])
+    }
+
     /// Horizontal push-out vector `[east_m, south_m]` if within `radius` m of a building at `above` m over ground.
     #[wasm_bindgen(js_name = wallPush)]
     pub fn wall_push(&self, lat: f64, lon: f64, above: f64, radius: f64) -> JsValue {

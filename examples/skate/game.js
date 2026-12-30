@@ -817,7 +817,15 @@ async function init() {
   applyLighting(timeOfDay);
   try {
     const loader = new GLTFLoader();
-    const gltf = await loader.loadAsync(`${MAP_DIR}/area.glb`);
+    const gltf = await loader.loadAsync(`${MAP_DIR}/area.glb`, (ev) => {
+      if (ev.total > 0) {
+        const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+        ui.status.innerHTML = `Loading real 3D Zürich streets from <strong>many.town</strong>… ${pct}%`;
+      } else if (ev.loaded > 0) {
+        const mb = (ev.loaded / 1e6).toFixed(1);
+        ui.status.innerHTML = `Loading real 3D Zürich streets from <strong>many.town</strong>… ${mb} MB`;
+      }
+    });
     cityRoot = gltf.scene;
     applyManyTownMaterials(THREE, cityRoot, { timeOfDay });
     scene.add(cityRoot);

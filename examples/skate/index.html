@@ -32,12 +32,13 @@
   .rings { font-size: 12px; color: var(--mint); font-weight: 600; }
 
   .top-right { display: flex; gap: 8px; align-items: center; pointer-events: auto; }
-  button {
+  button, a.nav-btn {
     appearance: none; background: var(--bg); color: var(--text); border: 1px solid var(--border);
     border-radius: 10px; padding: 8px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+    text-decoration: none;
     backdrop-filter: blur(8px); transition: background 0.15s, border-color 0.15s;
   }
-  button:hover { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.35); }
+  button:hover, a.nav-btn:hover { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.35); }
   button.primary { background: var(--accent); color: #12151e; border-color: transparent; font-weight: 800; }
   button.primary:hover { background: #ffd06a; }
 
@@ -131,6 +132,7 @@
       <div class="rings" id="rings">Rings 0 / 0</div>
     </div>
     <div class="top-right">
+      <a class="nav-btn" href="../">← many.town</a>
       <button id="btn-time" type="button" title="Toggle lighting (T)">☀️ Day</button>
       <button id="btn-mode" type="button" title="Switch mode">⏱ Timed</button>
       <button id="btn-mute" type="button" title="Mute audio (M)">🔊</button>

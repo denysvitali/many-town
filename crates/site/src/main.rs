@@ -115,7 +115,29 @@ fn main() -> Result<()> {
     for name in ["icon.svg", "overpass.woff2"] {
         fs::copy(pages.join(name), dist.join(name))?;
     }
+    copy_skate(&root, &dist)?;
     println!("dist/ is ready, assets in {folder}");
+    Ok(())
+}
+
+/// Copies the Three.js skating demo to `dist/skate/` and the Three.js SDK to `dist/sdk/three/`.
+fn copy_skate(root: &Path, dist: &Path) -> Result<()> {
+    let sdk_src = root.join("sdk/three/materials.js");
+    let sdk_dst = dist.join("sdk/three");
+    fs::create_dir_all(&sdk_dst)?;
+    fs::copy(&sdk_src, sdk_dst.join("materials.js"))?;
+
+    let src = root.join("examples/skate");
+    let dst = dist.join("skate");
+    fs::create_dir_all(&dst)?;
+    fs::copy(&sdk_src, dst.join("materials.js"))?;
+    for name in ["index.html", "audio.js"] {
+        fs::copy(src.join(name), dst.join(name))?;
+    }
+    for name in ["game.js", "collider.js"] {
+        let code = fs::read_to_string(src.join(name))?.replace("../../sdk/three/materials.js", "./materials.js");
+        fs::write(dst.join(name), code)?;
+    }
     Ok(())
 }
 
@@ -130,6 +152,7 @@ authorship, licence and consent, and nothing may be published before they agree.
 
 - [join.md](join.md): the prompt to contribute a project's buildings, with the package format
 - [use.md](use.md): the prompt to bring an area of the map into any 3D project (glTF, 3D Tiles 1.1, GeoParquet, Three.js materials)
+- [skate](skate/): Limmat Line, a live Three.js downhill skating demo built on exported Zürich streets
 - [objects](objects/): every object on the map, with its place, licence and a link to its model as GLB
 - [Source](https://github.com/denysvitali/many-town): the checker, the exporter, the plan and the design
 ";
@@ -241,6 +264,23 @@ mod tests {
         let use_prompt = prompt(include_str!("../../../USE.md")).unwrap();
         assert!(use_prompt.starts_with("# Bring an area of many.town"), "{}", &use_prompt[..80]);
         assert!(!use_prompt.contains("](docs/") && !use_prompt.contains("](../"));
+    }
+
+    #[test]
+    fn skate_demo_copies_with_local_materials_import() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let tmp = std::env::temp_dir().join(format!("many-town-site-skate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        copy_skate(&root, &tmp).unwrap();
+        assert!(tmp.join("skate/index.html").is_file());
+        assert!(tmp.join("skate/materials.js").is_file());
+        assert!(tmp.join("sdk/three/materials.js").is_file());
+        let game = fs::read_to_string(tmp.join("skate/game.js")).unwrap();
+        let collider = fs::read_to_string(tmp.join("skate/collider.js")).unwrap();
+        assert!(game.contains("./materials.js") && !game.contains("../../sdk/three/materials.js"));
+        assert!(collider.contains("./materials.js") && !collider.contains("../../sdk/three/materials.js"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -2,7 +2,9 @@
 
 A small downhill street-skating & trick-combo demo built directly on [many.town](https://many.town) exports (`many-town-export`) and [`sdk/three/materials.js`](../../sdk/three/materials.js). Zero build step, zero npm install.
 
-## Run it
+**[Play it live on many.town/skate/](https://many.town/skate/)**
+
+## Run locally
 
 1. Export an area from `many.town` (for example Grossmünster → Limmatquai in Zürich — real downhill slope from the church terrace down to the Limmat river):
 

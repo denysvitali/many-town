@@ -58,6 +58,11 @@ jobs:
           curl -fsSL --retry 4 -o "$RUNNER_TEMP/map.tar" https://github.com/denysvitali/many-town/releases/download/maps/site.tar
           tar -xf "$RUNNER_TEMP/map.tar" -C dist maps
           test -s dist/maps/channels/rolling.pb
+          cargo run --locked --release -p map-export --bin many-town-export -- glb \
+            --store dist/maps --lat 47.3701 --lon 8.5441 --radius 140 \
+            --elevation ground --out dist/skate/map
+          test -s dist/skate/map/area.glb
+          test -s dist/skate/map/credits.json
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist

@@ -1,7 +1,7 @@
 //! Parking structures with a building footprint. A surface lot, carport
 //! or garage row alone says nothing about multiple decks.
-use crate::{buildings::thick, index::Blocks, tags::yes};
-use map_core::{geom, Bore, Building, Evidence, Feature, Geometry, Ground, Inputs, Polygon, Roads, Roof, Shape, Structure, Tags, P};
+use crate::{buildings::{foot, range, thick}, index::Blocks, tags::yes};
+use map_core::{geom, Bore, Building, Evidence, Feature, Geometry, Ground, Inputs, Polygon, Roads, Roof, Shape, Structure, Tags};
 
 pub(super) fn below_ground(f: &Feature) -> bool {
     let parking = |v| matches!(v, Some("parking" | "parking_garage"));
@@ -38,29 +38,6 @@ pub(super) fn guess(inputs: &Inputs, polygon: &Polygon, tags: &Tags) -> f64 {
     let small = polygon.area() < 150. && tags.get("parking").is_none_or(|t| t != "multi-storey");
     let floors = above.map_or(if small { 1 } else { 3 }, |l| l + 1);
     f64::from(floors.max(highest_aisle(inputs, polygon).map_or(0, |l| l + 1)))
-}
-
-/// A building stands on its lowest corner. On a hillside that may be
-/// several storeys below the road at the other end.
-fn foot(ground: &Ground, polygon: &Polygon) -> f64 {
-    polygon.rings[0].iter().map(|&p| ground.at(p)).fold(f64::INFINITY, f64::min)
-}
-
-/// Include changes of grade along long straight walls.
-fn range(area: &Shape, height: impl Fn(P) -> f64) -> [f64; 2] {
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for ring in area.0.iter().flat_map(|p| &p.rings) {
-        for (i, &p) in ring.iter().enumerate() {
-            let q = ring[(i + 1) % ring.len()];
-            let steps = (p.distance(q) / 2.).ceil().max(1.);
-            for k in 0..steps as u32 {
-                let z = height(p.lerp(q, f64::from(k) / steps));
-                lo = lo.min(z);
-                hi = hi.max(z);
-            }
-        }
-    }
-    [lo, hi]
 }
 
 /// Keep through streets and flyovers outside the building. A mapped
@@ -148,7 +125,7 @@ pub(super) fn place<'a>(b: Building, roads: &Roads, ground: &Ground, blocks: &Bl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use map_core::{fixture, Deck, Id, Kind};
+    use map_core::{fixture, Deck, Id, Kind, P};
 
     fn feature(id: u64, tags: &str, geometry: Geometry) -> Feature {
         let tags = tags.split_whitespace().filter_map(|s| s.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect();
@@ -264,6 +241,42 @@ mod tests {
         assert_eq!((garage.min_height, garage.height, garage.levels), (0., 9.4, 3));
         assert!((1750.0..1800.).contains(&garage.polygon.area()));
         assert!(roads.asphalt.and(&garage.polygon.clone().into()).is_empty());
+    }
+
+    #[test]
+    fn bridge_keeps_its_clearance_through_an_ordinary_building() {
+        let (mut inputs, mut roads, mut ground) = crossing("building=yes height=12", "highway=motorway");
+        let asphalt = std::mem::take(&mut roads.asphalt);
+        let r = &mut roads.roads[0];
+        r.structure = Structure::Bridge;
+        r.heights.fill(406.);
+        roads.decks = vec![Deck {
+            structure: Structure::Bridge, layer: 1, line: r.line.clone(), heights: r.heights.clone(),
+            outline: asphalt.buffer(0.4), asphalt: asphalt.clone(), roads: vec![0], bore: Bore::STREET,
+        }];
+        let split = crate::build(&inputs, &roads, &mut ground).buildings;
+        assert_eq!(split.len(), 2);
+        assert!(split.iter().all(|b| asphalt.and(&b.polygon.clone().into()).is_empty()));
+        for tags in ["building=yes height=4", "building=yes height=17 min_height=12"] {
+            inputs.features[0] = block(tags);
+            let all = crate::build(&inputs, &roads, &mut ground).buildings;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].polygon.area(), 1800.);
+        }
+        // Both carriageways over a building without a surveyed height.
+        let deck = &mut roads.decks[0];
+        deck.outline = Polygon::rectangle([P::new(-5., -1.), P::new(65., 15.)]).into();
+        let mut other = deck.clone();
+        other.outline = Polygon::rectangle([P::new(-5., 15.), P::new(65., 31.)]).into();
+        roads.decks.push(other);
+        inputs.features[0] = block("building=yes building:levels=3");
+        let low = crate::build(&inputs, &roads, &mut ground).buildings;
+        assert_eq!(low.len(), 1);
+        assert_eq!((low[0].height, low[0].roof, low[0].height_evidence), (5., Roof::Flat, Evidence::Inferred));
+        roads.decks.pop();
+        roads.decks[0].outline = asphalt.buffer(0.4);
+        inputs.features[0] = block("building=yes height=17 min_height=9");
+        assert_eq!(crate::build(&inputs, &roads, &mut ground).buildings.len(), 2);
     }
 
     #[test]

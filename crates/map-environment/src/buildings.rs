@@ -3,7 +3,7 @@
 use crate::index::{between, chance, hash, Blocks, Points, Segments};
 use crate::tags::{channels, colour, hidden, length, metres, one_of, pack, plausible, year, years};
 use map_core::geom::{oriented_box, overlaps, ring_area, simplify, stroke, Cap};
-use map_core::{Building, Country, Evidence, Feature, Front, Geometry, Ground, Id, Inputs, Note, Photo, Polygon, Road, Roads, Roof, Shape, Tags, MARGIN, P};
+use map_core::{Bore, Building, Deck, Structure, Country, Evidence, Feature, Front, Geometry, Ground, Id, Inputs, Note, Photo, Polygon, Road, Roads, Roof, Shape, Tags, MARGIN, P};
 use std::collections::BTreeMap;
 
 /// Whether a volume leaves room to walk below.
@@ -72,6 +72,9 @@ pub fn build(inputs: &Inputs, roads: &Roads, ground: &Ground, asphalt: &Segments
         if heights[i].0 > 4. && v.base() == 0. && v.under.is_none() { known.push(v.polygon.centroid(), i as u32); }
     }
     let passages = passages(inputs, roads);
+    let bridges: Vec<_> = roads.decks.iter().filter(|d| d.structure == Structure::Bridge)
+        .map(|d| (d.outline.bounds(), d)).collect();
+    let mut pieces = Vec::new();
     let (mut out, mut notes) = (vec![], vec![]);
     for (i, v) in volumes.iter().enumerate() {
         if !overlaps(v.polygon.bounds(), [-half, half]) && !anchors.contains(&v.id) { continue; }
@@ -88,7 +91,8 @@ pub fn build(inputs: &Inputs, roads: &Roads, ground: &Ground, asphalt: &Segments
             let gates = passages.iter().filter(|p| overlaps(p.bounds, bounds)).map(|p| (&p.shape, p.clear));
             crate::garages::place(building, roads, ground, blocks, gates, &mut out);
         } else {
-            clear(building, &passages, asphalt, blocks, &mut out, &mut notes);
+            clear(building, &passages, asphalt, blocks, &mut pieces, &mut notes);
+            for piece in pieces.drain(..) { clear_bridges(piece, &bridges, ground, &mut out); }
         }
     }
     crate::tolls::canopies(inputs, roads, &mut out);
@@ -554,6 +558,64 @@ pub(super) fn thick(shape: Shape) -> Vec<Polygon> {
         turned
     }).filter(|r| r.len() > 3).collect()))
         .filter(|p| !p.rings.is_empty() && p.area() >= SMALLEST && !Shape::from(p.clone()).buffer(-0.4).is_empty()).collect()
+}
+
+/// A building stands on its lowest corner. On a hillside that may be
+/// several storeys below the road at the other end.
+pub(super) fn foot(ground: &Ground, polygon: &Polygon) -> f64 {
+    polygon.rings[0].iter().map(|&p| ground.at(p)).fold(f64::INFINITY, f64::min)
+}
+
+/// Include changes of grade along long straight walls.
+pub(super) fn range(area: &Shape, height: impl Fn(P) -> f64) -> [f64; 2] {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for ring in area.0.iter().flat_map(|p| &p.rings) {
+        for (i, &p) in ring.iter().enumerate() {
+            let q = ring[(i + 1) % ring.len()];
+            let steps = (p.distance(q) / 2.).ceil().max(1.);
+            for k in 0..steps as u32 {
+                let z = height(p.lerp(q, f64::from(k) / steps));
+                lo = lo.min(z);
+                hi = hi.max(z);
+            }
+        }
+    }
+    [lo, hi]
+}
+
+/// Bridge decks are absent from ground asphalt. Check each resulting
+/// volume at its own elevation, including the upper floor of a passage.
+/// Grenzacherstrasse 218 in Basel sits directly under both A2 decks.
+fn clear_bridges(mut b: Building, bridges: &[([P; 2], &Deck)], ground: &Ground, out: &mut Vec<Building>) {
+    let [lo, hi] = b.polygon.bounds();
+    let mut near = bridges.iter().filter(|(bounds, _)| overlaps(*bounds, [lo - 1., hi + 1.])).peekable();
+    if near.peek().is_none() || b.usage == MODEL { return out.push(b); }
+    let base = foot(ground, &b.polygon);
+    let home = Shape::from(b.polygon.clone());
+    let mut conflict = Shape::default();
+    let mut ceiling = f64::INFINITY;
+    for (_, deck) in near {
+        let part = home.and(&deck.outline.buffer(0.5));
+        if part.is_empty() { continue; }
+        let [low, high] = range(&part, |p| deck.height(p));
+        if high + Bore::STREET.inside <= base + b.min_height || low >= base + b.height + 1. { continue; }
+        ceiling = ceiling.min(low - base - 1.);
+        conflict = conflict.or(&part);
+    }
+    if conflict.is_empty() { return out.push(b); }
+    // Keep a low building under the viaduct when it has room. Otherwise
+    // cut back the walls and leave the carriageways in the open.
+    if conflict.area() > home.area() * 0.5 && ceiling >= b.min_height + 2.4 {
+        b.height = ceiling;
+        b.height_evidence = Evidence::Inferred;
+        b.roof = Roof::Flat;
+        b.roof_height = 0.;
+        b.levels = b.levels.min(((ceiling - b.min_height) / 3.).round() as u32);
+        b.levels_evidence = Evidence::Inferred;
+        out.push(b);
+    } else {
+        out.extend(thick(home.minus(&conflict)).into_iter().map(|polygon| Building { polygon, ..b.clone() }));
+    }
 }
 
 /// Makes room for roads: a gate through the building where one was mapped or

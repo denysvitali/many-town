@@ -7,7 +7,7 @@ A viewer loads only the part of a [map](maps.md) around its drive. A static host
 Point the native renderer at the channel file and give it a persistent cache. Without a URL it stays offline. Without a writable cache configured it skips speculative downloads.
 
 ```sh
-export FSDVIZ_MAPS_URL=https://github.com/denysvitali/fsdviz/releases/download/maps/rolling.fsdmap
+export FSDVIZ_MAPS_URL=https://github.com/denysvitali/many-town/releases/download/maps/rolling.fsdmap
 export FSDVIZ_MAPS_CACHE=/var/cache/fsdviz/maps
 ```
 
@@ -56,18 +56,12 @@ It deletes nothing. Before removing old objects from a host remember that a runn
 
 GitHub Pages caps the site at 1 GB (and `maps-release.sh` caps `site.tar` at 700 MB). To host larger maps on S3, Cloudflare R2, or a CORS-enabled `.fsdmap` host:
 
-- Set repository variable `MAPS_URL` (wired to `VITE_MAPS_URL` in [site.yml](../.github/workflows/site.yml)) to the public map URL (either a loose store root or a `<channel>.fsdmap` URL). When `MAPS_URL` is set, the site uses it as the default store instead of `./maps/` (still overridable with `?maps=`) and skips bundling `site.tar` into Pages.
+- Set repository variable `MAPS_URL` (wired to `VITE_MAPS_URL` in fsdviz's [site.yml](https://github.com/denysvitali/fsdviz/blob/main/.github/workflows/site.yml)) to the public map URL (either a loose store root or a `<channel>.fsdmap` URL). When `MAPS_URL` is set, the site uses it as the default store instead of `./maps/` (still overridable with `?maps=`) and skips bundling `site.tar` into Pages.
 - Optionally set secrets `MAPS_S3_BUCKET`, `AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` (and optional variable `MAPS_AWS_REGION`, default `auto`) so [maps.yml](../.github/workflows/maps.yml) uploads each published snapshot to object storage with `map-builder upload`.
 
-### Serving GitHub Releases to browsers with a free Cloudflare Worker
+### For web pages
 
-GitHub Releases (`release-assets.githubusercontent.com`) supports HTTP byte ranges but omits CORS headers. To serve the release packs directly to browsers with zero external storage, deploy the included Worker ([scripts/maps-proxy/worker.js](../scripts/maps-proxy/worker.js)) on Cloudflare's Free plan ($0 hard ceiling):
-
-```sh
-npx wrangler deploy -c scripts/maps-proxy/wrangler.toml
-```
-
-Then set repository variable `MAPS_URL` to `https://fsdviz.<your-subdomain>.workers.dev/rolling.fsdmap` and re-run `site.yml`. The Worker only proxies valid map pack filenames, restricts CORS to `ALLOWED_ORIGINS` (plus `localhost`), caches signed GitHub redirects in memory for immutable packs, forwards byte ranges without content encoding, and enforces a soft per-isolate `DAILY_LIMIT` (default `10000`) inside Cloudflare Free's $0 hard daily cap.
+GitHub serves byte ranges of a release but no CORS headers, so a page can't read them. [worker/](../worker/worker.js) is the Cloudflare Worker that adds them, for the pack names of our `maps` release only.
 
 ## Fill a car at home
 
@@ -104,7 +98,7 @@ depot.refresh("rolling", place, false); // looks for a new map at most once a da
 depot.cached_only(roaming);
 ```
 
-`depot.get(path, max)` is the blocking form, for a thread that decodes. `fsd-apviz` opens its depot in [native.rs](../viewer/src/render/world/native.rs).
+`depot.get(path, max)` is the blocking form, for a thread that decodes. `fsd-apviz` opens its depot in [native.rs](https://github.com/denysvitali/fsdviz/blob/main/viewer/src/render/world/native.rs).
 
 - **Cache**: a file per object, named by its hash and checked whenever it is read. Files appear by renaming and aren't synced, except for the few a start needs: after a power cut a damaged one is dropped and loaded again. The least recently used go first, to a day. Processes may share it.
 - **Offline**: after two failures nothing is asked for a second, then for longer, up to 16 s. Then a single request tries. What is cached isn't held up by that. `cached_only` asks for nothing at all, for roaming.
@@ -120,7 +114,7 @@ The renderer fetches by itself, over HTTPS with the certificates compiled in. Th
 - let `fsd-apviz` reach the network: DNS and TCP port 443,
 - have the clock roughly right, for the certificates.
 
-All of that is optional and leaves the [contract](car.md#contract) as it is.
+All of that is optional and leaves the [contract](https://github.com/denysvitali/fsdviz/blob/main/docs/car.md#contract) as it is.
 
 ## Privacy
 

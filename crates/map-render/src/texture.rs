@@ -18,6 +18,26 @@ pub const PICTURES: [&str; 8] = [
 ];
 pub type Pictures = [Picture; PICTURES.len()];
 
+/// The files themselves, for a program that carries them, such as the car's.
+#[cfg(feature = "pictures")]
+pub const FILES: [&[u8]; PICTURES.len()] = [
+    include_bytes!("../../../assets/landscape/leaves.webp"),
+    include_bytes!("../../../assets/landscape/bark.webp"),
+    include_bytes!("../../../assets/landscape/ground.webp"),
+    include_bytes!("../../../assets/landscape/facades.webp"),
+    include_bytes!("../../../assets/landscape/lawn.webp"),
+    include_bytes!("../../../assets/landscape/hills.webp"),
+    include_bytes!("../../../assets/landscape/relief.webp"),
+    include_bytes!("../../../assets/landscape/shops.webp"),
+];
+
+#[cfg(feature = "pictures")]
+#[test]
+fn the_files_are_in_the_order_of_their_names() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (name, file) in PICTURES.iter().zip(FILES) { assert!(std::fs::read(root.join(name)).unwrap() == file, "{name}"); }
+}
+
 const NOISE: usize = 256;
 /// The sky's half of the panorama, as large as WebGL2 always takes.
 const SKY: [usize; 2] = [2048, 512];

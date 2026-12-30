@@ -10,6 +10,8 @@ publish.workspace = true
 [features]
 # Debug colours, wireframes and overlay lines.
 inspector = []
+# The photographs built in, 2 MB.
+pictures = []
 
 # The program that opens the device picks wgpu's backends.
 [dependencies]

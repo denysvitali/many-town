@@ -31,6 +31,8 @@ pub use pack::Packed;
 pub use pipelines::DEPTH;
 pub use post::Post;
 pub use texture::{Picture, Pictures, Ready, PICTURES};
+#[cfg(feature = "pictures")]
+pub use texture::FILES;
 pub use renderer::{MapRenderer, Quality, Stats, Target};
 pub use view::{Pose, View};
 

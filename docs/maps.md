@@ -1,6 +1,6 @@
 # Map platform
 
-A compiler in Rust turns open geodata into tiles that every viewer can load. It replaces `scripts/surfaces` step by step: see [Migration](#migration).
+A compiler in Rust turns open geodata into tiles that every viewer can load. 
 
 ```mermaid
 flowchart LR
@@ -8,7 +8,7 @@ flowchart LR
   R --> M[map-markings] --> B[map-builder]
   R --> E[map-environment] --> B
   M -- detected paint --> E
-  L[landmark catalogue] --> B
+  L[packages] --> B
   B --> S[(objects + snapshot)]
   S --> T[map-runtime] --> D[map-render] --> X[Explore, Inspector, native]
   D --> C[replay, car pane]
@@ -295,91 +295,15 @@ to refit that model. Normal builds use the checked-in weights. Run
 
 ## Landmarks
 
-The [protobuf text catalogue](../assets/landmarks/catalog.textproto) holds the location, OSM parts and model of each landmark. Ordinary buildings still use the façade generator. Each model goes into one z16 tile and the matching part of the z14 overview. The replay, car and explorer read the same compressed triangles. No client needs the source assets.
+Models and the layout of places come from packages. `many-town plan` writes them as a [protobuf text catalogue](../proto/fsdviz/map/v1/landmarks.proto) with OBJ files into `assets/landmarks/`, which stays out of git. The builder reads it from the folder it runs in, and won't build a region without one.
 
-The [schema](../proto/fsdviz/map/v1/landmarks.proto) belongs to the compiler. Run the builder from the repo root with `assets/landmarks/` present. It reads the index once per process and opens layouts, OBJs and shape files only for units within reach. Restart the builder after editing assets. No Rust rebuild is needed. Keep names, IDs, matching limits, placement and site geometry in the assets. Rust handles shared primitives and fitting rules.
+- Each model goes into one z16 tile and the matching part of the z14 overview, where parts in a node named `detail` are left out.
+- A building takes the place of the ways and relations in `same`. `validate` says which one didn't fit and why. The ordinary building then stays.
+- What isn't a house but has a height above the sea, such as a bridge, a platform or a wall, gets a footprint that streets pass below.
+- `site` in a feature lays out a `pool`, a `pitch`, `grounds` or a `promenade`, or adds a `layout` with furniture, planting, lamps and walks to a building, in the schema's words. The builder stops at values that make no sense, so only packages of our own repositories may use it ([site.rs](../crates/map-package/src/site.rs)).
+- The tests go through a made-up site of each kind. For the real ones set `MAP_LANDMARKS` to a planned `assets/landmarks` and run `cargo test -p map-builder landmarks`.
 
-To replace one piece of street furniture use a `point` POI with the mapped node number, its expected model and an OBJ. The [stone drinking fountain](../assets/landmarks/ch-zh/letzi-fountain.obj) at the entrance is one example. The builder keeps the mapped position and heading. Other fountains on the same grounds keep their own models. A missing or moved node, or a change of object class, leaves the ordinary map intact.
-
-Use an `inline` block on the POI for a few placements. For a larger group set `layout` to a [Layout textproto](../assets/landmarks/ch-zh/letzi-cafe.textproto) beside the model. Both forms take the same fields. Buildings support `walk`, `planting`, `lamp` and `props`. Pools use the same fields except walks, with offsets along and across the basin. Buildings and grounds use metres east and north from the POI. Only nearby units read these files and include them in their cache keys.
-
-- The Cattaneo lift pavilion and Lugano Centro bus station use [OBJ models](../assets/landmarks/ch-ti/) fitted to the mapped roof. Their heights and clearances use swissSURFACE3D. The [architect’s description](https://botta.ch/it/CITT%C3%80%20E%20TERRITORIO?idx=3) informs the structure of the terminal.
-- LAC, Zürich HB and the Landesmuseum use edited [swissBUILDINGS3D 3.0](https://www.swisstopo.admin.ch/en/landscape-model-swissbuildings3d-3-0-beta) surfaces from [CityGML](https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.swissbuildings3d_3_0), [© swisstopo](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices). The OBJ headers identify each sheet, year and building. The roofs and walls follow the survey. Colours, glazing and smaller architectural details are interpretations. The render mesh replaces the generated exterior. The semantic map keeps the individual OSM footprints and passages.
-
-- [Jelmoli](../assets/landmarks/ch-zh/jelmoli.obj) uses the roof survey from sheet 1091-41 (2025). It depicts the building before the current renovation. The curved wing and lettering follow the [Uraniastrasse façade](https://www.swissinfo.ch/ger/sps-erh%C3%A4lt-baubewilligungen-f%C3%BCr-jelmoli-haus-und-%22yond-campus%22/88364970). The corner canopy, clock and lights draw on the [architect’s photographs](https://www.tillatheus.ch/projekte/jelmoli-zuerich/). The shop displays are illustrative.
-
-- [Centro Esposizioni Lugano](../assets/landmarks/ch-ti/conza.obj) joins five footprints to match the [seven exhibition halls](https://luganoconventions.com/it/strutture/centro-esposizioni#planimetry). The roof heights and vaults come from sheet 1353-21 (2024). The [Conza pavilion](https://luganoconventions.com/it/strutture/centro-esposizioni#photogallery) faces [Viale Castagnola](https://ingegnerispp.ch/portfolio/riqualifica-viale-castagnola-e-viale-dei-faggi/) and the main [MAC 1 entrance](https://luganoconventions.com/it/strutture/centro-esposizioni/mac-1) faces the forecourt on the other side.
-
-### Promenades
-
-Use a `promenade` POI for a distinctive stretch of pavement. Choose one OSM street way and put the anchor within 8 m of its centre line. The compiler skips a missing way, bridge or tunnel. Each `walk` in the layout selects a strip of **existing sidewalk** in metres east and north from the anchor. The first segment orients the joints. The builder clips the strip to the surveyed pavement and follows its slope. Kerbs, roads, grass and driveway cuts retain their own surfaces.
-
-| Site and layout | Reference | Detail |
-| --- | --- | --- |
-| [Viale Castagnola](../assets/landmarks/ch-ti/castagnola.textproto) | [City of Lugano](https://www.lugano.ch/la-mia-citta/la-citta-si-racconta/progetti/viale-castagnola.html) and [project photographs](https://ingegnerispp.ch/portfolio/riqualifica-viale-castagnola-e-viale-dei-faggi/) | Red permeable concrete on the south side, pale joints, tree guards, lamps and summer planting |
-| [Via Geretta](../assets/landmarks/ch-ti/geretta.textproto) | [Paradiso street works](https://ingegnerispp.ch/portfolio/sistemazione-e-riqualifica-varie-strade-a-paradiso/) and [porphyry paving](https://www.laregione.ch/cantone/luganese/1522896/selciato-veicoli-sosta-vietata-paradiso) | Porphyry setts on both sides, shrubs in weathering steel planters and [shop windows](https://www.floracity.ch/situazione/) on the north side |
-
-A verified `shopfront` joins a private forecourt to the public walk. Specify the building way, its upper façade style and colour, and a polygon for the paved `apron`. The builder requires a wall facing the apron and at least 1 m² of overlap with the selected sidewalk. A missing or moved building loses the extension. The survey still determines the roof, footprint and height. The windows use shared, illustrative displays.
-
-To spot similar walks, sample [SWISSIMAGE](https://www.swisstopo.admin.ch/en/orthoimage-swissimage) at 2 m intervals along a kerb. Compare a strip 0.8–4 m into the walk with the adjacent asphalt. Look for a sustained colour difference over about 50 m, away from roof edges. Check the material and extent in project photos before choosing a finish. Colour alone cannot distinguish concrete from stone.
-
-Use `furniture` to replace existing objects in the strip. For additional pieces use `props` with an OBJ or a shared model, e.g. `fixture { model: LANTERN height: 3.64 width: 0.48 }`. Dimensions are in metres. Fixtures keep their usual detail levels and lighting. Specify `surface: PAVING` or `surface: GRASS` for each group. An absent surface skips that placement. The two layouts use the aerial survey for alignment. The [FloraCity elevations](https://www.floracity.ch/situazione/) and the [premises at number 18](https://www.homegate.ch/louer/4003360551) establish which buildings have commercial space. Lamp spacing, joint spacing and planting are estimates.
-
-### Outdoor baths
-
-Use one catalogue entry per basin. The compiler takes the outline and water height from the map. [Shared fittings](../crates/map-builder/src/solid/landmarks/pools.rs) use metres relative to that surface. The close tile adds ropes, blocks and railings. The overview retains the coloured water, lane lines and silhouette. Each basin has one owner for its fittings, even if several tiles cut its water. No POI list or model library ships to clients.
-
-Use `apron` for a polygonal deck (two opposite corners for a rectangle) or `deck` for a uniform surround. Set the deck material, colour and finish separately from `rim_width` and `rim_height`. The deck, lamps, plantings, props and shape share the basin’s axes. Set `replace_apron_vegetation` only when the layout supplies its own planting. Individually mapped trees remain.
-
-Use `props` to repeat an OBJ at a given position, rotation and uniform scale. Each `paint` remaps a colour while retaining the material. Use local +Y for the front and Z = 0 for the foot.
-
-Set `surface` to place objects on the finished mesh. For instance, `surface: WATER` seats a boat at the local waterline and skips it if the position is dry. Each surface placement belongs to the tile containing its origin, even when the parent building is across a tile boundary. The builder still checks that building’s footprint before placing anything.
-
-Use `grounds` for a mapped area such as a [beach](../assets/landmarks/ch-ti/beach.textproto) or marina. Each group needs a surface and only placements inside the outline are drawn. The `furniture` entries can also replace mapped street furniture while keeping each position and heading.
-
-For a straight pool specify the lane count and optional width. The compiler centres the group. Set `rope_rgb` and `end_rgb` for the floats. Use `band` for the length of each alternating colour in metres. Set `outer_rgb` for solid middles on the two outside dividers. For an irregular one set `edge_inset` and `width` to mark lanes along its longest edge. Only set `seasonal_cover` after confirming the cover comes off in summer. For custom geometry reference a shape file such as [the diving platforms](../assets/landmarks/ch-ti/diving.textproto). Each beam runs between two points, with an optional linear array and a close-only detail flag. Positions are in metres from the water surface, with x along the long axis toward north, y to the left. `origin: END` starts at the opposite end from positive x.
-
-| Region | Site and reference | Treatment |
-| --- | --- | --- |
-| ch-lugano, ch-ticino-south | [Lido di Lugano](https://www.lugano.ch/vivere-lugano/cultura-e-tempo-libero/lidi-e-piscine/lido-lugano/) | Summer layout with [eight Olympic lanes](https://www.swiss-aquatics.ch/wp-content/uploads/2023/12/3.1.7_d_Homologierte-Wettkampfbecken_V2023.pdf#page=6), [starting blocks](https://www.badi-info.ch/fotos/Ticino/Lugano_Lido_45p.htm), floodlights, stand, teaching and children’s pools, 1, 3, 5 and 10 m boards, beach furniture and floating dock. Seasonal equipment and colours are estimates. |
-| ch-lugano, ch-ticino-south | [Via Lido pavilion](https://www.badi-info.ch/fotos/Ticino/Lido-Lido-Pavillon_84p.htm) and [Via Foce entrance](https://www.badi-info.ch/fotos/Ticino/Lugano-Lido-Entrata.htm) | Timber gable, folded flags and entrance ramp based on the [city archive](https://patrimonio.luganocultura.ch/oggetti/107023-lido-di-lugano) and [laRegione](https://www.laregione.ch/cantone/luganese/1833765/lido-stagione-primo-maggio-lugano). The red arcade, terrace, parasols and kiosk face the beach. The pool house has a separate passage, folded flags, a hand-lettered sign and an original swimmer mural. |
-| ch-lugano, ch-ticino-south | [Club Canottieri Lugano](https://www.clubcanottierilugano.com/il-club-nuova) and [boat storage](https://www.lugano.ch/downloadCc?name=Messaggio_11886.pdf&type=messaggi&unid=197B8AFB0207D8F1C1258B34004087DA#page=2) | The two roof levels and the low folded roof follow swissBUILDINGS3D sheet 1353-21. Use absolute elevations here because the footprints reach the water. The terrace, loggia, doors and [small craft in the basin](../assets/landmarks/ch-ti/boathouse.textproto) are estimates. |
-| ch-lugano, ch-ticino-south | [Piscina coperta](https://www.vitruvio.ch/00_vitruvio_20/autoweb/opera.php?id=734) | Pre-renovation reading of Rino Tami’s indoor pool. Sloped clerestory, full-height garden glazing, [snack bar](https://www.badi-info.ch/fotos/Ticino/Lugano-Piscina-Coperta_2.htm), recessed entrance and [earlier street sign](https://www.badi-info.ch/fotos/Ticino/Lugano-Piscina-Coperta.htm). The [city’s renovation proposal](https://www.lugano.ch/downloadCc?name=Messaggio_12695.pdf&type=messaggi&unid=88D9F344A334DD04C1258DCD00273C6B#page=3) describes the original layout. |
-| ch-lugano, ch-ticino-south | [TC Lido](https://www.tclido.ch/) | The `pitch` entries fit the shared [doubles court](../assets/landmarks/shared/doubles.textproto) to mapped tennis polygons. Dimensions follow the [ITF rules](https://www.itftennis.com/media/7221/2024-rules-of-tennis-english.pdf#page=5). |
-| ch-lugano, ch-ticino-south | [Circolo Velico Lago di Lugano](https://www.ticino.ch/it/commons/details/Circolo-Velico-Lago-di-Lugano/50634.html) | [155 moorings](../assets/landmarks/ch-ti/foce.textproto) around the piers. The club and [Porto Bello terrace](https://cvll.ch/consumazione-e-pagamento-a-porto-bello/) use the roofs on sheet 1353-21. The [boatyard](../assets/landmarks/ch-ti/boatyard.textproto) shows dinghies on launching trolleys. |
-| ch-ticino-south | [Cassarate marina](https://map.geo.admin.ch/#/map?lang=en&center=2718362,1095999&z=12&bgLayer=ch.swisstopo.swissimage&topic=ech) | [69 moorings](../assets/landmarks/ch-ti/cassarate.textproto) with motorboats, covered boats and sailing boats. |
-| ch-ticino-south | [Cassarate shipyard](https://www.rsi.ch/cultura/societa/L%E2%80%99officina-del-Ceresio--4011674.html) | The double gable and open shelter follow swissBUILDINGS3D sheet 1353-21. Two passenger boats lie outside. The larger uses the [Lugano’s dimensions](https://www.lakelugano.ch/media/110026/lugano1961_it.pdf#page=1) of 47.25 × 9.10 m. |
-| ch-ticino-south | [Lido Comunale Bissone](https://bissone.ch/lido-comunale/) | [Seven lanes](https://www.cdt.ch/news/ticino/torna-il-sereno-sopra-il-lido-bissone-vince-la-causa-civile-295168), teaching basin, paddling fountain, benches, breakwater, swimming enclosure and [café](https://www.tio.ch/ticino/attualita/1924234/inaugurata-la-stagione-del-bar-lido-di-bissone) on sheet 1353-41 (2024). |
-| ch-zurich, ch-zurich-area | [Freibad Letzigraben](https://www.stadt-zuerich.ch/de/stadtleben/sport-und-erholung/sport-und-badeanlagen/sommerbaeder/letzigraben.html) | [Five marked lanes](https://map.geo.admin.ch/#/map?lang=en&center=2680144,1248168&z=13&bgLayer=ch.swisstopo.swissimage&topic=ech), [1 and 3 m diving boards](https://commons.wikimedia.org/wiki/File:Letzigraben_Schwimmerbecken_2014_HAL_009948.jpg), [wave pool tower](https://commons.wikimedia.org/wiki/File:Letzigraben_Sprungturm_2014_HAL_009947.jpg), learner channel and children’s pool |
-| ch-zurich-area | [Dolder](https://www.openstreetmap.org/way/37380208) | Candidate. Check the tapered swimming basin and separate paddling pools |
-| ch-bern | [Marzili](https://www.openstreetmap.org/way/520255741) | Candidate on the southern edge. Verify the renovations and region coverage first |
-
-Use `ch-lugano` for a quick local build and publish Lido changes with `Maps: publish ch-ticino-south`. The smaller region covers a single unit (14/8599/5828) within Southern Ticino. Keep it out of the published snapshot. When two regions supply streets for the same tile, the first in alphabetical order wins, so an old `ch-lugano` build can hide later updates.
-
-For marinas, look for `leisure=marina` near `man_made=pier`. Check bright elongated patches in [SWISSIMAGE 2024](https://map.geo.admin.ch/#/map?lang=en&center=2717800,1095920&z=10&bgLayer=ch.swisstopo.swissimage&topic=ech) against the dock edges. Allow for the beam of each boat and reject positions that overlap a pier or another hull. These seasonal layouts estimate positions, sizes and finishes. They do not represent current traffic.
-
-To find candidates, zoom to a region in [Overpass Turbo](https://overpass-turbo.eu/) and run the following query. Look for clusters of basins around a named facility, especially a 50 m rectangle beside a plunge pool. Check access, seasonal covers and nearby buildings. Confirm the layout with open imagery before adding a way. Pool centres are bounding box midpoints in degrees. The compiler checks the ID, tags, centre within 5 m and area within 12%. A mismatch leaves the ordinary map in place.
-
-```overpass
-[out:json][timeout:60];
-way["leisure"="swimming_pool"]["access"!="private"]["indoor"!="yes"]["location"!~"^(roof|indoor|underground)$"]({{bbox}})->.pools;
-nwr(around.pools:100)["name"]["leisure"~"^(sports_centre|water_park|beach_resort|swimming_area)$"]->.sites;
-(.sites; way.pools(around.sites:100););
-out geom;
-```
-
-Outlines and IDs © OpenStreetMap contributors. Layout references [SWISSIMAGE © swisstopo](https://www.swisstopo.admin.ch/en/orthoimage-swissimage). The [poolside gallery](https://www.badi-info.ch/ti/lugano-lido-piscina.html) and the city photographs informed the stepped stands, timber pool house, red cabins, guard chairs and diving tower. No photos ship with these models. Fittings, deck widths, paint, building heights and colours are interpretations.
-
-Letzigraben’s [entrance](https://www.badi-info.ch/fotos/schwimmbad/Zuerich-Letzibad.htm), [changing rooms](https://commons.wikimedia.org/wiki/File:Freibad_Letzigraben_Umkleiden_1947_Max_Frisch.JPG), wave pool shelters and [garden pavilion](https://commons.wikimedia.org/wiki/File:Freibad_Letzigraben_Pavillon_1947_Max_Frisch.JPG) use the [city plan](https://www.stadt-zuerich.ch/content/dam/web/de/stadtleben/sport-und-erholung/dokumente/badeanlagen/situationsplan-letzigraben.pdf) and [swissBUILDINGS3D sheet 1091-14](https://data.geo.admin.ch/ch.swisstopo.swissbuildings3d_3_0/swissbuildings3d_3_0_2025_1091-14/swissbuildings3d_3_0_2025_1091-14_2056_5728.citygml.zip) (2025, © swisstopo). The beams, stairs, glazing and summer furnishings are interpretations from the photographs.
-
-### Add a model
-
-1. Put a redistributable, triangulated OBJ in the appropriate regional folder under `assets/landmarks/`. Use local metres east, north, up. Record the source and edition in the header. For a Swiss survey, transform LV95 to WGS84 and account for grid north before subtracting the origin in the map frame.
-2. Export `v x y z` and counterclockwise `f a b c` triangles with positive one-based indices. Put the silhouette first. `g detail` starts the close-up faces. Use `s 1` for a smooth group and `s off` for hard edges. Omit normals and material libraries. The [reader](../crates/map-builder/src/solid/landmarks/obj.rs) rejects unsupported records.
-   Select a finish using `usemtl ashlar_ceba9b` with six sRGB hex digits. Structural materials include `wall`, `stone`, `metal`, `roof` and `tiles`. Use `tread` for non-slip plates and `ribbed` for ribs along the local Y axis. Use `ashlar` for cut blocks, `marble` for veins, `formwork` for board-formed concrete, `timber` and `boards` for horizontal and vertical cladding, and `wood` for continuous grain. `fabric` transmits sunlight. `lamp` emits light at night. Add a `lamp` to the layout to cast light on the surrounding surfaces. Its offsets and height use metres and its heading uses clockwise degrees.
-   Use `glass` for reflected surroundings and inset rooms, `frosted` for diffusers and `backlit` for a lit panel behind glass. Only `showcase` uses texture coordinates. Supply `vt u v` in [0, 1] with the origin at bottom left and use `f a/u b/v c/w`. Pick one cell of [the 4 × 4 sheet](../assets/landscape/shops.webp) and leave a margin for parallax. Other finishes use metres.
-3. Add a catalogue entry with the origin in degrees latitude, longitude and metres above sea level, all OSM way or relation IDs to replace, and a credit for the snapshot. For an estimated building on the ground set `ground_height` instead of `altitude`. It takes a single footprint. Map one that spans a street as `building=roof`: solid walls would be cut open along the road. Ground-relative canopy models use the lowest terrain point on the perimeter and declare their height and clearance. Set `paved` only for a paved space under the footprint. A layout `walk` with width in metres continues the adjacent sidewalk at kerb height. Give it an `rgb` colour for a separate path at ground level. Place detachable pieces like planters and parasols in `props`. Each `at` rotates a local model counterclockwise in degrees and translates it in the building’s coordinate system. Check the semantic volumes in the inspector. A station may have several parts and a separate platform roof. Missing parts or a mismatched extent leave the generated buildings in place. The build log and `validate` then name the entry and say why. The extent counts all of the main OBJ, so put an outside stair or terrace that reaches past the footprint in `props`.
-4. Run `cargo test -p map-builder landmarks`, rebuild the region and look for `not placed` in the build log. Inspect both resolutions and the street approaches. The cache key for each unit includes the nearby POIs and the contents of their referenced files. Publish the affected regions as in [Releases](#releases).
+Where the facts about each place are from says its package, for ours [many-town-ch](https://github.com/denysvitali/many-town-ch/blob/main/SOURCES.md).
 
 ## Look at it
 
@@ -387,7 +311,7 @@ Letzigraben’s [entrance](https://www.badi-info.ch/fotos/schwimmbad/Zuerich-Let
 - **Map Inspector**: `?inspect`, a developer tool with tile borders, provenance and notes. No car build contains it.
 - **Without a window**: `cargo run --release -p map-explorer --bin map-shot`. `--zoom 5,20,60,400,3000` takes a picture at each height of one zoom.
 - **As CI does**: `node scripts/check-explore.mjs STORE` opens the built site with the store of `map fixture`, and without any.
-- **In the car's view**: `pnpm run capture FILE --offline --maps DIR`, or `FSDVIZ_MAPS=DIR` for the native pane ([car.md](car.md)).
+- **In the car's view**: `pnpm run capture FILE --offline --maps DIR`, or `FSDVIZ_MAPS=DIR` for the native pane ([car.md](https://github.com/denysvitali/fsdviz/blob/main/docs/car.md)).
 
 Before publishing a new region compare it with Street View from both approaches of its main crossings and junctions. Write down the panorama's date and what differs. Street View is for looking only: nothing from it may enter a source, a rule or a test.
 
@@ -498,11 +422,11 @@ A link to a street without a height, and the page without a link, begin 350 m ab
 
 The welcome screen and bare `?map` links open `?explore`. Zooming out keeps you in the 3D explorer.
 
-Saved aerial views (`?map#zoom/lat/lon/bearing/pitch`) and the street picker open directly. Zooming in below 1.2 km on the aerial map opens Explore where the published map has streets. **Street** and the list of cities still open Explore where it has coverage ([coverage.ts](../src/explore/coverage.ts)).
+Saved aerial views (`?map#zoom/lat/lon/bearing/pitch`) and the street picker open directly. Zooming in below 1.2 km on the aerial map opens Explore where the published map has streets. **Street** and the list of cities still open Explore where it has coverage ([coverage.ts](https://github.com/denysvitali/fsdviz/blob/main/src/explore/coverage.ts)).
 
 ### Performance
 
-The browser unpacks tiles in a Web Worker ([decoder.ts](../src/explore/decoder.ts)): checking, decoding, packing for the GPU and the ground's heights. The page copies the result and uploads it in parts of 256 KB, for up to 2 and 1.5 ms per frame, or 8 % of slow frames. If the worker breaks, the page does it all itself, slower. Building the inspector's wireframe is not split.
+The browser unpacks tiles in a Web Worker ([decoder.ts](https://github.com/denysvitali/fsdviz/blob/main/src/explore/decoder.ts)): checking, decoding, packing for the GPU and the ground's heights. The page copies the result and uploads it in parts of 256 KB, for up to 2 and 1.5 ms per frame, or 8 % of slow frames. If the worker breaks, the page does it all itself, slower. Building the inspector's wireframe is not split.
 
 `map-shot --bench` measures processor time only. With `--zoom M` it goes up to M metres and back. Otherwise it flies 15 s at 12 m with Shift held, at first with nothing loaded, on a stand-in for the GPU that draws nothing. So these say nothing about frame rates, and a real driver's share is missing. AMD Ryzen 7 5825U limited to 4 threads, 960×540, December 2026, p50 / p95 / p99:
 
@@ -520,7 +444,7 @@ Fixed buffers and targets take another 70 MB. The upload peaks (up to 15 ms) com
 
 ## How it is drawn
 
-The goal is a photo, not a model. The reference is the [waterfront pilot](surfaces.md#riva-vincenzo-vela-street-pilot).
+The goal is a photo, not a model. The reference is the [waterfront pilot](https://github.com/denysvitali/fsdviz/blob/main/docs/surfaces.md#riva-vincenzo-vela-street-pilot).
 
 - [Eight textures](../crates/map-render/src/texture.rs) total about 2.1 MB. The host decodes them for `MapRenderer::new`. [ground.webp](../assets/landscape/ground.webp) packs the small grains of [Asphalt 02](https://polyhaven.com/a/asphalt_02) in red, weathering from [Aerial Asphalt 01](https://polyhaven.com/a/aerial_asphalt_01) in green and displacement from [Ground 059](https://ambientcg.com/view?id=Ground059) in blue. [lawn.webp](../assets/landscape/lawn.webp) uses [Grass 006](https://ambientcg.com/view?id=Grass006). These scans are CC0. [shops.webp](../assets/landscape/shops.webp) contains original illustrative interiors made with OpenAI image generation.
 - [relief.webp](../assets/landscape/relief.webp) packs three [CC0 scans](https://polyhaven.com/license) into one texture. Red holds [board-formed concrete](https://polyhaven.com/a/wood_textured_concrete) turned 90°, green [brushed concrete](https://polyhaven.com/a/brushed_concrete_2) and blue [painted plaster](https://polyhaven.com/a/painted_plaster_wall). Each channel is a 512² greyscale diffuse image stretched around 0.217 linear grey, with 32 steps before lossless WebP compression. Gradients in the shader give the material relief at its scale in metres.
@@ -530,27 +454,14 @@ The goal is a photo, not a model. The reference is the [waterfront pilot](surfac
 - Nearby [broadleaf trees](../crates/map-render/src/models.rs) have tapered twigs supporting their outer clusters of leaves. The same models feed all views. Keep the holes in the crown consistent in the colour, shadow and reflection passes.
 - High quality adds ambient occlusion within a metre of nearby surfaces. A cached depth view sees under balconies and ledges. Seven steps towards the sun pick up short shadows under rails and window frames. These fade out from 9 to 19 m. Comparing depths before blending keeps shadows on their own surfaces. For water, the worker records the area and height of patches in each tile. Where one covers enough of the view, [water.rs](../crates/map-render/src/water.rs) mirrors the eye about its surface and renders the surroundings at 512 × 256. Other levels reflect the sky. The overhead and reflected views share the sun's shadows. Looking into the low sun, eight samples along the line of sight give the amount of lit haze between the eye and the first surface.
 - Balanced quality keeps 1024² shadows per cascade and the overhead view. Low quality skips the extra passes. Explore reduces resolution first, then steps through these settings after sustained slow frames. Use `?explore&quality=high` or `?explore&quality=low` to compare at a fixed camera.
-- [Replay](../viewer/src/render/layers/world.rs) tries Balanced after 2.5 seconds of sustained frame pressure. If frames still take over 65 ms, it tries Low after 1.5 seconds and falls back to basic scenery at five seconds. Recovery restarts this timer. The live car has a separate frame budget.
+- [Replay](https://github.com/denysvitali/fsdviz/blob/main/viewer/src/render/layers/world.rs) tries Balanced after 2.5 seconds of sustained frame pressure. If frames still take over 65 ms, it tries Low after 1.5 seconds and falls back to basic scenery at five seconds. Recovery restarts this timer. The live car has a separate frame budget.
 - [`Run.finish`](../proto/fsdviz/map/v1/map.proto) travels in the high byte of the packed colour on solid meshes. [tile.wgsl](../crates/map-render/src/shaders/tile.wgsl) combines photographs, procedural stone veining and filtered joints. Roughness controls the width of the sun's reflection. Exposed metal also reflects the sky and nearby surfaces, with colour and depth from the overhead view. Glazing shows a room behind the pane and mirrors the skyline. The shader scales dark colours by luminance and compresses bright highlights sooner in daylight. `Light::dark` blends in the night response.
 - [lamps.rs](../crates/map-render/src/lamps.rs) keeps separate layers for the open street and the level below. Each 256 × 256 layer spans 384 m. When shadows are enabled, the upper half of mip 1 holds another view of the open street, 128 × 128 texels over 768 m. From 115 to 160 m the shader blends into that wider view, which fades out by 350 m. All three layers share a budget of 900 lamps. Lamp density also controls the glow above town. With shadows enabled, up to 3,200 light sources including the nearby ones stay visible as points out to 900 m. A lamp can reflect in water even when it falls outside the direct view.
 - **Paving**: slabs lie in rows along the kerb, round every bend, for the 3.3 m next to it. `Lanes` in [pack.rs](../crates/map-render/src/pack.rs) counts the metres along each kerb and splits triangles where it bends. The count is a whole number of slabs where a kerb crosses the border of a tile, the one place that both sides know, so the rows fit (`slabs_go_on_across_a_border`). Farther away one direction holds for all paving that hangs together.
 - [sectors.rs](../crates/map-render/src/sectors.rs) groups opaque triangles by location. Cull separately for the eye, each shadow view and the mirror. At high quality [grass.rs](../crates/map-render/src/grass.rs) grows blades near the camera. The explorer, replay and car share the [finishing pass](../crates/map-render/src/shaders/post.wgsl). A host rendering in its own pass applies it once to the combined image.
 - **Shaders** must also compile in Chrome, which is stricter than naga. Compile and draw every pipeline in `warm`.
 
-## In the replay and the car
-
-[world.rs](../viewer/src/render/world.rs) draws the map in the viewer's own pass, as soon as it has the streets around the car. Then it is the world: painters of the same things (`Painter::scenery`) rest. Outside the map, and in Satellite and Signals only, everything stays as without one: the older layers never read a store.
-
-- **Camera and depth**: the viewer hands over its own matrix and depth ([host.rs](../crates/map-render/src/host.rs)). [`GeoFrame`](../viewer/src/analysis/geo.rs) says where the scene lies on the ellipsoid.
-- **Which road, which storey**: [track.rs](../viewer/src/render/world/track.rs) lays the last 330 m driven onto the mapped roads. That tells how far GPS is off with no lane line in sight, and, from the last place with a single surface on, whether the car is on the bridge or below it. A car can't jump. [hills.rs](../viewer/src/ui/scene/rehearsal/hills.rs) has made-up drives of that kind: add one after a mistake.
-- **Ground**: a field of the map's heights around the car, 336 m wide, takes the place of the guessed slope (`Grade` in [lift.rs](../viewer/src/render/lift.rs)). So all that the car reports stands on the map without knowing of it. The map's ground lies 12 cm deeper in the depth buffer, for ribbons and decals to stay in sight.
-- **Light**: the viewer's sun, sky, haze and headlamps, counted against `Light::DAY`, which is warm already. Each side has its own shadow map and looks into the other's. At night the map is as bright as the viewer's own painters (`light` in world.rs). The street lamps are the map's: cars stand in the same picture of their light, and the viewer's own rest. `own_lamps` and `street_lamps` in [common.wgsl](../crates/map-render/src/shaders/common.wgsl) and [scene.wgsl](../viewer/src/render/shaders/scene.wgsl) belong together: change both.
-- **The car knows better**: [live.rs](../viewer/src/render/world/live.rs) lays the map's lane lines onto those the car sees. A line it keeps seeing where the map has none is painted, but never in a junction. A mapped one in the middle of its lane goes, and so does whatever stands where the car drove.
-- **In the way**: what hides the car from the camera leaves pixel by pixel, and below something all that is above opens.
-- **Slow devices**: a recording first gets fewer details, then the older layers, and keeps them. The pane has the older layers from the first step of its budget on. Software graphics never show the map.
-- **Memory**: CI allows the page 500 MB. A heavy tile takes several times its size while a worker unpacks it, so the page skips coarse ones that are too large and shows their children.
-
-To measure how well the map lies on the demo's lanes run `lanes_on_the_map` in [rehearsal.rs](../viewer/src/ui/scene/rehearsal.rs).
+The replay and the car of [fsdviz](https://github.com/denysvitali/fsdviz) draw the same tiles: see its [docs/map.md](https://github.com/denysvitali/fsdviz/blob/main/docs/map.md).
 
 ## Levels
 
@@ -584,23 +495,10 @@ A drive needs only a strip. With one z16 tile on either side of the road that is
 
 ## Releases
 
-[maps.yml](../.github/workflows/maps.yml) checks the crates when they change. To publish, put a line of its own into the message of any commit on `main`, an empty one too:
-
-```
-Maps: publish ch-ticino-south ch-zurich
-Maps: drop ch-lugano
-Maps: rollback 2a80fc209963c844e354
-Maps: pack
-```
-
-It builds the regions, joins them with the published ones, checks the result, moves the rolling channel and redeploys the site. A mistake in the line fails the run, and nothing changes. So does a broken tile. Local flaws (△ in the run's summary), such as a small step between two tiles, are only listed, up to one in a hundred tiles. So are roads with something in the way (`headroom`), up to one in four. [maps-plan.mjs](../scripts/maps-plan.mjs) reads it. A run by hand does the same. The weekly run only builds and checks.
+[world.yml](../.github/workflows/world.yml) builds the regions with `publish = true` in their file and those around the packages, joins them with what is published, validates the result and moves the rolling channel. A broken tile stops it. Local flaws (△ in the run's summary) are only listed, up to one in a hundred tiles, and roads with something in the way (`headroom`) up to one in four.
 
 - `parts = 12` in a region's file cuts it into as many jobs. `map build ch-ticino-south@3/12` builds one of them.
-- `Maps: pack` publishes the existing store without rebuilding regions. The first run imports the legacy `maps.tar`. Later runs restore the packs for the latest two snapshots.
-- [maps-release.sh](../scripts/maps-release.sh) reuses unchanged shards, checks asset digests and probes a range in the largest pack through the public redirect before moving `rolling.fsdmap`. It retires files from the previous inventory only when neither retained snapshot needs them. Allow disk space on the publishing runner for the store and its packs.
-- In a store of your own `map point ID` rolls back.
-- GitHub serves release files without CORS, so Pages still serves individual objects from `site.tar`. If the new snapshot exceeds its 700 MB budget, Pages keeps the last fitting copy. The car can still receive the new map. See [hosting.md](hosting.md).
-
-## Migration
-
-The Python compiler in `scripts/surfaces` stays the reference, and its output in `public/streets` stays in use, until a region passes the same visual checks here. Then remove its files city by city. Port knowledge as tests, not line by line.
+- Before a risky change goes live compare: `map diff OLDSTORE --store NEWSTORE` lists the tiles whose triangles differ.
+- To go back put `Maps: rollback SNAPSHOT` on a line of a commit message, with one of the two snapshots that the release holds. [maps.yml](../.github/workflows/maps.yml) then moves the channel. `Maps: pack` writes the packs again, `Maps: drop REGION` removes a region. The same workflow checks regions that aren't on the map, such as the motorway corridors.
+- [maps-release.sh](../scripts/maps-release.sh) reuses unchanged shards, checks asset digests and probes a range in the largest pack through the public redirect before it moves `rolling.fsdmap`. It retires files from the previous inventory only when neither retained snapshot needs them.
+- GitHub serves release files without CORS, so Pages serves individual objects from `site.tar`. If a snapshot exceeds its 700 MB budget, Pages keeps the last fitting copy, while the car still gets the new map. See [hosting.md](hosting.md).

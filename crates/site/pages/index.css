@@ -166,7 +166,7 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 .exploring { overflow:hidden; }
 .exploring :is(main,header nav) { display:none; }
 .town #still { display:none; }
-.town { background:linear-gradient(#5b8fc0,#b9cfe2); }
+.town { min-height:100vh; background:linear-gradient(#5b8fc0,#b9cfe2); }
 .exploring header { padding:12px; }
 .exploring #stage { touch-action:none; }
 .exploring #stage:active { cursor:grabbing; }

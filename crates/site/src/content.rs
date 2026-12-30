@@ -208,9 +208,9 @@ mod tests {
     #[test]
     fn every_scene_has_its_picture() {
         let places: Vec<Place> = serde_json::from_str(include_str!("../pages/places.json")).unwrap();
-        let scenes: Vec<&Scene> = places.iter().flat_map(|p| &p.scenes).collect();
-        assert_eq!(scenes.len(), 9, "three rows of three");
-        for scene in scenes {
+        let mut ids = std::collections::HashSet::new();
+        for scene in places.iter().flat_map(|p| &p.scenes) {
+            assert!(ids.insert(&scene.id), "duplicate scene {}", scene.id);
             let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/pages/scenes/").to_owned() + &scene.id + ".webp";
             assert!(std::path::Path::new(&picture).is_file(), "{picture}");
         }

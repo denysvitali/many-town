@@ -39,6 +39,11 @@
     "start": "#45.9975000,8.9570000,420,345,-14",
     "scenes": [
       {
+        "id": "lido-lugano",
+        "name": "Lido Lugano",
+        "link": "#46.0047800,8.9617500,303,129,-18"
+      },
+      {
         "id": "lido",
         "name": "Lido and harbour",
         "link": "#46.0022000,8.9640000,330,330,-18"
@@ -65,6 +70,11 @@
         "id": "bissone",
         "name": "Between motorway and lake",
         "link": "#45.9505000,8.9662000,310,310,-15"
+      },
+      {
+        "id": "lido-bissone",
+        "name": "Lido Bissone",
+        "link": "#45.9523500,8.9630000,311,138,-23"
       }
     ]
   }

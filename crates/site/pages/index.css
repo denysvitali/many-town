@@ -87,8 +87,8 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 
 /* Pictures that become the live map where they are. */
 #gallery > p { color:var(--soft); }
-.tiles { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin-top:28px; }
-.tile { position:relative; margin:0; aspect-ratio:3/2; border-radius:12px; overflow:hidden; background:#5b8fc0; }
+.tiles { display:flex; flex-wrap:wrap; gap:14px; margin-top:28px; }
+.tile { flex:1 0 calc((100% - 28px)/3); position:relative; margin:0; aspect-ratio:3/2; border-radius:12px; overflow:hidden; background:#5b8fc0; }
 .tile img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transition:transform .5s; }
 .tile > a:hover img { transform:scale(1.03); }
 .tile span,.few span { position:absolute; left:0; bottom:0; max-width:100%; padding:7px 12px 4px; border-radius:0 8px 0 0; background:#101b28c8; color:#fff; font-size:15px; font-weight:600; line-height:1.4; }
@@ -148,11 +148,11 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 #facts .button { flex:1 1 100%; text-align:center; }
 .unseen { position:absolute; width:1px; height:1px; margin:0; overflow:hidden; clip-path:inset(50%); }
 @media (max-width:900px) {
-  .tiles { grid-template-columns:1fr 1fr; gap:10px; }
+  .tiles { gap:10px; }
+  .tile { flex-basis:calc((100% - 10px)/2); }
   .feature { grid-template-columns:minmax(0,1fr); gap:26px; }
 }
 @media (max-width:700px) {
-  .tiles .tile:last-child { grid-column:1/-1; }
   .tile span,.few span { font-size:13px; padding:5px 9px 2px; }
   .tile figcaption { top:7px; left:7px; font-size:11px; }
   #viewer { width:100vw; height:100dvh; max-width:none; border-radius:0; }

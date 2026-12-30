@@ -85,7 +85,7 @@
     "id": "venezia",
     "name": "Venezia",
     "country": "IT",
-    "about": "Venice in 3D. Follow the Grand Canal under the Rialto Bridge and explore Piazza San Marco and the Doge’s Palace on the lagoon.",
+    "about": "Venice in 3D. Follow the Grand Canal from Rio dei Tolentini under the Rialto Bridge to Piazza San Marco and the Doge’s Palace.",
     "start": "#45.4339025,12.3375715,39,66.8,1.1",
     "scenes": [
       {
@@ -102,6 +102,11 @@
         "id": "palazzo-ducale",
         "name": "Palazzo Ducale",
         "link": "#45.4328975,12.3398240,19,22.3,-3.5"
+      },
+      {
+        "id": "rio-dei-tolentini",
+        "name": "Rio dei Tolentini",
+        "link": "#45.43938,12.32083,21,156.5,-22.5"
       },
       {
         "id": "torre-orologio",

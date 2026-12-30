@@ -1926,6 +1926,7 @@ dependencies = [
 name = "site"
 version = "0.1.0"
 dependencies = [
+ "map-format",
  "serde",
  "serde_json",
 ]

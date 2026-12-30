@@ -5,8 +5,12 @@
 //! browser never mixes two versions. `content.rs` has the places and objects.
 mod content;
 
-use content::{escape, fill, options, places, Object};
+use content::{escape, fill, filter_live, options, Coverage, Object};
+use map_format::object::snapshot_id;
+use map_format::proto::{Channel, Snapshot};
+use map_format::{Message, FORMAT};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
 use std::hash::Hasher;
@@ -43,8 +47,14 @@ fn main() -> Result<()> {
         fs::copy(scene.path(), assets.join("scenes").join(scene.file_name()))?;
     }
     catalogue(&root, &assets)?;
-    let objects: Vec<Object> = serde_json::from_slice(&fs::read(assets.join("objects.json"))?)?;
-    let places = places(serde_json::from_str(&read("places.json")?)?, &objects);
+    let coverage = live_coverage(MAPS)?;
+    let all_objects: Vec<Object> = serde_json::from_slice(&fs::read(assets.join("objects.json"))?)?;
+    let total_objects = all_objects.len();
+    let (places, objects) = filter_live(serde_json::from_str(&read("places.json")?)?, all_objects, &coverage);
+    if places.is_empty() {
+        return Err("no places are covered by the live map".into());
+    }
+    prune_catalogue(&assets, &objects)?;
 
     // For the progress bar: a compressed download doesn't say its length.
     let size = fs::metadata(&binary)?.len().to_string();
@@ -116,7 +126,73 @@ fn main() -> Result<()> {
         fs::copy(pages.join(name), dist.join(name))?;
     }
     copy_skate(&root, &dist, &folder)?;
-    println!("dist/ is ready, assets in {folder}");
+    println!(
+        "dist/ is ready, assets in {folder} ({} places, {} of {total_objects} objects on the live map)",
+        places.len(),
+        objects.len()
+    );
+    Ok(())
+}
+
+/// Reads the live map channel and snapshot so the site never publishes a town
+/// or object whose tiles are not yet on the map.
+fn live_coverage(maps_url: &str) -> Result<Coverage> {
+    let channel = fetch(maps_url)?;
+    let (id, url) = snapshot_url(maps_url, &channel)?;
+    let bytes = fetch(&url)?;
+    if snapshot_id(&bytes) != id {
+        return Err(format!("{url}: snapshot checksum does not match {id}").into());
+    }
+    let snapshot = Snapshot::decode(&bytes[..])?;
+    if snapshot.format != FORMAT {
+        return Err(format!("{url}: snapshot format {}, expected {FORMAT}", snapshot.format).into());
+    }
+    Ok(Coverage::from_snapshot(&snapshot)?)
+}
+
+fn snapshot_url(channel_url: &str, channel_bytes: &[u8]) -> Result<(String, String)> {
+    let channel = Channel::decode(channel_bytes)?;
+    let id = channel.snapshot;
+    if id.len() != 20 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(format!("{channel_url}: invalid snapshot id {id:?}").into());
+    }
+    let (base, _) = channel_url.rsplit_once('/').ok_or("MAPS URL has no directory")?;
+    Ok((id.clone(), format!("{base}/snapshot-{id}.pb")))
+}
+
+fn fetch(url: &str) -> Result<Vec<u8>> {
+    let output = Command::new("curl")
+        .args(["-fsSL", "--retry", "4", "--retry-all-errors", "--max-time", "30", url])
+        .output()
+        .map_err(|e| format!("curl {url}: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("curl {url} failed: {}", stderr.trim()).into());
+    }
+    Ok(output.stdout)
+}
+
+/// Drops portraits and `objects.json` entries for objects that are not on the live map.
+fn prune_catalogue(assets: &Path, kept: &[Object]) -> Result<()> {
+    let kept_ids: HashSet<&str> = kept.iter().map(|o| o.id.as_str()).collect();
+    let path = assets.join("objects.json");
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&path)?)?;
+    let filtered: Vec<serde_json::Value> = entries
+        .into_iter()
+        .filter(|e| e.get("id").and_then(serde_json::Value::as_str).is_some_and(|id| kept_ids.contains(id)))
+        .collect();
+    fs::write(&path, serde_json::to_string_pretty(&filtered)?)?;
+    let pictures = assets.join("objects");
+    if pictures.is_dir() {
+        for entry in fs::read_dir(&pictures)? {
+            let entry = entry?;
+            let path = entry.path();
+            let keep = path.file_stem().and_then(|s| s.to_str()).is_some_and(|id| kept_ids.contains(id));
+            if !keep && path.is_file() {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -292,5 +368,53 @@ mod tests {
     #[test]
     fn the_prompt_cannot_end_its_page() {
         assert_eq!(escape("</pre> & <name>"), "&lt;/pre&gt; &amp; &lt;name&gt;");
+    }
+
+    #[test]
+    fn snapshot_url_validates_channel_ids() {
+        let valid = Channel { snapshot: "496c868d0fa08dc207b1".into(), previous: vec![] }.encode_to_vec();
+        assert_eq!(
+            snapshot_url(MAPS, &valid).unwrap(),
+            (
+                "496c868d0fa08dc207b1".into(),
+                "https://many-town.denys-358.workers.dev/snapshot-496c868d0fa08dc207b1.pb".into()
+            )
+        );
+        for bad in ["", "496c", "496C868D0FA08DC207B1", "../etc/passwd1234567"] {
+            let bytes = Channel { snapshot: bad.into(), previous: vec![] }.encode_to_vec();
+            assert!(snapshot_url(MAPS, &bytes).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn prune_catalogue_drops_unmapped_entries_and_portraits() {
+        let tmp = std::env::temp_dir().join(format!("many-town-site-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("objects")).unwrap();
+        let entry = |id: &str| {
+            serde_json::json!({
+                "id": id, "name": id, "place": "zurich", "link": "#47.37,8.54,450,0,0",
+                "kind": "building", "at": [47.37, 8.54], "size": [1, 2, 3],
+                "model": "https://raw.githubusercontent.com/a/b/c/models/x.glb",
+                "heading": 12.5, "bytes": 5, "triangles": 6, "credit": "c",
+                "url": "https://example.com", "licence": "CC0-1.0", "evidence": "mapped", "observed": null
+            })
+        };
+        let raw = vec![entry("kept"), entry("dropped")];
+        fs::write(tmp.join("objects.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
+        fs::write(tmp.join("objects/kept.png"), b"png1").unwrap();
+        fs::write(tmp.join("objects/dropped.png"), b"png2").unwrap();
+
+        let kept: Vec<Object> = vec![serde_json::from_value(entry("kept")).unwrap()];
+        prune_catalogue(&tmp, &kept).unwrap();
+
+        let remaining: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(tmp.join("objects.json")).unwrap()).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["id"], "kept");
+        assert_eq!(remaining[0]["heading"], 12.5);
+        assert!(tmp.join("objects/kept.png").is_file());
+        assert!(!tmp.join("objects/dropped.png").exists());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

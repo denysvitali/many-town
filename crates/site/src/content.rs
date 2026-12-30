@@ -2,8 +2,57 @@
 //!
 //! The names and credits come from packages, which anyone may write: all of
 //! it is escaped, and addresses must be of the web.
+use map_format::proto::Snapshot;
+use map_format::{TileId, UNIT};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::fmt::Write as _;
+
+/// The z14 map units that exist in the live published snapshot.
+pub struct Coverage {
+    units: HashSet<(u32, u32)>,
+}
+
+impl Coverage {
+    pub fn from_snapshot(snapshot: &Snapshot) -> Result<Self, String> {
+        let mut units = HashSet::new();
+        for region in &snapshot.regions {
+            for pair in region.units.chunks_exact(2) {
+                units.insert((pair[0], pair[1]));
+            }
+        }
+        if units.is_empty() {
+            return Err("live map snapshot has no published units".into());
+        }
+        Ok(Self { units })
+    }
+
+    pub fn has_point(&self, lat: f64, lon: f64) -> bool {
+        unit_of(lat, lon).is_some_and(|u| self.units.contains(&u))
+    }
+
+    pub fn has_link(&self, link: &str) -> bool {
+        link_coords(link).is_some_and(|[lat, lon]| self.has_point(lat, lon))
+    }
+
+    pub fn has_object(&self, object: &Object) -> bool {
+        self.has_point(object.at[0], object.at[1]) && self.has_link(&object.link)
+    }
+}
+
+fn unit_of(lat: f64, lon: f64) -> Option<(u32, u32)> {
+    (lat.is_finite() && lon.is_finite() && lat.abs() <= 85.0 && lon.abs() <= 180.0).then(|| {
+        let id = TileId::containing(lat.to_radians(), lon.to_radians(), UNIT);
+        (id.x, id.y)
+    })
+}
+
+fn link_coords(link: &str) -> Option<[f64; 2]> {
+    let mut parts = link.trim().trim_start_matches('#').split(',');
+    let lat: f64 = parts.next()?.trim().parse().ok()?;
+    let lon: f64 = parts.next()?.trim().parse().ok()?;
+    (lat.is_finite() && lon.is_finite() && lat.abs() <= 85.0 && lon.abs() <= 180.0).then_some([lat, lon])
+}
 
 /// A place with a page of its own, `many.town/<id>/`.
 #[derive(Deserialize)]
@@ -44,20 +93,43 @@ pub struct Object {
     observed: Option<String>,
 }
 
-/// Every place that has objects gets a page, also before anyone writes about
-/// it in places.json.
-pub fn places(mut known: Vec<Place>, objects: &[Object]) -> Vec<Place> {
+/// Keeps only places, gallery scenes and objects whose coordinates exist in the
+/// live map snapshot. Every place that has live objects gets a page, also
+/// before anyone writes about it in places.json.
+pub fn filter_live(known: Vec<Place>, objects: Vec<Object>, coverage: &Coverage) -> (Vec<Place>, Vec<Object>) {
+    let mut live_places: Vec<Place> = known
+        .into_iter()
+        .filter(|p| coverage.has_link(&p.start))
+        .map(|mut p| {
+            p.scenes.retain(|s| coverage.has_link(&s.link));
+            p
+        })
+        .collect();
+
+    let mut live_objects = Vec::with_capacity(objects.len());
     for o in objects {
-        let ok = !o.place.is_empty() && o.place.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        // Not in the way of our own folder of that name.
-        if ok && o.place != "objects" && !known.iter().any(|p| p.id == o.place) {
+        if !coverage.has_object(&o) {
+            continue;
+        }
+        if !live_places.iter().any(|p| p.id == o.place) {
+            if !valid_place_id(&o.place) {
+                continue;
+            }
             let mut name = o.place.replace('-', " ");
             name[..1].make_ascii_uppercase();
             let about = format!("{name} in 3D, built from open data and by people who live there.");
-            known.push(Place { id: o.place.clone(), name, about, start: o.link.clone(), scenes: vec![] });
+            live_places.push(Place { id: o.place.clone(), name, about, start: o.link.clone(), scenes: vec![] });
         }
+        live_objects.push(o);
     }
-    known
+    (live_places, live_objects)
+}
+
+fn valid_place_id(id: &str) -> bool {
+    // Not in the way of our own folders.
+    !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !matches!(id, "objects" | "skate" | "sdk")
 }
 
 impl Place {
@@ -177,25 +249,100 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> Result<String, Box<dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use map_format::proto::Region;
 
-    fn object(place: &str) -> Object {
+    fn object_at(place: &str, at: [f64; 2], link: &str) -> Object {
         serde_json::from_value(serde_json::json!({
-            "id": "a\"b", "name": "<script>", "place": place, "link": "#1,2,3", "kind": "building", "at": [1, 2],
+            "id": "a\"b", "name": "<script>", "place": place, "link": link, "kind": "building", "at": at,
             "size": [1, 2, 3], "model": "https://raw.githubusercontent.com/a/b/c/models/x.glb", "bytes": 5, "triangles": 6,
             "credit": "\"><img>", "url": "javascript:alert(1)", "licence": "CC0-1.0", "evidence": "inferred", "observed": null,
         }))
         .unwrap()
     }
 
+    fn coverage_of(points: &[[f64; 2]]) -> Coverage {
+        let mut units = Vec::new();
+        for &[lat, lon] in points {
+            let (x, y) = unit_of(lat, lon).unwrap();
+            units.extend([x, y]);
+        }
+        Coverage::from_snapshot(&Snapshot {
+            regions: vec![Region { units, ..Default::default() }],
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
     #[test]
     fn a_package_cannot_write_our_pages() {
-        let o = object("rome");
-        let places = places(vec![], &[object("rome"), object("objects"), object("../x"), object("")]);
+        let cov = coverage_of(&[[1.0, 2.0]]);
+        let o = object_at("rome", [1.0, 2.0], "#1,2,3");
+        let (places, objects) = filter_live(
+            vec![],
+            vec![
+                object_at("rome", [1.0, 2.0], "#1,2,3"),
+                object_at("objects", [1.0, 2.0], "#1,2,3"),
+                object_at("skate", [1.0, 2.0], "#1,2,3"),
+                object_at("sdk", [1.0, 2.0], "#1,2,3"),
+                object_at("../x", [1.0, 2.0], "#1,2,3"),
+                object_at("", [1.0, 2.0], "#1,2,3"),
+            ],
+            &cov,
+        );
         assert_eq!(places.iter().map(|p| &p.name[..]).collect::<Vec<_>>(), ["Rome"]);
+        assert_eq!(objects.len(), 1);
         for html in [o.card(&places[0], ""), o.small(""), options(&places, std::slice::from_ref(&o))] {
             assert!(!html.contains("<script>") && !html.contains("<img>") && !html.contains("javascript:"), "{html}");
             assert!(!html.contains("a\"b"), "{html}");
         }
+    }
+
+    #[test]
+    fn unmapped_places_and_objects_stay_off_the_site() {
+        let zurich = [47.3700, 8.5440];
+        let interlaken = [46.6880448, 7.8550116];
+        let lugano = [45.9975, 8.9570];
+        let cov = coverage_of(&[zurich]);
+        let known = vec![
+            Place {
+                id: "zurich".into(),
+                name: "Zürich".into(),
+                about: "Zürich".into(),
+                start: "#47.3700,8.5440,500,345,-22".into(),
+                scenes: vec![
+                    Scene { id: "in".into(), name: "In".into(), link: "#47.3700,8.5440,450,0,-5".into() },
+                    Scene { id: "out".into(), name: "Out".into(), link: "#46.6880,7.8550,450,0,-5".into() },
+                ],
+            },
+            Place {
+                id: "lugano".into(),
+                name: "Lugano".into(),
+                about: "Lugano".into(),
+                start: format!("#{},{},420,345,-14", lugano[0], lugano[1]),
+                scenes: vec![],
+            },
+        ];
+        let (places, objects) = filter_live(
+            known,
+            vec![
+                object_at("zurich", zurich, "#47.3700,8.5440,450,326,-18"),
+                object_at("interlaken", interlaken, "#46.6880448,7.8550116,-,326.0,5.0"),
+                // Object inside, camera outside -> excluded.
+                object_at("zurich", zurich, "#46.6880448,7.8550116,-,326.0,5.0"),
+                // Object outside, camera inside -> excluded.
+                object_at("interlaken", interlaken, "#47.3700,8.5440,450,326,-18"),
+            ],
+            &cov,
+        );
+        assert_eq!(places.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["zurich"]);
+        assert_eq!(places[0].scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["in"]);
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].place, "zurich");
+    }
+
+    #[test]
+    fn empty_snapshot_is_rejected() {
+        assert!(Coverage::from_snapshot(&Snapshot::default()).is_err());
     }
 
     #[test]

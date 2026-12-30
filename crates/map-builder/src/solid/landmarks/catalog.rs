@@ -1,7 +1,7 @@
 //! Only the small index is shared across regions. Read each referenced file
 //! once on first use, including when computing the cache key for its unit.
 use super::{Frame, Id, Kind, P};
-use map_core::Inputs;
+use map_core::{Inputs, Polygon};
 use prost::Message;
 use prost_reflect::{DescriptorPool, DynamicMessage};
 use sha2::{Digest, Sha256};
@@ -67,6 +67,27 @@ pub(super) enum Asset<'a> {
 pub struct Library {
     pub sites: Vec<Site>,
     pub credits: Vec<Credit>,
+}
+
+impl Building {
+    fn valid(&self, parts: usize) -> bool {
+        if self.obj.is_empty() || self.freestanding != (parts == 0) || self.freestanding && self.paved { return false; }
+        if !self.footprint.is_empty() && (parts != 1 || !self.footprint.iter().all(|r| {
+            r.xy.len() >= 6 && r.xy.len() % 2 == 0 && r.xy.iter().all(|v| v.abs() <= 3000.)
+        })) { return false; }
+        self.anchor.is_some_and(|a| match a {
+            building::Anchor::Altitude(h) => h.is_finite(),
+            building::Anchor::GroundHeight(h) => (0.1..=1000.).contains(&h),
+            building::Anchor::Canopy(c) => !self.freestanding && self.footprint.is_empty()
+                && c.height > c.clearance && c.clearance > 0. && c.min_area < c.max_area,
+        })
+    }
+
+    pub(super) fn outline(&self, centre: P) -> Polygon {
+        Polygon::new(self.footprint.iter().map(|ring| {
+            ring.xy.chunks_exact(2).map(|p| centre + P::from_slice(p)).collect()
+        }).collect())
+    }
 }
 
 pub(super) fn apron(xy: &[f64]) -> Vec<P> {
@@ -184,11 +205,7 @@ pub static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
         let mut parts: Vec<_> = poi.relation.iter().map(|&n| Id::new(Kind::OsmRelation, n))
             .chain(poi.way.iter().map(|&n| Id::new(Kind::OsmWay, n))).collect();
         let valid = match &poi.feature {
-            Some(poi::Feature::Building(b)) => !b.obj.is_empty() && b.anchor.is_some_and(|a| match a {
-                building::Anchor::Altitude(h) => h.is_finite(),
-                building::Anchor::GroundHeight(h) => (0.1..=1000.).contains(&h),
-                building::Anchor::Canopy(c) => c.height > c.clearance && c.clearance > 0. && c.min_area < c.max_area,
-            })
+            Some(poi::Feature::Building(b)) => b.valid(parts.len())
                 && (b.credit.is_empty() || catalog.credit.iter().any(|c| c.id == b.credit)),
             Some(poi::Feature::Pool(p)) => poi.way.len() == 1 && parts.len() == 1 && p.area > 0. && (0. ..=20.).contains(&p.deck) && p.deck_rgb <= 0xffffff
                 && matches!(p.deck_material(), super::Material::Unspecified | super::Material::Paving | super::Material::Gravel)
@@ -201,7 +218,7 @@ pub static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
                         && l.outer_rgb <= 0xffffff && (l.band == 0. || (0.2..=10.).contains(&l.band))))
                     && ((l.width == 0. && l.edge_inset.is_none()) || (1.8..=3.2).contains(&l.width))
                     && l.edge_inset.is_none_or(|d| (0. ..=5.).contains(&d))),
-            Some(poi::Feature::Pitch(p)) => poi.plan.is_none() && !p.sport.is_empty() && !p.shape.is_empty()
+            Some(poi::Feature::Pitch(p)) => !parts.is_empty() && poi.plan.is_none() && !p.sport.is_empty() && !p.shape.is_empty()
                 && (1. ..=200.).contains(&p.length) && (1. ..=p.length).contains(&p.width),
             Some(poi::Feature::Grounds(g)) => parts.len() == 1 && g.area.is_finite() && g.area > 0.
                 && (poi.plan.is_some() || !g.furniture.is_empty()),
@@ -221,7 +238,7 @@ pub static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
         assert!(poi.replacements().iter().all(|f| seen.insert(f.model) && !f.obj.is_empty() && replaceable(f.model())),
             "invalid furniture for {}", poi.name);
         assert!(valid && !poi.name.is_empty() && poi.lat.abs() < 86. && poi.lon.abs() <= 180.
-            && !parts.is_empty() && parts.iter().all(|&id| ids.insert(id)), "invalid or duplicate POI {}", poi.name);
+            && parts.iter().all(|&id| ids.insert(id)), "invalid or duplicate POI {}", poi.name);
         if let Some(poi::Plan::Inline(layout)) = &poi.plan {
             assert!(layout.valid(poi.feature.as_ref().unwrap()), "invalid layout for {}", poi.name);
         }

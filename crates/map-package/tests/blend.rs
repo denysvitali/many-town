@@ -533,6 +533,41 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     assert!(!catalog.contains("way: [77]"), "{catalog}");
 }
 
+#[test]
+fn a_ground_model_keeps_its_relation_and_a_freestanding_model_needs_no_fake_walls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plane = Plane::new(AT[0], AT[1]);
+    let fountain = plane.degrees(90., 0.);
+    let model = |file: &str, at: [f64; 2]| {
+        json!({
+            "file": file, "at": at, "heading": 0, "base": "ground",
+            "licence": "CC0-1.0", "evidence": "inferred", "source": "me", "observed": "2024"
+        })
+    };
+    let features = [
+        json!({
+            "id": "tower", "kind": "building", "at": AT, "same": ["osm:relation/12"],
+            "outline": rect_outline(&plane, 0., 0., 20., 40.), "outline_source": "osm",
+            "model": model("models/tower.glb", AT)
+        }),
+        json!({
+            "id": "jet", "kind": "other", "at": fountain, "same": ["osm:node/42"],
+            "model": model("models/jet.glb", fountain)
+        }),
+    ];
+    let models = [("models/tower.glb", rect_glb(20., 40., 30.)), ("models/jet.glb", rect_glb(20., 10., 40.))];
+    let pkg = write_pkg(tmp.path(), "lake", "Ada", &features, &models);
+    let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
+    let out = tmp.path().join("plan");
+    let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
+    let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &[], &out).unwrap();
+    let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
+    assert_eq!((plan.landmarks, plan.overlays), (2, 0));
+    assert!(catalog.contains("relation: [12]") && !catalog.contains("way:"), "{catalog}");
+    assert_eq!(catalog.matches("footprint { xy:").count(), 1);
+    assert_eq!(catalog.matches("freestanding: true").count(), 1);
+}
+
 /// OSM has a church as an outline and parts, which hide it. The map builder shows only some of
 /// them as buildings, and would leave out a model that names the others.
 #[test]

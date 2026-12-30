@@ -210,7 +210,7 @@ impl<'a> World<'a> {
         let pools = Pools::place(inputs, environment);
         let pitches = Pitches::place(inputs, &mut environment.notes);
         let mut grounds = Grounds::place(inputs, &mut environment.notes);
-        let landmarks = Landmarks::place(&inputs.frame, &mut environment.buildings, &mut environment.notes);
+        let landmarks = Landmarks::place(inputs, &mut environment.buildings, &mut environment.notes);
         let surface = Surface { ground, stride: 1 };
         landmarks.plant(&surface, environment);
         let mut hoods: Vec<Shape> = roads.decks.iter().map(|d| solid::hood(d, &surface)).collect();
@@ -224,7 +224,7 @@ impl<'a> World<'a> {
         }).collect();
         let open = Shape(hoods.iter().flat_map(|c| c.0.iter().cloned()).collect());
         let paved = Shape(roads.sidewalk.0.iter().chain(&roads.island.0).cloned().collect());
-        let paved = landmarks.paving(paved, &environment.buildings);
+        let paved = landmarks.paving(paved);
         let mut around = solid::Around::new(inputs, &environment.buildings, [&roads.asphalt, &roads.sidewalk]);
         let paved = grounds.forecourts(paved, &mut around);
         let planted = planted(inputs, roads);
@@ -345,7 +345,7 @@ impl<'a> World<'a> {
             }
         }
         self.pools.draw(&mut meshes, &local, self.environment);
-        self.landmarks.draw(&mut meshes, &local, &surface, &self.environment.buildings);
+        self.landmarks.draw(&mut meshes, &local, &surface);
         for b in &self.environment.buildings {
             if local.owns(b.polygon.centroid()) && !self.landmarks.replaces(b) { solid::building(&mut meshes, &local, &surface, &self.around, b, 0); }
         }
@@ -415,7 +415,7 @@ impl<'a> World<'a> {
             cells(&deck.outline.and(&local.shape()), local.bounds, surface.step(), &mut |piece| out.fan(true, piece, |p| local.at(p, height(p))));
         }
         self.pools.draw(&mut meshes, &local, self.environment);
-        self.landmarks.draw(&mut meshes, &local, &surface, &self.environment.buildings);
+        self.landmarks.draw(&mut meshes, &local, &surface);
         let mut buildings: Vec<_> = self.environment.buildings.iter().filter(|b| b.polygon.area() > 25. && local.owns(b.polygon.centroid()) && !self.landmarks.replaces(b))
             .map(|b| (local.part(b.polygon.centroid()), b)).collect();
         buildings.sort_by_key(|b| b.0);
@@ -672,7 +672,7 @@ impl<'a> World<'a> {
                 height: (height * 1000.).round() as i32, width: (p.width * 1000.).round() as i32, crown: (p.crown * 1000.).round() as i32,
             });
         }
-        let mut lamps = self.landmarks.lamps(local, surface, &self.environment.buildings);
+        let mut lamps = self.landmarks.lamps(local, surface);
         self.pools.lamps(local, self.environment, &mut lamps);
         if !lamps.is_empty() { copies.entry(Model::LampSuspended as i32).or_default().extend(lamps); }
         pack(local, meshes, copies)

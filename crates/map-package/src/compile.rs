@@ -2,7 +2,7 @@
 //! a landmark catalogue (`assets/landmarks/catalog.textproto` + `*.obj`),
 //! and companion `.osm.pbf` claim/footprint overlays for `map-builder`.
 
-use crate::blend::{BlendResult, ModelBase, ResolvedFeature, ResolvedModel, ResolvedSite};
+use crate::blend::{BlendResult, ModelBase, ResolvedFeature, ResolvedSite};
 use crate::geo::{inside, unit, Plane, UNIT_Z};
 use crate::glb;
 use crate::pbf::{encode_osm_pbf, md5_hex, PbfNode, PbfWay};
@@ -204,7 +204,7 @@ pub fn plan_world(
                     .into_iter()
                     .filter(|w| !used_osm_ids.contains(&format!("way/{w}")))
                     .collect();
-                let rels: Vec<u64> = osm_relations_of(&feat.same)
+                let mut rels: Vec<u64> = osm_relations_of(&feat.same)
                     .into_iter()
                     .filter(|r| !used_osm_ids.contains(&format!("relation/{r}")))
                     .collect();
@@ -212,18 +212,22 @@ pub fn plan_world(
                 // Its supports stand on the ground and the mapped roof stays one: open below.
                 let canopy = feat.site.as_ref().is_some_and(|s| s.value.get("canopy").is_some());
 
-                // Ground-based models require a single-way `building=yes` with `min_height == 0`.
-                // Also, unlinked models (without OSM ways/relations) need a synthetic `building=yes` footprint,
+                // Unlinked models (without OSM ways/relations) need a synthetic footprint,
                 // and so do bridges and the like: their ways are tracks or streets, not buildings.
                 // A building that OSM has in several ways may have parts, which hide its outline. fsdviz
                 // leaves a model out unless every way it names is shown, so one footprint replaces them.
                 let in_ways = ways.len() > 1 && rels.is_empty() && feat.outline.is_some();
+                let freestanding = feat.kind != "building" && feat.outline.is_none();
                 let needs_synth_or_override = (ways.is_empty() && rels.is_empty())
                     || in_ways
                     || feat.kind != "building"
-                    || (matches!(model.base, ModelBase::Ground) && (ways.len() != 1 || !rels.is_empty()));
+                    || (matches!(model.base, ModelBase::Ground) && ways.len() + rels.len() != 1);
 
-                if needs_synth_or_override {
+                if freestanding {
+                    // A jet of water or a pier has no building to displace.
+                    ways.clear();
+                    rels.clear();
+                } else if needs_synth_or_override {
                     // The model stands in for the tracks, walls and platforms it names. Under their IDs
                     // go ways without a meaning, or the builder would draw both.
                     if let (true, Some(ring)) = (feat.kind != "building" || in_ways, &feat.outline) {
@@ -242,16 +246,19 @@ pub fn plan_world(
                         }
                     }
                     ways.clear();
+                    for r in rels.drain(..) {
+                        used_osm_ids.insert(format!("relation/{r}"));
+                    }
                     let wid = next_synth_way;
                     next_synth_way += 1;
-                    let ring = feat.outline.clone().unwrap_or_else(|| bbox_ring_for_model(model));
+                    let ring = feat.outline.as_ref().ok_or_else(|| format!("{}: missing footprint", feat.id))?;
                     // What isn't a house may span a street or stand at the edge of its cut. The
                     // street stays open below it, and its walls get no parapet there.
                     let level = matches!(model.base, ModelBase::SeaLevel { .. });
                     let footprint = if feat.kind != "building" && level { "modelled_bridge" } else { "yes" };
                     add_subdivided_way(
                         wid,
-                        &ring,
+                        ring,
                         vec![("building".into(), footprint.into()), ("many_town:id".into(), feat.id.clone())],
                         &mut next_synth_node,
                         &mut pbf_nodes,
@@ -296,6 +303,25 @@ pub fn plan_world(
                     ModelBase::SeaLevel { height, .. } => format!("altitude: {height:.3}"),
                     ModelBase::Ground => format!("ground_height: {:.3}", model.max_y.clamp(0.2, 1000.0)),
                 };
+                // An OSM parent may disappear completely under its building:part
+                // children. Keep the outline that passed the package overlap check.
+                let mut support = String::new();
+                if freestanding {
+                    support.push_str("freestanding: true ");
+                } else if feat.kind == "building" && !canopy && ways.len() + rels.len() == 1 {
+                    let plane = Plane::new(model.at[0], model.at[1]);
+                    for ring in feat.outline.iter().chain(&feat.holes) {
+                        let xy = ring
+                            .iter()
+                            .map(|&[lat, lon]| {
+                                let [x, y] = plane.metres(lat, lon);
+                                format!("{x:.4}, {y:.4}")
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = write!(support, "footprint {{ xy: [{xy}] }} ");
+                    }
+                }
                 let (more, layout) = match &feat.site {
                     Some(s) => {
                         let mut rest = s.value.clone();
@@ -306,7 +332,7 @@ pub fn plan_world(
                 };
                 let _ = writeln!(
                     catalog,
-                    "{poi_head}\n  building {{ obj: {rel_obj:?} {anchor} credit: {credit_id:?} {more}}}\n{layout}}}\n"
+                    "{poi_head}\n  building {{ obj: {rel_obj:?} {anchor} credit: {credit_id:?} {support}{more}}}\n{layout}}}\n"
                 );
                 total_landmarks += 1;
                 continue;
@@ -771,11 +797,6 @@ fn add_subdivided_way(
     }
     tags.push(("many_town:overlay".into(), "1".into()));
     ways_out.push(PbfWay { id: way_id, refs, tags });
-}
-
-fn bbox_ring_for_model(m: &ResolvedModel) -> Vec<[f64; 2]> {
-    let plane = Plane::new(m.at[0], m.at[1]);
-    [[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]].into_iter().map(|[e, n]| plane.degrees(e, n)).collect()
 }
 
 fn claims_to_osm_tags(feat: &ResolvedFeature) -> Vec<(String, String)> {

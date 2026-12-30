@@ -80,11 +80,9 @@ pub fn build(inputs: &Inputs, roads: &Roads, ground: &Ground, asphalt: &Segments
         near.sort_by(f64::total_cmp);
         let near = (near.len() >= 3).then(|| near[near.len() / 2]);
         let building = describe(inputs, v, near);
-        // Ground-relative package models need their single footprint for placement.
-        // Their mesh already defines the passages under arcades and through gates.
-        if modelled(&v.tags) {
-            out.push(building);
-        } else if matches!(building.usage.as_str(), "parking" | "parking_garage") {
+        // Even when a model owns the whole outline, walkers still use
+        // these volumes. Cut the passages below it as for other buildings.
+        if matches!(building.usage.as_str(), "parking" | "parking_garage") {
             let bounds = building.polygon.bounds();
             let gates = passages.iter().filter(|p| overlaps(p.bounds, bounds)).map(|p| (&p.shape, p.clear));
             crate::garages::place(building, roads, ground, blocks, gates, &mut out);
@@ -220,7 +218,7 @@ fn volumes(inputs: &Inputs) -> Vec<Volume> {
         let mut tags = f.tags.clone();
         // Looks carry over from the building, sizes don't.
         for (key, value) in parent.iter().flat_map(|p| &p.tags) {
-            if matches!(key.as_str(), "building" | "building:colour" | "building:material" | "roof:colour" | "roof:material" | "amenity" | "parking") {
+            if matches!(key.as_str(), "building" | "building:colour" | "building:material" | "roof:colour" | "roof:material" | "amenity" | "parking" | "tower:type") {
                 tags.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
@@ -402,7 +400,10 @@ fn describe(inputs: &Inputs, v: &Volume, near: Option<f64>) -> Building {
     let base = if canopy && base == 0. { (total - rise - 0.35).max(HEADROOM.min(total - 0.2)) } else { base };
     rise = rise.min((total - base) * if church || roof == Roof::Pyramidal { 0.85 } else { 0.55 });
     let walls = matches!(usage, "chimney" | "silo" | "storage_tank" | "gasometer" | "cooling_tower" | "garages" | "garage" | "bell_tower" | "campanile" | "transformer_tower" | "bunker" | "shed");
-    let levels = if canopy || walls { 0. } else { v.levels().unwrap_or_else(|| ((total - base - rise) / storey).round().max(1.)) };
+    // A transmitter shaft is not a stack of three-metre storeys.
+    let transmitter = matches!(v.tag("tower:type"), Some("communication" | "communications" | "radio" | "television"))
+        || matches!(v.tag("man_made"), Some("mast" | "communications_tower"));
+    let levels = if canopy || walls || transmitter { 0. } else { v.levels().unwrap_or_else(|| ((total - base - rise) / storey).round().max(1.)) };
     let (wall_rgb, roof_rgb) = colours(v, usage, [south, sloped, church], country, photo, seed);
     Building {
         id: v.id, polygon: v.polygon.clone(), height: total, min_height: base, levels: levels.round() as u32, roof: if rise < 0.3 { Roof::Flat } else { roof },
@@ -610,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn modelled_arcade_keeps_its_ground_anchor() {
+    fn modelled_arcade_keeps_its_outline_above_the_passage() {
         let tags = [("building", "yes"), ("many_town:overlay", "1"), ("many_town:id", "arcade")];
         let street = Shape::from(Polygon::rectangle([P::new(6., -5.), P::new(12., 20.)]));
         let b = run(vec![
@@ -619,10 +620,23 @@ mod tests {
             feature(3, &[("building:part", "yes")], [10., 0., 10., 12.]),
             feature(4, &[("building:part", "yes"), ("min_height", "12")], [3., 2., 8., 8.]),
         ], street);
-        assert_eq!(b.len(), 1);
-        assert_eq!(b[0].min_height, 0.);
-        assert_eq!(b[0].polygon.area(), 240.);
-        assert_eq!(b[0].id, Id::new(Kind::OsmWay, 1));
+        assert!(b.iter().all(|v| v.id == Id::new(Kind::OsmWay, 1)));
+        let over = b.iter().filter(|v| v.polygon.contains(P::new(9., 6.))).collect::<Vec<_>>();
+        assert_eq!(over.len(), 1);
+        assert!(over[0].min_height >= HEADROOM);
+        assert_eq!(over[0].polygon.area(), 240.);
+        assert!(b.iter().any(|v| v.min_height == 0. && v.polygon.contains(P::new(3., 6.))));
+    }
+
+    #[test]
+    fn transmitter_parts_do_not_get_residential_windows() {
+        let b = run(vec![
+            feature(1, &[("man_made", "tower"), ("tower:type", "communication")], [0., 0., 12., 12.]),
+            feature(2, &[("building:part", "yes"), ("height", "55")], [0., 0., 12., 12.]),
+            feature(3, &[("building", "office"), ("height", "55")], [20., 0., 12., 12.]),
+        ], Shape::default());
+        assert_eq!(b.iter().find(|v| v.id.number() == 2).unwrap().levels, 0);
+        assert!(b.iter().find(|v| v.id.number() == 3).unwrap().levels > 0);
     }
 
     #[test]

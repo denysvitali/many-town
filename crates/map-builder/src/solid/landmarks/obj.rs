@@ -134,9 +134,12 @@ impl Geometry {
 
     /// Allow for eaves. At large complexes OSM may also include
     /// adjoining open areas such as the ends of a station concourse.
-    pub fn fits(&self, bounds: [P; 2]) -> Result<(), String> {
+    pub fn fits(&self, bounds: [P; 2], checked: bool) -> Result<(), String> {
         let model = self.bounds();
-        let tolerance = (0.12 * (model[1] - model[0]).max_element()).clamp(2., 20.);
+        let span = (model[1] - model[0]).max_element();
+        // A package has already passed the triangle/footprint overlap
+        // check. Allow projecting balconies and observation decks.
+        let tolerance = if checked { (0.16 * span).clamp(3.5, 20.) } else { (0.12 * span).clamp(2., 20.) };
         let [low, high] = [model[0] - bounds[0], model[1] - bounds[1]];
         let sides = [("west", -low.x), ("south", -low.y), ("east", high.x), ("north", high.y)];
         let (side, off) = sides.into_iter().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
@@ -160,6 +163,15 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_checked_outline_allows_a_projecting_tower_deck() {
+        let tower = Geometry::read("v -6 -6 55\nv 6 6 55\nv 0 0 187\nusemtl metal_aabbcc\nf 1 2 3").unwrap();
+        let base = [P::splat(-2.9), P::splat(2.9)];
+        assert!(tower.fits(base, true).is_ok());
+        assert!(tower.fits(base, false).is_err());
+        assert!(tower.fits(base.map(|p| p + 10.), true).is_err());
+    }
 
     #[test]
     fn a_tall_tower_still_fits_inside_the_unit_margin() {

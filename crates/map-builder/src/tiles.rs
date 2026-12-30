@@ -79,6 +79,7 @@ pub struct World<'a> {
     trams: Vec<Tram>,
     around: solid::Around<'a>,
     landings: Vec<solid::Landing>,
+    spans: Vec<solid::Span>,
     barriers: solid::Barriers<'a>,
     pub landmarks: Landmarks,
     pub pools: Pools,
@@ -285,7 +286,7 @@ impl<'a> World<'a> {
         solid::Gallery::roofs(&mut galleries, &roads.decks, &mut hoods);
         let banks = Banks { shore: shore::Banks::surveyed(inputs, roads, &environment.water), bridges: abutments };
         let landings = solid::Landing::collect(&around, &surface, |b| !landmarks.replaces(b));
-        Self { inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), around, landings }
+        Self { inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), around, landings, spans: solid::Span::collect(environment) }
     }
 
     fn local(&self, tile: TileId, surface: &Surface) -> Local {
@@ -302,7 +303,7 @@ impl<'a> World<'a> {
         self.cover(&mut meshes, &local, &surface, &self.covers[&tile], true);
         let cover = &self.covers[&tile];
         let walks = Rows::new(&Shape(cover.cuts.iter().map(|c| &c.1).chain([&cover.ground]).flat_map(|l| l[WALKS].2.0.iter().cloned()).collect()));
-        solid::retain(&mut meshes, &local, &surface, self.roads, &self.banks.bridges.beds, &self.landings, |p| if walks.contains(p) { RAISED } else { 0. });
+        solid::retain(&mut meshes, &local, &surface, self.roads, &self.banks.bridges.beds, &self.landings, &self.spans, |p| if walks.contains(p) { RAISED } else { 0. });
         self.banks.bridges.draw(&mut meshes, &local, &surface, self.roads);
         let area = local.shape();
         let pavement: Vec<_> = self.roads.decks.iter().zip(&self.hoods).zip(&self.galleries).map(|((deck, open), gallery)| {
@@ -1892,6 +1893,44 @@ mod tests {
                 let tip = contact.iter().flatten().find(|p| p.x.abs() < 0.001).expect("wire ends before the seam");
                 if let Some(other) = seam.replace(*tip) { assert!(tip.distance(other) < 0.01, "wire steps at {tip}"); }
             }
+        }
+    }
+
+    #[test]
+    fn street_walls_end_below_a_railway_that_crosses_the_cut() {
+        let mut town = map_core::fixture::town();
+        town.features.clear();
+        let t = &mut town.terrain;
+        for (i, h) in t.heights.iter_mut().enumerate() {
+            let x = t.origin.x + (i % t.columns) as f64 * t.step;
+            *h = if x.abs() < 6. { 400. } else { 406. };
+        }
+        let mut add = |id, tags: &[(&str, &str)], geometry| town.features.push(map_core::Feature {
+            id: map_core::Id::new(map_core::Kind::OsmWay, id), source: 0, evidence: map_core::Evidence::Mapped,
+            tags: tags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), geometry,
+        });
+        let line = |a: (u64, P), b: (u64, P)| Geometry::Line(vec![a, b]);
+        add(1, &[("highway", "primary"), ("lanes", "2"), ("width", "7"), ("sidewalk", "no")], line((1, P::new(0., -90.)), (2, P::new(0., 90.))));
+        add(2, &[("railway", "rail")], line((3, P::new(-90., 0.)), (4, P::new(-9., 0.))));
+        add(3, &[("railway", "rail"), ("bridge", "yes")], line((4, P::new(-9., 0.)), (5, P::new(9., 0.))));
+        add(4, &[("railway", "rail")], line((5, P::new(9., 0.)), (6, P::new(90., 0.))));
+        // As a model covers it: the tracks are gone and a footprint is left.
+        let mut model = town.clone();
+        model.features.retain(|f| f.id.number() == 1);
+        model.features.push(map_core::Feature {
+            id: map_core::Id::new(map_core::Kind::OsmWay, 9), tags: [("building".to_string(), map_environment::MODELLED_BRIDGE.to_string())].into(),
+            geometry: Geometry::Area(Polygon::rectangle([P::new(-9., -2.3), P::new(9., 2.3)])), ..model.features[0].clone()
+        });
+        let mut bare = model.clone();
+        bare.features.truncate(1);
+        // Without a bridge the walls and their parapets go on. Below one of
+        // ours they end at its underside, in a model only the parapet goes.
+        for (inputs, parapet, limit) in [(&bare, true, 408.), (&town, false, 405.5), (&model, false, 406.1)] {
+            let (.., tiles) = build(inputs);
+            let walls: Vec<_> = tiles.iter().flat_map(|t| &t.1).filter(|f| f.0 == Material::Concrete).flat_map(|f| f.1).filter(|p| p.x.abs() < 7.5).collect();
+            let high = |from: f64, to: f64| walls.iter().filter(|p| (from..to).contains(&p.y.abs())).map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
+            let (street, track) = (high(8., 60.), high(0., 1.8));
+            assert!(track < limit && (track > street - 0.3) == parapet, "walls up to {street} m along the street and {track} m at the tracks");
         }
     }
 

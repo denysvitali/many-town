@@ -29,6 +29,8 @@ pub const EDGE: f64 = 0.5;
 /// how far from the pavement it is looked for.
 const DROP: f64 = 1.2;
 const BESIDE: f64 = 3.;
+/// The terrain model spreads a wall over this width.
+const WALL: f64 = 2.;
 /// The steepest that ground beside a road just goes on.
 const SLOPE: f64 = 0.35;
 /// Not worth a wall, and how far a cut may go on until there.
@@ -460,7 +462,19 @@ impl Profile {
         let step = |i: usize, side: f64| {
             let (Some(edge), Some(far)) = (beside(i, side, 0.), beside(i, side, BESIDE)) else { return 0. };
             // A slope can just go on, unless the road was dug into it.
-            if self.cuts[i] > DROP / 3. || (far - edge).abs() > SLOPE * BESIDE && (far - edge) * (far - levels[i]) > 0. { far - levels[i] } else { 0. }
+            if self.cuts[i] > DROP / 3. || (far - edge).abs() > SLOPE * BESIDE && (far - edge) * (far - levels[i]) > 0. { return far - levels[i]; }
+            // With a track or a verge before it a wall is farther away. The
+            // shoulder would still take what is behind it down with the road.
+            let mut last = [edge, far];
+            let mut off = BESIDE;
+            while off < SHOULDER + WALL {
+                off += WALL / 2.;
+                let Some(next) = beside(i, side, off) else { break };
+                let (rise, step) = (next - last[0], next - levels[i]);
+                if off > BESIDE + WALL / 2. && rise.abs() > DROP && step.abs() > DROP && rise * step > 0. { return step; }
+                last = [last[1], next];
+            }
+            0.
         };
         let index = Nearby::new(self.samples.iter().map(|s| s.at));
         // Parallel carriageways or a street over a motorway portal
@@ -630,7 +644,7 @@ impl Profile {
         let (sunk, banks) = self.sunk(&levels);
         let mut ground = bare.clone();
         let mut sheet = Sheet::new(&ground);
-        self.press(&mut sheet, &ground, &levels, &sunk, |i| !sunk.apart[i]);
+        self.press(&mut sheet, &ground, &levels, &sunk, true, |i| !sunk.apart[i]);
         // Under a cut only the banks count.
         let mut holes = vec![false; ground.heights.len()];
         for (i, s) in self.samples.iter().enumerate().filter(|s| sunk.apart[s.0]) {
@@ -698,7 +712,7 @@ impl Profile {
             let mine = |i: usize| sunk.cut[i] == Some(id);
             let mut floor = ground.clone();
             let mut sheet = Sheet::new(&floor);
-            self.press(&mut sheet, &floor, &levels, &sunk, mine);
+            self.press(&mut sheet, &floor, &levels, &sunk, false, mine);
             sheet.lay(&mut floor);
             self.settle(&mut floor, &sheet, &levels, mine, &[], &[]);
             let mut heights: HashMap<_, _> = sheet.touched.iter().map(|&k| (k, floor.heights[k])).collect();
@@ -788,8 +802,9 @@ impl Profile {
         Shape::union(bands)
     }
 
-    /// Weighs the levels of some samples at the nodes around them.
-    fn press(&self, sheet: &mut Sheet, ground: &Ground, levels: &[f64], sunk: &Sunk, mine: impl Fn(usize) -> bool) {
+    /// Weighs the levels of some samples at the nodes around them, on `open`
+    /// ground or on the floor of a cut.
+    fn press(&self, sheet: &mut Sheet, ground: &Ground, levels: &[f64], sunk: &Sunk, open: bool, mine: impl Fn(usize) -> bool) {
         let mut visit = |at: P, half: f64, reach: f64, weight: f64, head: Option<(P, P)>, level: f64| {
             let m = self.frame.metre(at);
             ground.around(at, reach + (SHOULDER + FADE) * m, |i, d| {
@@ -802,6 +817,9 @@ impl Profile {
                         k *= (1. - beyond / 12.).max(0.).powi(2);
                     }
                 }
+                // Beyond the cells that carry the pavement a bank or a terrace
+                // has a level of its own.
+                if open && off * m > ground.step && (ground.heights[i] - level).abs() > DROP + SLOPE * off { return; }
                 sheet.add(i, k, level, off);
             });
         };

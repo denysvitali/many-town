@@ -105,7 +105,7 @@ pub fn runs(items: &[Item]) -> Vec<Run> {
         (small > 1 && large.checked_sub(small) == Some(1) && a == b && b != c).then_some((key, exit))
     }).collect();
     let mut out = vec![];
-    follow(&main, None, &spurs, &mut out);
+    follow(&main, None, Some(&links), &spurs, &mut out);
     for run in out.iter_mut().filter(|run| !run.ramp && run.kind == Structure::Tunnel) {
         for (i, id) in [run.stations[0].0, run.stations.last().unwrap().0].into_iter().enumerate() {
             if !two_way.contains(&id) { continue; }
@@ -115,7 +115,7 @@ pub fn runs(items: &[Item]) -> Vec<Run> {
             }
         }
     }
-    follow(&links, Some(&main), &BTreeMap::new(), &mut out);
+    follow(&links, Some(&main), None, &BTreeMap::new(), &mut out);
     out.sort_by_key(|run| run.ramp);
     out
 }
@@ -157,7 +157,41 @@ fn twin_portals(id: u64, main: &Graph, links: &Graph, directions: &BTreeSet<(u64
     Some([a, b, c, d])
 }
 
-fn follow(graph: &Graph, main: Option<&Graph>, spurs: &BTreeMap<Vertex, u64>, out: &mut Vec<Run>) {
+/// The rest of a bridge whose mainline ends in mid-air, where it goes on as
+/// ramps: the nodes after `id` on the shortest way along them to a bank. The
+/// terrain below such a place is a valley or a river, not an abutment.
+fn to_bank(id: u64, main: &Graph, links: &Graph) -> Vec<u64> {
+    let key = |n| (Structure::Bridge, n);
+    let Some((origin, _)) = links.get(&key(id)) else { return vec![] };
+    let frame = Frame::new(TileId::containing(origin[0].to_radians(), origin[1].to_radians(), UNIT));
+    let at = |n: u64| links.get(&key(n)).map(|(p, _)| frame.project(p[0], p[1]));
+    // By millimetres, then by ID, so that every region finds the same way.
+    let mut queue = BTreeSet::from([(0u64, id)]);
+    let mut from = BTreeMap::from([(id, (0u64, id))]);
+    while let Some((far, here)) = queue.pop_first() {
+        if from[&here].0 < far { continue; }
+        let next = &links[&key(here)].1;
+        if here != id && next.len() == 1 && !main.contains_key(&key(here)) {
+            let mut nodes = vec![here];
+            while let Some(&(_, back)) = from.get(nodes.last().unwrap()).filter(|f| f.1 != id) { nodes.push(back); }
+            nodes.reverse();
+            return nodes;
+        }
+        for &n in next {
+            // Another mainline has banks of its own.
+            if main.contains_key(&key(n)) { continue; }
+            let (Some(p), Some(q)) = (at(here), at(n)) else { continue };
+            let far = far + (p.distance(q) * 1e3) as u64;
+            if from.get(&n).is_none_or(|f| far < f.0) {
+                from.insert(n, (far, here));
+                queue.insert((far, n));
+            }
+        }
+    }
+    vec![]
+}
+
+fn follow(graph: &Graph, main: Option<&Graph>, ramps: Option<&Graph>, spurs: &BTreeMap<Vertex, u64>, out: &mut Vec<Run>) {
     let attached = |v| main.is_some_and(|g| g.contains_key(&v));
     let mut used = BTreeSet::new();
     for (&(kind, start), (_, links)) in graph {
@@ -172,7 +206,13 @@ fn follow(graph: &Graph, main: Option<&Graph>, spurs: &BTreeMap<Vertex, u64>, ou
                 let (_, neighbours) = &graph[&(kind, here)];
                 let spur = spurs.get(&(kind, here)).copied();
                 if neighbours.len() == 1 || attached((kind, here)) || spur == Some(previous) {
-                    if let Some(run) = Run::new(graph, kind, &nodes, main.is_some() || spur.is_some()) { out.push(run); }
+                    let place = |id: u64| graph.get(&(kind, id)).or_else(|| ramps?.get(&(kind, id))).unwrap().0;
+                    if let Some(ramps) = ramps.filter(|_| kind == Structure::Bridge && spur.is_none()) {
+                        let lead = to_bank(start, graph, ramps);
+                        nodes.extend(to_bank(here, graph, ramps));
+                        nodes.splice(0..0, lead.into_iter().rev());
+                    }
+                    if let Some(run) = Run::new(place, kind, &nodes, main.is_some() || spur.is_some()) { out.push(run); }
                     break;
                 }
                 // Unknown height at an ambiguous underground fork.
@@ -184,15 +224,15 @@ fn follow(graph: &Graph, main: Option<&Graph>, spurs: &BTreeMap<Vertex, u64>, ou
 }
 
 impl Run {
-    fn new(graph: &Graph, kind: Structure, nodes: &[u64], ramp: bool) -> Option<Self> {
-        let (place, _) = &graph[&(kind, nodes[0])];
-        let frame = Frame::new(TileId::containing(place[0].to_radians(), place[1].to_radians(), UNIT));
+    fn new(place: impl Fn(u64) -> Place, kind: Structure, nodes: &[u64], ramp: bool) -> Option<Self> {
+        let first = place(nodes[0]);
+        let frame = Frame::new(TileId::containing(first[0].to_radians(), first[1].to_radians(), UNIT));
         let mut line = vec![];
         let mut stations = vec![];
         let mut length = 0.;
         for &id in nodes {
-            let ([lat, lon], _) = &graph[&(kind, id)];
-            let p = frame.project(*lat, *lon);
+            let [lat, lon] = place(id);
+            let p = frame.project(lat, lon);
             if let Some(&q) = line.last() { length += p.distance(q); }
             stations.push((id, length));
             line.push(p);
@@ -347,6 +387,33 @@ mod tests {
         assert_eq!(heights[&(Structure::Bridge, 1)], 419.3);
         assert_eq!(heights[&(Structure::Bridge, 4)], 425.);
         assert!(heights.keys().all(|k| k.0 == Structure::Bridge));
+    }
+
+    #[test]
+    fn a_viaduct_that_goes_on_as_a_ramp_keeps_its_height_over_the_river() {
+        let bridge = |from, to, class| {
+            let mut w = way(from, to, class);
+            w.tags.remove("tunnel");
+            w.tags.insert("bridge".into(), "yes".into());
+            w
+        };
+        // The mainline ends over the river at 5, whose bed is at 414 m. One
+        // ramp goes on to a bank at 8 and another, longer one to 12.
+        let ways = [bridge(1, 5, "motorway"), bridge(5, 8, "motorway_link"), bridge(5, 12, "motorway_link")];
+        for ways in [ways.to_vec(), ways.iter().rev().cloned().collect()] {
+            let runs = runs(&ways);
+            let main = runs.iter().find(|r| !r.ramp).unwrap();
+            let mut nodes: Vec<_> = main.stations.iter().map(|s| s.0).collect();
+            nodes.sort_unstable();
+            assert_eq!(nodes, [1, 5, 8]);
+            let mut heights = BTreeMap::new();
+            // Banks at 427 and 420 m.
+            let banks = if main.stations[0].0 == 1 { [427., 420.] } else { [420., 427.] };
+            main.heights(&banks.map(|h| [h; 4]).concat(), &mut heights);
+            assert!((heights[&(Structure::Bridge, 5)] - 423.).abs() < 0.01, "{heights:?}");
+            // The ramps then start from there.
+            assert_eq!(runs.iter().filter(|r| r.ramp && r.stations.iter().any(|s| s.0 == 5)).count(), 2);
+        }
     }
 
     #[test]

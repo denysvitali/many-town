@@ -6,6 +6,7 @@
 //! and choices from hashes of ids and lattice cells. Nothing is counted across
 //! a unit.
 mod buildings;
+pub use buildings::MODEL as MODELLED_BRIDGE;
 mod crowd;
 mod edges;
 mod fixtures;
@@ -17,6 +18,7 @@ mod lamps;
 mod land;
 mod piers;
 mod plants;
+mod rail;
 mod street;
 mod tags;
 mod terraces;
@@ -83,6 +85,9 @@ fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, pain
     barriers.extend(dividers);
     let (mut platforms, strips) = edges::build(&site, &mut props, &mut barriers);
     platforms.extend(booths);
+    rail::bridges(&site, &mut platforms, &mut notes);
+    rail::beds(&site, &mut platforms);
+    let raised = rail::platforms(&site, &platforms);
     let mut crowd = Crowd::new(props);
     fixtures::mapped(&site, &mut crowd);
     let mut props = crowd.all;
@@ -94,6 +99,11 @@ fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, pain
     fixtures::pits(&site, &Segments::of(frame, &strips), &mut crowd);
     fixtures::streets(&site, &mut crowd);
     forecourt::build(&site, &crowd, &barriers, &mut platforms);
+    // Whatever waits on a platform stands on top of it.
+    for p in crowd.all.iter_mut().filter(|p| p.foot.is_none()) {
+        p.foot = raised.iter().find(|r| map_core::geom::overlaps(r.polygon.bounds(), [p.at; 2]) && r.polygon.contains(p.at)).map(|r| r.top);
+    }
+    platforms.extend(raised);
     let half = P::splat(site.half);
     let background = land::unmapped(&site);
     let mut layers = vec![(map_core::Material::Paving, strips)];

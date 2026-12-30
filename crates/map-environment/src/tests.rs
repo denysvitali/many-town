@@ -707,6 +707,105 @@ fn two_tracks_share_one_railway_span_over_water() {
     assert!(build_town(&inputs, 0.).1.platforms.is_empty());
 }
 
+/// A street 6 m below an embankment with two tracks and a platform.
+fn station(rise: f64) -> Inputs {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    let t = &mut inputs.terrain;
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        let p = t.origin + P::new((i % t.columns) as f64, (i / t.columns) as f64) * t.step;
+        *h = if p.x.abs() < 9. { 400. } else { 406. + rise * p.x.signum() / 2. } as f32;
+    }
+    add(&mut inputs, 1, &[("highway", "primary"), ("lanes", "2")], Geometry::Line(vec![(1, P::new(0., -90.)), (2, P::new(0., 90.))]));
+    for (k, y) in [(0, -2.), (1, 2.)] {
+        let node = |i: u64, x: f64| (10 + 10 * k + i, P::new(x, y));
+        // The bridge is mapped in two ways, one of them backwards.
+        for (id, tags, line) in [
+            (0, &[("railway", "rail")][..], vec![node(1, -90.), node(2, -13.)]),
+            (1, &[("railway", "rail"), ("bridge", "yes"), ("layer", "1")], vec![node(3, 1.), node(2, -13.)]),
+            (2, &[("railway", "rail"), ("bridge", "yes"), ("layer", "1")], vec![node(3, 1.), node(4, 13.)]),
+            (3, &[("railway", "rail")], vec![node(4, 13.), node(5, 90.)]),
+        ] { add(&mut inputs, 100 + 10 * k + id, tags, Geometry::Line(line)); }
+    }
+    add(&mut inputs, 200, &[("railway", "platform"), ("public_transport", "platform")], area(-60., 3., 90., 4.));
+    inputs
+}
+
+#[test]
+fn a_railway_crosses_a_street_on_a_bridge_with_or_without_an_outline() {
+    for (outline, rise) in [(false, 0.), (true, 0.), (true, 0.6), (false, 0.6)] {
+        let mut inputs = station(rise);
+        if outline { add(&mut inputs, 300, &[("man_made", "bridge"), ("layer", "1")], area(-13., -5., 26., 10.)); }
+        let (_, env) = build_town(&inputs, 0.);
+        let on = |material, p: P| env.platforms.iter().filter(move |s| s.material == material && s.polygon.contains(p)).collect::<Vec<_>>();
+        for y in [-2., 2.] {
+            let mut last = None;
+            for x in -12..=12 {
+                let [deck] = on(Material::Ballast, P::new(f64::from(x) + 0.03, y))[..] else { panic!("no single deck at {x}, {y}") };
+                let wanted = 406.04 + rise * (f64::from(x) / 26.);
+                assert!((deck.top - wanted).abs() < 0.12, "{x}: {} instead of {wanted}", deck.top);
+                assert!(deck.bottom > 404.2, "a truck fits below: {}", deck.bottom);
+                assert!(last.is_none_or(|l: f64| (deck.top - l).abs() < 0.09), "a step at {x}");
+                last = Some(deck.top);
+            }
+            let rail = on(Material::Rail, P::new(0.03, y + 0.7175));
+            assert!(rail.len() == 1 && rail[0].bottom == on(Material::Ballast, P::new(0.03, y))[0].top);
+        }
+        assert_eq!(on(Material::Ballast, P::new(0., 5.5)).len(), 0);
+    }
+}
+
+#[test]
+fn tracks_on_a_narrow_embankment_keep_their_surveyed_height() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    // Between two columns of the grid. The survey is finer than that.
+    let grid = Ground::new(&inputs.frame, &inputs.terrain);
+    let middle = grid.origin.x.rem_euclid(grid.step) + grid.step / 2.;
+    let columns = 800;
+    let heights = (0..columns * columns).map(|i| if ((i % columns) as f64 * 2. - 800. - middle).abs() < 3. { 406. } else { 400. }).collect();
+    inputs.terrain = Terrain { origin: P::splat(-800.), step: 2., columns, heights };
+    add(&mut inputs, 1, &[("railway", "rail")], Geometry::Line(vec![(1, P::new(middle, -80.)), (2, P::new(middle, 80.))]));
+    // One that lies on flat ground needs nothing.
+    add(&mut inputs, 2, &[("railway", "rail")], Geometry::Line(vec![(3, P::new(60., -80.)), (4, P::new(60., 80.))]));
+    let (_, env) = build_town(&inputs, 0.);
+    for y in -38..=38 {
+        let p = P::new(middle + 0.03, f64::from(y) * 2. + 0.3);
+        let bed: Vec<_> = env.platforms.iter().filter(|b| b.material == Material::Ballast && b.polygon.contains(p)).collect();
+        assert!(bed.len() == 1 && (bed[0].top - 406.04).abs() < 0.05, "{p}: {:?}", bed.iter().map(|b| b.top).collect::<Vec<_>>());
+        assert!(env.platforms.iter().any(|r| r.material == Material::Rail && r.polygon.contains(p + P::X * 0.6875)));
+    }
+    assert!(!env.platforms.iter().any(|b| b.id == Id::new(Kind::OsmWay, 2)));
+}
+
+#[test]
+fn a_railway_without_room_for_a_street_below_is_left_out_and_reported() {
+    let mut inputs = station(0.);
+    inputs.terrain.heights.iter_mut().for_each(|h| *h = h.min(401.5));
+    let (_, env) = build_town(&inputs, 0.);
+    assert!(!env.platforms.iter().any(|p| p.material == Material::Ballast));
+    assert!(env.notes.iter().any(|n| n.stage == "rail"));
+}
+
+#[test]
+fn a_platform_stands_above_the_rails_and_clear_of_the_trains() {
+    let mut inputs = station(0.);
+    // A bus stop on the street, and one at a tram, stay as they are.
+    add(&mut inputs, 201, &[("public_transport", "platform"), ("highway", "platform")], area(9., -60., 2., 15.));
+    let (_, env) = build_town(&inputs, 0.);
+    let of = |id| env.platforms.iter().filter(move |p| p.id == Id::new(Kind::OsmWay, id)).collect::<Vec<_>>();
+    let raised = of(200);
+    assert!(!raised.is_empty() && of(201).is_empty());
+    for p in &raised {
+        assert!((p.top - 406.55).abs() < 0.1, "{}", p.top);
+        assert!(p.polygon.rings[0].iter().all(|q| q.y > 3.55), "too close to the track");
+        // Down to the ground, but not onto the street.
+        assert!(p.bottom > 405. || p.polygon.bounds()[0].x.abs() > 9., "{}", p.bottom);
+    }
+    let area: f64 = raised.iter().map(|p| p.polygon.area()).sum();
+    assert!((area - 90. * 3.4).abs() < 12., "{area}");
+}
+
 #[test]
 fn a_separate_footbridge_needs_a_matching_span_over_water() {
     let mut inputs = fixture::town();

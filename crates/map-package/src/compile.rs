@@ -245,10 +245,14 @@ pub fn plan_world(
                     let wid = next_synth_way;
                     next_synth_way += 1;
                     let ring = feat.outline.clone().unwrap_or_else(|| bbox_ring_for_model(model));
+                    // What isn't a house may span a street or stand at the edge of its cut. The
+                    // street stays open below it, and its walls get no parapet there.
+                    let level = matches!(model.base, ModelBase::SeaLevel { .. });
+                    let footprint = if feat.kind != "building" && level { "modelled_bridge" } else { "yes" };
                     add_subdivided_way(
                         wid,
                         &ring,
-                        vec![("building".into(), "yes".into()), ("many_town:id".into(), feat.id.clone())],
+                        vec![("building".into(), footprint.into()), ("many_town:id".into(), feat.id.clone())],
                         &mut next_synth_node,
                         &mut pbf_nodes,
                         &mut pbf_ways,

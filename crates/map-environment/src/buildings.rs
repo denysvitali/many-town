@@ -110,8 +110,12 @@ fn is_house(usage: &str) -> bool {
     matches!(usage, "house" | "detached" | "semidetached_house" | "bungalow" | "villa" | "cabin" | "farm" | "terrace")
 }
 
+/// `building=` of the footprint under a model of a bridge (`many-town plan`).
+/// OpenStreetMap's own `building=bridge` is no building.
+pub const MODEL: &str = "modelled_bridge";
+
 fn is_canopy(usage: &str) -> bool {
-    matches!(usage, "roof" | "carport" | "canopy")
+    matches!(usage, "roof" | "carport" | "canopy" | MODEL)
 }
 
 fn is_small(usage: &str) -> bool {
@@ -527,6 +531,11 @@ pub(super) fn thick(shape: Shape) -> Vec<Polygon> {
 /// the road plainly runs through, else a wall moved back.
 fn clear(b: Building, passages: &[Passage], asphalt: &Segments, blocks: &Blocks, out: &mut Vec<Building>, notes: &mut Vec<Note>) {
     let reach = b.polygon.bounds();
+    // The footprint of a bridge's model: it stands above the street, whole.
+    if b.usage == MODEL {
+        let min_height = b.min_height.max(HEADROOM);
+        return out.push(Building { min_height, height: b.height.max(min_height + 0.5), ..b });
+    }
     if b.min_height >= HEADROOM { return out.push(b); }
     let gates: Vec<&Passage> = passages.iter().filter(|p| overlaps(p.bounds, reach)).collect();
     let close = asphalt.contains(interior(&b.polygon)) || b.polygon.rings.iter().any(|r| (0..r.len()).any(|i| {

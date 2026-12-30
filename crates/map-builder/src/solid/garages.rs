@@ -594,7 +594,7 @@ mod tests {
         assert!(!local.owns(buildings[0].polygon.centroid()));
         let [x, y, z] = local.at(end, 402.);
         let mut meshes = Meshes::new();
-        crate::solid::retain(&mut meshes, &local, &surface, &roads, &[], &landings, |_| 0.);
+        crate::solid::retain(&mut meshes, &local, &surface, &roads, &[], &landings, &[], |_| 0.);
         let concrete = meshes.remove(&(Material::Concrete as i32)).unwrap();
         let coping = |x| concrete.height_at(&local, P::new(x, 9.9));
         for x in [17.8, 22.2] { assert!(coping(x).unwrap() > 402.8); }

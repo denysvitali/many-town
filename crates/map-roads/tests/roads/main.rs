@@ -893,6 +893,37 @@ fn a_ramp_and_the_quay_it_leaves_have_surfaces_of_their_own() {
     }
 }
 
+/// A railway on an embankment runs beside a sunken street, with a tram track
+/// or a verge between the pavement and the wall.
+#[test]
+fn an_embankment_keeps_its_height_however_far_its_wall_is_from_the_street() {
+    let mut off = vec![];
+    for wall in [6.5, 7.5, 8.5, 9.5, 11., 13., 16.] {
+        for (high, name) in [(405., "above"), (395., "below")] {
+            let mut place = Place::new(flat);
+            place.way("highway=primary lanes=2 width=8", &[[-150., 0.], [150., 0.]]);
+            let mut inputs = place.inputs_for(frame());
+            let Terrain { origin, step, columns, heights } = &mut inputs.terrain;
+            for (i, h) in heights.iter_mut().enumerate() {
+                let y = origin.y + (i / *columns) as f64 * *step;
+                if y > wall && y < wall + 12. { *h = high as f32; }
+            }
+            let (_, ground) = map_roads::build(&inputs);
+            for x in (-60..=60).step_by(4) {
+                let x = f64::from(x);
+                for y in [-3.6, 0., 3.6] {
+                    let h = ground.floor(P::new(x, y));
+                    if (h - 400.).abs() > 0.15 { off.push(format!("wall {wall} {name}: the street at {x}, {y} is {h:.2}")); }
+                }
+                // The middle of the bank, more than a cell from either wall.
+                let h = ground.at(P::new(x, wall + 6.));
+                if (h - high).abs() > 0.6 { off.push(format!("wall {wall} {name}: the bank at {x} is {h:.2}")); }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{} places\n{}", off.len(), off.iter().step_by(7).cloned().collect::<Vec<_>>().join("\n"));
+}
+
 /// Slopes of 60 % and more, terraces, and a gorge along the edge between two
 /// rows of tiles, where a metre isn't quite the same on both sides.
 #[test]

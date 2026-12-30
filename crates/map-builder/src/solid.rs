@@ -488,7 +488,8 @@ fn split(cuts: &mut Vec<P>, start: P, p: P) {
 
 /// What a wall keeps back: beyond it, the ground or another cut. `raised` says
 /// how high the paving at a place is above either.
-pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roads, beds: &[BridgeBed], landings: &[Landing], raised: impl Fn(P) -> f64) {
+#[expect(clippy::too_many_arguments)]
+pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roads, beds: &[BridgeBed], landings: &[Landing], spans: &[Span], raised: impl Fn(P) -> f64) {
     let ground = surface.ground;
     let area = [local.rim[0] - 1., local.rim[1] + 1.];
     let decks: Vec<&Deck> = roads.decks.iter().filter(|d| geom::overlaps(d.outline.bounds(), area)).collect();
@@ -563,7 +564,9 @@ pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roa
                             floor[k] < road + 1. && floor[k].max(high[k]) + PARAPET > road - SLAB
                         })
                     }).map(|c| c.0).min_by(|a, b| a.height(middle).total_cmp(&b.height(middle)));
-                    let landing = overhead.is_some() || bridges.iter().any(|(d, end)| geom::project(end, middle).1 < 1.3 && level(d))
+                    // A railway above the street: the wall ends below it.
+                    let span = spans.iter().filter(|s| geom::overlaps(s.polygon.bounds(), [middle; 2]) && floor[0].min(floor[1]) < s.under.max(high[0].min(high[1])) && s.polygon.contains(middle)).map(|s| s.under).reduce(f64::min);
+                    let landing = overhead.is_some() || span.is_some() || bridges.iter().any(|(d, end)| geom::project(end, middle).1 < 1.3 && level(d))
                         || step < 0. && other.is_none() && landings.iter().any(|l| l.joins(middle, out, cut.at(ground, middle)));
                     // A wing wall can follow a high bank below the deck.
                     // The entire panel must have room behind the cut.
@@ -587,6 +590,8 @@ pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roa
                     if step > 0. {
                         let high = [0, 1].map(|k| {
                             let h = overhead.map_or(high[k], |d| high[k].min(bank_limit(d, w[k])));
+                            // Not lower than the slab is thick: a bed or a platform stands on the ground.
+                            let h = span.map_or(h, |under| h.min(under.max(h - SLAB)));
                             h + theirs
                         });
                         wall(concrete, local, [w[1], w[0]], [low[1], low[0]], [high[1].max(low[1]) + lip[1], high[0].max(low[0]) + lip[0]], 0);
@@ -601,6 +606,23 @@ pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roa
                 }
             }
         }
+    }
+}
+
+/// What passes over a street but isn't a road, down to its underside.
+pub struct Span {
+    pub polygon: map_core::Polygon,
+    pub under: f64,
+}
+
+impl Span {
+    pub fn collect(environment: &map_core::Environment) -> Vec<Self> {
+        // Steps and other small blocks aren't in the way.
+        let rails = environment.platforms.iter().filter(|p| p.piles.is_none() && (p.material == Material::Ballast || p.material == Material::Concrete && p.top - p.bottom > 0.5 && p.polygon.area() > 6.))
+            .map(|p| Self { polygon: p.polygon.clone(), under: p.bottom });
+        // A model's own underside isn't known here. It covers the wall, not a parapet on it.
+        let models = environment.buildings.iter().filter(|b| b.usage == map_environment::MODELLED_BRIDGE).map(|b| Self { polygon: b.polygon.clone(), under: f64::INFINITY });
+        rails.chain(models).collect()
     }
 }
 
@@ -1273,7 +1295,7 @@ mod tests {
         let surface = Surface { ground: &ground, stride: 1 };
         for inside in [false, true] {
             let mut meshes = Meshes::new();
-            retain(&mut meshes, &local, &surface, &Roads::default(), &[], &[], |p| if (p.x > 60.) == inside { map_core::RAISED } else { 0. });
+            retain(&mut meshes, &local, &surface, &Roads::default(), &[], &[], &[], |p| if (p.x > 60.) == inside { map_core::RAISED } else { 0. });
             let kerb = meshes.remove(&(Material::Kerb as i32)).unwrap().finish();
             let mut length = 0;
             for t in kerb.indices.chunks_exact(3) {
@@ -1298,7 +1320,7 @@ mod tests {
         let deck = Deck { structure: Structure::Bridge, layer: 1, heights: vec![2.; 2], asphalt: outline.clone(), outline, line, roads: vec![], bore: Bore::STREET };
         let roads = Roads { decks: vec![deck], ..Default::default() };
         let mut meshes = Meshes::new();
-        retain(&mut meshes, &local, &surface, &roads, &[], &[], |_| 0.);
+        retain(&mut meshes, &local, &surface, &roads, &[], &[], &[], |_| 0.);
         let wall = meshes.remove(&(Material::Concrete as i32)).unwrap().finish();
         // Across the road there is only the supporting wall. The side
         // parapets still rise above the approach.

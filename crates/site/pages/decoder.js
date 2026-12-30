@@ -5,13 +5,18 @@ import start, { decode } from "./page.js";
 const ready = start();
 // An error event tells the page to do without. A rejection wouldn't reach it.
 ready.catch(reportError);
-onmessage = async ({ data }) => {
-  await ready;
+self.onmessage = async ({ data }) => {
+  try {
+    await ready;
+  } catch (error) {
+    reportError(error);
+    return;
+  }
   let tile = new Uint8Array();
   try {
     tile = decode(data);
   } catch (error) {
     console.warn("A map tile could not be read", error);
   }
-  postMessage(tile, { transfer: [tile.buffer] });
+  self.postMessage(tile, [tile.buffer]);
 };

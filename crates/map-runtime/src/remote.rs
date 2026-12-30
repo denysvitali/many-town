@@ -95,6 +95,8 @@ mod page {
 
     /// Bytes to copy at once.
     const PART: usize = 256 << 10;
+    /// If the worker stays silent for this long with queued work, fall back inline.
+    const STALL_MS: f64 = 12_000.;
 
     /// The page's end.
     pub struct Remote {
@@ -102,6 +104,8 @@ mod page {
         trim: bool,
         /// Asked and not answered, in order. Kept in case the worker breaks.
         jobs: VecDeque<Job>,
+        /// When the oldest unanswered job was pushed, on `clock()`.
+        since: Option<f64>,
         inbox: Rc<RefCell<Inbox>>,
         /// The part of the first answer that is here.
         part: Vec<u8>,
@@ -119,13 +123,16 @@ mod page {
             ];
             worker.set_onmessage(Some(heard[0].as_ref().unchecked_ref()));
             worker.set_onerror(Some(heard[1].as_ref().unchecked_ref()));
-            Self { worker, trim, jobs: VecDeque::new(), inbox, part: vec![], _heard: heard }
+            Self { worker, trim, jobs: VecDeque::new(), since: None, inbox, part: vec![], _heard: heard }
         }
 
         pub fn push(&mut self, job: Job) {
             let message = Uint8Array::from(&request(&job, self.trim)[..]);
             if self.worker.post_message_with_transfer(&message, &Array::of1(&message.buffer())).is_err() {
                 self.inbox.borrow_mut().broken = true;
+            }
+            if self.jobs.is_empty() {
+                self.since = Some(crate::clock());
             }
             self.jobs.push_back(job);
         }
@@ -150,13 +157,21 @@ mod page {
                 // browsers without transfer() leave them to it.
                 let _ = answer.buffer().transfer_with_length(0);
             }
-            Some((self.jobs.pop_front()?.what, std::mem::take(&mut self.part)))
+            let job = self.jobs.pop_front()?;
+            self.since = (!self.jobs.is_empty()).then(crate::clock);
+            Some((job.what, std::mem::take(&mut self.part)))
         }
 
         /// The jobs left over, if the worker is no use.
         pub fn broken(&mut self) -> Option<VecDeque<Job>> {
-            let inbox = self.inbox.borrow();
-            (inbox.broken && inbox.answers.is_empty()).then(|| std::mem::take(&mut self.jobs))
+            let mut inbox = self.inbox.borrow_mut();
+            if !inbox.broken && inbox.answers.is_empty() && self.since.is_some_and(|s| crate::clock() - s > STALL_MS) {
+                inbox.broken = true;
+            }
+            (inbox.broken && inbox.answers.is_empty()).then(|| {
+                self.since = None;
+                std::mem::take(&mut self.jobs)
+            })
         }
     }
 

@@ -109,6 +109,8 @@ footer { padding:28px 0 48px; border-top:1px solid var(--line); color:var(--soft
 .live #where { display:none; }
 #gallery .note { margin-top:10px; font-size:13px; }
 #gallery h3 { margin-top:36px; }
+.town-groups { display:grid; gap:18px; margin-top:12px; }
+.town-group h4 { margin:0 0 8px; font-size:14px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:var(--soft); }
 .towns { display:flex; flex-wrap:wrap; gap:6px 28px; margin:0; padding:0; list-style:none; }
 .towns li + li { margin:0; }
 .towns li > a:first-child { font-weight:700; }
@@ -186,6 +188,28 @@ button.bar { background:#101b28e0; color:#fff; }
 #go { top:12px; right:12px; display:flex; gap:5px; padding:5px; }
 #go input { width:170px; }
 #go select { max-width:130px; }
+#picker { width:min(620px,100vw - 24px); max-width:none; max-height:min(76vh,680px); padding:0; border:1px solid #ffffff24; border-radius:16px; background:#101b28f5; color:#f4f9ff; font:500 15px/1.4 Overpass,system-ui,sans-serif; overflow:hidden; }
+#picker[open] { display:flex; flex-direction:column; }
+#picker::backdrop { background:#08111b99; }
+.picker-head { display:flex; align-items:center; justify-content:space-between; padding:14px 18px 8px; }
+.picker-head h2 { margin:0; font-size:20px; font-weight:750; }
+#close-picker { width:36px; height:36px; padding:2px 0 0; border:0; border-radius:50%; background:#ffffff18; color:#fff; font-size:22px; line-height:1; cursor:pointer; }
+#close-picker:hover { background:#ffffff30; }
+#countries { display:flex; flex-wrap:wrap; gap:6px; padding:0 18px 10px; }
+#countries button { min-height:34px; padding:4px 12px 2px; border:0; border-radius:999px; background:#ffffff16; color:#dbe7f3; font:600 14px/1.3 Overpass,system-ui,sans-serif; cursor:pointer; }
+#countries button:hover { background:#ffffff28; }
+#countries button[aria-pressed=true] { background:#1a67c4; color:#fff; }
+#place-search { margin:0 18px 12px; min-height:40px; padding:4px 12px 2px; border:1px solid #ffffff26; border-radius:9px; background:#ffffff12; color:#fff; font:inherit; }
+#place-search::placeholder { color:#9fb3c6; }
+#place-list { flex:1; overflow:auto; padding:0 18px 18px; }
+#place-list h3 { margin:14px 0 8px; font-size:13px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:#9ad4ff; }
+#place-list h3:first-child { margin-top:2px; }
+.place-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:8px; }
+.place-item { display:flex; flex-direction:column; align-items:flex-start; gap:2px; width:100%; padding:10px 12px 8px; border:1px solid #ffffff16; border-radius:10px; background:#ffffff0d; color:#fff; text-align:left; font:inherit; cursor:pointer; }
+.place-item:hover { background:#1a67c440; border-color:#8cc0ff80; }
+.place-item strong { font-size:15px; font-weight:700; line-height:1.25; }
+.place-item span { font-size:12px; color:#b3c5d6; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+.place-empty { margin:16px 0; color:#9fb3c6; text-align:center; }
 #where { position:fixed; z-index:0; right:clamp(20px,4vw,56px); bottom:34px; padding:7px 12px 4px; border-radius:8px; background:#101b28b8; color:#fff; font-size:14px; line-height:1.4; font-variant-numeric:tabular-nums; }
 .exploring #where { right:auto; left:12px; z-index:2; }
 #where:empty { display:none; }
@@ -224,6 +248,13 @@ body:not(.exploring) #message { display:none; }
   #go .touch { display:grid; grid-column:1/-1; grid-template-columns:auto 1fr; gap:4px 14px; margin:6px 2px 0; font-size:14px; }
   #go dt { margin:0; color:#9ad4ff; font-weight:500; }
   #go dd { color:inherit; }
+  #picker { width:calc(100vw - 16px); max-height:82dvh; border-radius:18px; }
+  #countries { flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+  #countries::-webkit-scrollbar { display:none; }
+  #countries button { flex:0 0 auto; min-height:40px; padding:6px 14px 4px; font-size:15px; }
+  #place-search { min-height:46px; font-size:16px; }
+  .place-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .place-item { min-height:54px; padding:10px 11px 8px; }
   #message { top:64px; transform:translateX(-50%); font-size:16px; text-align:center; }
 }
 @media (pointer:coarse) {

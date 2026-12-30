@@ -5,7 +5,9 @@
 //! browser never mixes two versions. `content.rs` has the places and objects.
 mod content;
 
-use content::{escape, fill, filter_live, options, Coverage, Object};
+use content::{
+    escape, fill, filter_live, options, place_options_by_country, places_json, towns_by_country, Coverage, Object,
+};
 use map_format::object::snapshot_id;
 use map_format::proto::{Channel, Snapshot};
 use map_format::{Message, FORMAT};
@@ -63,6 +65,7 @@ fn main() -> Result<()> {
     empty(&dist)?;
     fs::rename(&assets, dist.join(&folder))?;
 
+    let picker_json = places_json(&places, &objects);
     // `up` leads from a page to the first folder.
     let page = |template: &str, up: &str, start: &str, more: &[(&str, String)]| -> Result<String> {
         let mut values = vec![
@@ -71,6 +74,7 @@ fn main() -> Result<()> {
             ("start", start.to_owned()),
             ("count", objects.len().to_string()),
             ("assets", format!("{up}{folder}/")),
+            ("places_json", picker_json.clone()),
         ];
         values.extend(more.iter().cloned());
         fill(&read(template)?.replace("{{map}}", &read("map.html")?), &values)
@@ -83,12 +87,13 @@ fn main() -> Result<()> {
         .collect();
     let home = [
         ("tiles", places.iter().flat_map(|p| p.scenes.iter().map(|s| s.tile(p, &assets))).collect()),
-        ("towns", places.iter().map(|p| p.entry(&objects)).collect()),
+        ("towns", towns_by_country(&places, &objects)),
         ("few", few),
         ("options", options(&places, &objects)),
         ("prompt", escape(&join_prompt)),
     ];
-    let start = &places.first().ok_or("places.json is empty")?.start;
+    let start =
+        &places.iter().find(|p| p.id == "zurich").or_else(|| places.first()).ok_or("places.json is empty")?.start;
     fs::write(dist.join("index.html"), page("index.html", "", start, &home)?)?;
     for place in &places {
         let values = [
@@ -102,13 +107,7 @@ fn main() -> Result<()> {
     }
     let assets = format!("../{folder}/");
     let list = [
-        (
-            "places",
-            places
-                .iter()
-                .map(|p| format!("<option value=\"{}\">{}</option>", escape(&p.id), escape(&p.name)))
-                .collect(),
-        ),
+        ("places", place_options_by_country(&places)),
         (
             "cards",
             places

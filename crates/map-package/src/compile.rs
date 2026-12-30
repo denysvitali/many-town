@@ -558,13 +558,13 @@ fn build_clusters<'a>(
 
         let (bbox, unit_count) = tile_bounds([min_x, min_y], [max_x, max_y]);
 
-        // Pick start camera at the highest-triangle landmark (or first feature) in the cluster.
+        // Pick start camera outside the highest-triangle landmark, looking back at it.
         let start_fi = member_is
             .iter()
             .map(|&i| items[i].fi)
             .max_by_key(|&fi| features[fi].model.as_ref().map_or(0, |m| m.triangles))
             .unwrap();
-        let start_at = features[start_fi].at;
+        let start = landmark_start(&features[start_fi]);
 
         clusters.push(Cluster {
             standing: None,
@@ -575,7 +575,7 @@ fn build_clusters<'a>(
             country,
             pbf_urls: vec![pbf_url.to_owned()],
             bbox,
-            start: [round6(start_at[0]), round6(start_at[1]), 60.0],
+            start,
             unit_count,
             feature_indices: member_is.into_iter().map(|i| items[i].fi).collect(),
         });
@@ -591,6 +591,28 @@ fn build_clusters<'a>(
     }
     clusters.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(clusters)
+}
+
+/// Places the region's start camera outside the landmark footprint (sunlit SE
+/// side, matching `render::PORTRAIT_FROM`), looking straight back at it.
+fn landmark_start(feature: &ResolvedFeature) -> [f64; 3] {
+    let at = feature.model.as_ref().map_or(feature.at, |m| m.at);
+    let plane = Plane::new(at[0], at[1]);
+    let footprint = feature
+        .outline
+        .iter()
+        .flatten()
+        .map(|&[lat, lon]| {
+            let [e, n] = plane.metres(lat, lon);
+            e.hypot(n)
+        })
+        .fold(0.0_f64, f64::max);
+    let tall = feature.model.as_ref().map_or(0.0, |m| m.max_y.max(0.0));
+    let far = (footprint.max(tall * 0.6) + 25.0).clamp(25.0, 120.0);
+    let az = crate::render::PORTRAIT_FROM[0].to_radians();
+    let [lat, lon] = plane.degrees(far * az.sin(), -far * az.cos());
+    let heading = (360.0 - crate::render::PORTRAIT_FROM[0]).rem_euclid(360.0);
+    [round6(lat), round6(lon), heading]
 }
 
 impl<'a> Cluster<'a> {

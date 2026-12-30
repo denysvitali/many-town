@@ -5,7 +5,7 @@
 use map_format::proto::Snapshot;
 use map_format::{TileId, UNIT};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 /// The z14 map units that exist in the live published snapshot.
@@ -59,9 +59,13 @@ fn link_coords(link: &str) -> Option<[f64; 2]> {
 pub struct Place {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub country: String,
     pub about: String,
     pub start: String,
     pub scenes: Vec<Scene>,
+    #[serde(skip)]
+    pub landmark: String,
 }
 
 /// A picture in the gallery, which becomes the live map at `link`.
@@ -93,9 +97,106 @@ pub struct Object {
     observed: Option<String>,
 }
 
+/// ASCII case- and diacritic-folded sort key (`Zürich` -> `zurich`).
+pub fn sort_key(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let folded = match ch {
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'Ç' | 'ç' => 'c',
+            'È' | 'É' | 'Ê' | 'Ë' | 'è' | 'é' | 'ê' | 'ë' => 'e',
+            'Ì' | 'Í' | 'Î' | 'Ï' | 'ì' | 'í' | 'î' | 'ï' => 'i',
+            'Ñ' | 'ñ' => 'n',
+            'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => 'o',
+            'Ù' | 'Ú' | 'Û' | 'Ü' | 'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'Ý' | 'Ÿ' | 'ý' | 'ÿ' => 'y',
+            'ß' => {
+                out.push_str("ss");
+                continue;
+            }
+            c => c.to_ascii_lowercase(),
+        };
+        out.push(folded);
+    }
+    out
+}
+
+pub fn country_name(code: &str) -> String {
+    match code.to_ascii_uppercase().as_str() {
+        "AT" => "Austria".into(),
+        "AU" => "Australia".into(),
+        "BE" => "Belgium".into(),
+        "BR" => "Brazil".into(),
+        "CA" => "Canada".into(),
+        "CH" => "Switzerland".into(),
+        "CN" => "China".into(),
+        "CZ" => "Czechia".into(),
+        "DE" => "Germany".into(),
+        "DK" => "Denmark".into(),
+        "ES" => "Spain".into(),
+        "FI" => "Finland".into(),
+        "FR" => "France".into(),
+        "GB" | "UK" => "United Kingdom".into(),
+        "GR" => "Greece".into(),
+        "HR" => "Croatia".into(),
+        "HU" => "Hungary".into(),
+        "IE" => "Ireland".into(),
+        "IT" => "Italy".into(),
+        "JP" => "Japan".into(),
+        "KR" => "South Korea".into(),
+        "LI" => "Liechtenstein".into(),
+        "LU" => "Luxembourg".into(),
+        "NL" => "Netherlands".into(),
+        "NO" => "Norway".into(),
+        "NZ" => "New Zealand".into(),
+        "PL" => "Poland".into(),
+        "PT" => "Portugal".into(),
+        "SE" => "Sweden".into(),
+        "SI" => "Slovenia".into(),
+        "SK" => "Slovakia".into(),
+        "US" => "United States".into(),
+        "" => "Other".into(),
+        other => other.to_owned(),
+    }
+}
+
+fn country_from_model(model: &str) -> String {
+    if let Some((_, rest)) = model.split_once("/models/") {
+        if let Some((cc, _)) = rest.split_once('/') {
+            if cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_alphabetic()) {
+                return cc.to_ascii_uppercase();
+            }
+        }
+    }
+    String::new()
+}
+
+fn place_name(slug: &str) -> String {
+    const LOWER: &[&str] = &["im", "am", "de", "la", "di", "del", "della", "des", "du", "sur", "au", "en", "le", "les"];
+    slug.split('-')
+        .enumerate()
+        .map(|(i, word)| {
+            if i == 0 && word.eq_ignore_ascii_case("st") {
+                return "St.".to_owned();
+            }
+            if i > 0 && LOWER.contains(&word) {
+                return word.to_owned();
+            }
+            let mut chars = word.chars();
+            chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn link_has_altitude(link: &str) -> bool {
+    link.trim().trim_start_matches('#').split(',').nth(2).is_some_and(|h| !h.is_empty() && h.trim() != "-")
+}
+
 /// Keeps only places, gallery scenes and objects whose coordinates exist in the
-/// live map snapshot. Every place that has live objects gets a page, also
-/// before anyone writes about it in places.json.
+/// live map snapshot. Every place that has live objects gets a page, landing at
+/// its highest-detail landmark when not curated in places.json. Both lists are
+/// returned sorted alphabetically.
 pub fn filter_live(known: Vec<Place>, objects: Vec<Object>, coverage: &Coverage) -> (Vec<Place>, Vec<Object>) {
     let mut live_places: Vec<Place> = known
         .into_iter()
@@ -106,22 +207,48 @@ pub fn filter_live(known: Vec<Place>, objects: Vec<Object>, coverage: &Coverage)
         })
         .collect();
 
-    let mut live_objects = Vec::with_capacity(objects.len());
-    for o in objects {
-        if !coverage.has_object(&o) {
-            continue;
-        }
-        if !live_places.iter().any(|p| p.id == o.place) {
-            if !valid_place_id(&o.place) {
-                continue;
-            }
-            let mut name = o.place.replace('-', " ");
-            name[..1].make_ascii_uppercase();
-            let about = format!("{name} in 3D, built from open data and by people who live there.");
-            live_places.push(Place { id: o.place.clone(), name, about, start: o.link.clone(), scenes: vec![] });
-        }
-        live_objects.push(o);
+    let mut live_objects: Vec<Object> = objects
+        .into_iter()
+        .filter(|o| coverage.has_object(o) && (live_places.iter().any(|p| p.id == o.place) || valid_place_id(&o.place)))
+        .collect();
+
+    let mut by_place: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, o) in live_objects.iter().enumerate() {
+        by_place.entry(o.place.clone()).or_default().push(i);
     }
+
+    for (place_id, indices) in by_place {
+        let best = indices
+            .iter()
+            .copied()
+            .max_by_key(|&i| (live_objects[i].triangles, link_has_altitude(&live_objects[i].link)))
+            .unwrap();
+        let best_obj = &live_objects[best];
+        let cc = country_from_model(&best_obj.model);
+        if let Some(existing) = live_places.iter_mut().find(|p| p.id == place_id) {
+            if existing.country.is_empty() {
+                existing.country = cc;
+            }
+            if existing.landmark.is_empty() {
+                existing.landmark = best_obj.name.clone();
+            }
+        } else {
+            let name = place_name(&place_id);
+            let about = format!("{name} in 3D, built from open data and by people who live there.");
+            live_places.push(Place {
+                id: place_id,
+                name,
+                country: cc,
+                about,
+                start: best_obj.link.clone(),
+                scenes: vec![],
+                landmark: best_obj.name.clone(),
+            });
+        }
+    }
+
+    live_places.sort_by(|a, b| sort_key(&a.name).cmp(&sort_key(&b.name)).then_with(|| a.id.cmp(&b.id)));
+    live_objects.sort_by(|a, b| sort_key(&a.name).cmp(&sort_key(&b.name)).then_with(|| a.id.cmp(&b.id)));
     (live_places, live_objects)
 }
 
@@ -228,6 +355,62 @@ pub fn options(places: &[Place], objects: &[Object]) -> String {
     out
 }
 
+/// Home-page town directory, grouped alphabetically by country.
+pub fn towns_by_country(places: &[Place], objects: &[Object]) -> String {
+    let mut groups: BTreeMap<(String, String), Vec<&Place>> = BTreeMap::new();
+    for p in places {
+        let cname = country_name(&p.country);
+        groups.entry((sort_key(&cname), cname)).or_default().push(p);
+    }
+    let mut out = String::new();
+    for ((_, cname), list) in groups {
+        let _ = write!(out, "<div class=\"town-group\"><h4>{}</h4><ul class=\"towns\">", escape(&cname));
+        for p in list {
+            out += &p.entry(objects);
+        }
+        out += "</ul></div>";
+    }
+    out
+}
+
+/// Place `<option>` groups by country for `/objects/`.
+pub fn place_options_by_country(places: &[Place]) -> String {
+    let mut groups: BTreeMap<(String, String), Vec<&Place>> = BTreeMap::new();
+    for p in places {
+        let cname = country_name(&p.country);
+        groups.entry((sort_key(&cname), cname)).or_default().push(p);
+    }
+    let mut out = String::new();
+    for ((_, cname), list) in groups {
+        let _ = write!(out, "<optgroup label=\"{}\">", escape(&cname));
+        for p in list {
+            let _ = write!(out, "<option value=\"{}\">{}</option>", escape(&p.id), escape(&p.name));
+        }
+        out += "</optgroup>";
+    }
+    out
+}
+
+/// JSON data embedded in `map.html` for the interactive Places picker.
+/// Escapes `</` and `<!--` so package strings can never break out of `<script>`.
+pub fn places_json(places: &[Place], objects: &[Object]) -> String {
+    let list: Vec<_> = places
+        .iter()
+        .map(|p| {
+            let count = objects.iter().filter(|o| o.place == p.id).count();
+            serde_json::json!({
+                "id": p.id,
+                "name": p.name,
+                "country": p.country,
+                "link": p.start,
+                "landmark": p.landmark,
+                "objects": count,
+            })
+        })
+        .collect();
+    serde_json::to_string(&list).expect("JSON").replace("</", "<\\/").replace("<!--", "<\\!--")
+}
+
 pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -307,19 +490,23 @@ mod tests {
             Place {
                 id: "zurich".into(),
                 name: "Zürich".into(),
+                country: "CH".into(),
                 about: "Zürich".into(),
                 start: "#47.3700,8.5440,500,345,-22".into(),
                 scenes: vec![
                     Scene { id: "in".into(), name: "In".into(), link: "#47.3700,8.5440,450,0,-5".into() },
                     Scene { id: "out".into(), name: "Out".into(), link: "#46.6880,7.8550,450,0,-5".into() },
                 ],
+                landmark: String::new(),
             },
             Place {
                 id: "lugano".into(),
                 name: "Lugano".into(),
+                country: "CH".into(),
                 about: "Lugano".into(),
                 start: format!("#{},{},420,345,-14", lugano[0], lugano[1]),
                 scenes: vec![],
+                landmark: String::new(),
             },
         ];
         let (places, objects) = filter_live(
@@ -343,6 +530,37 @@ mod tests {
     #[test]
     fn empty_snapshot_is_rejected() {
         assert!(Coverage::from_snapshot(&Snapshot::default()).is_err());
+    }
+
+    #[test]
+    fn places_are_sorted_grouped_by_country_and_pick_best_landmark() {
+        let cov = coverage_of(&[[46.02, 7.75], [41.89, 12.49]]);
+        let mut small = object_at("zermatt", [46.02, 7.75], "#46.02,7.75,-,326,5");
+        small.name = "Small barn".into();
+        small.triangles = 500;
+        small.model = "https://raw.githubusercontent.com/a/b/c/models/ch/vs/zermatt/small.glb".into();
+
+        let mut big = object_at("zermatt", [46.02, 7.75], "#46.02,7.75,1626.9,326,-26");
+        big.name = "Hinterdorfstrasse 7".into();
+        big.triangles = 12912;
+        big.model = "https://raw.githubusercontent.com/a/b/c/models/ch/vs/zermatt/big.glb".into();
+
+        let mut rome = object_at("roma", [41.89, 12.49], "#41.89,12.49,-,326,5");
+        rome.name = "Colosseo".into();
+        rome.triangles = 108502;
+        rome.model = "https://raw.githubusercontent.com/a/b/c/models/it/lazio/roma/colosseo.glb".into();
+
+        let (places, objects) = filter_live(vec![], vec![small, big, rome], &cov);
+        assert_eq!(places.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["roma", "zermatt"]);
+        assert_eq!(places[0].country, "IT");
+        assert_eq!(places[1].country, "CH");
+        assert_eq!(places[1].start, "#46.02,7.75,1626.9,326,-26");
+        assert_eq!(places[1].landmark, "Hinterdorfstrasse 7");
+
+        let grouped = towns_by_country(&places, &objects);
+        assert!(grouped.find("Italy").unwrap() < grouped.find("Switzerland").unwrap(), "{grouped}");
+        let json = places_json(&places, &objects);
+        assert!(!json.contains("</") && json.contains("Colosseo") && json.contains("Hinterdorfstrasse 7"));
     }
 
     #[test]

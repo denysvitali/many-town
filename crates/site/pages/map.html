@@ -12,7 +12,7 @@
   <button id="more" aria-expanded="false" aria-controls="go"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"/></svg><span>More</span></button>
 </nav>
 <form id="go" class="bar">
-  <select id="places" aria-label="Places"><option disabled selected>Places</option></select>
+  <button type="button" id="places" aria-haspopup="dialog">Places</button>
   <select id="objects" aria-label="Objects"><option disabled selected>Objects</option>{{options}}</select>
   <select id="light" aria-label="Lighting">
     <option value="day">Daylight</option>
@@ -30,6 +30,16 @@
     <dt>Joystick</dt><dd>walk on the street</dd>
   </dl>
 </form>
+<dialog id="picker" aria-label="Places">
+  <div class="picker-head">
+    <h2>Places</h2>
+    <button type="button" id="close-picker" aria-label="Close">×</button>
+  </div>
+  <div id="countries" role="group" aria-label="Country"></div>
+  <input id="place-search" type="search" aria-label="Search places" placeholder="Search places or landmarks…" autocomplete="off" spellcheck="false">
+  <div id="place-list"></div>
+</dialog>
+<script id="places-data" type="application/json">{{places_json}}</script>
 <div id="stick" aria-hidden="true"><i id="knob"></i></div>
 <details id="help" class="bar">
   <summary aria-label="Controls">?</summary>

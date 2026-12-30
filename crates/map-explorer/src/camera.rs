@@ -606,7 +606,7 @@ impl Camera {
     }
 
     /// Where to come down: back where one was, else on the street next to
-    /// what the fingers point at.
+    /// what the fingers point at. Never inside a building wall.
     fn seek(&self, over: f64, world: World) -> Option<Site> {
         let (lat, lon) = if over <= ROOFS { (self.lat, self.lon) } else {
             let (lat, lon, _) = self.touch.anchor.unwrap_or_else(|| self.pick(self.touch.at, world)).0;
@@ -616,11 +616,37 @@ impl Camera {
             let [x, y] = Self { lat: home.lat, lon: home.lon, ..self.clone() }.to(lat, lon);
             let (s, c) = home.heading.sin_cos();
             let ahead = if over <= ROOFS { 0. } else { GAZE };
-            if (x - s * ahead).hypot(y + c * ahead) < 30. { return Some(home); }
+            if (x - s * ahead).hypot(y + c * ahead) < 30. {
+                if !world.town.knows(home.lat, home.lon) { return None; }
+                if !world.town.solid(home.lat, home.lon, EYE) { return Some(home); }
+                return self.clear_site(home.lat, home.lon, home.heading, world);
+            }
         }
         if !world.town.knows(lat, lon) { return None; }
         world.town.land(lat, lon, self.heading, world.ground)
             .or_else(|| (!world.town.solid(lat, lon, EYE)).then_some(Site { lat, lon, heading: self.heading }))
+            .or_else(|| self.push_out(lat, lon, self.heading, world))
+    }
+
+    /// Steps a blocked landing target onto a nearby open street (or just
+    /// outside the building wall) facing back toward the landmark.
+    fn clear_site(&self, lat: f64, lon: f64, heading: f64, world: World) -> Option<Site> {
+        let mut site = world.town.land(lat, lon, heading, world.ground)
+            .or_else(|| self.push_out(lat, lon, heading, world))?;
+        let [e, s] = Self { lat: site.lat, lon: site.lon, ..self.clone() }.to(lat, lon);
+        if e.hypot(s) > 1. {
+            site.heading = e.atan2(-s).rem_euclid(TAU);
+        }
+        Some(site)
+    }
+
+    fn push_out(&self, lat: f64, lon: f64, heading: f64, world: World) -> Option<Site> {
+        let mut c = Self { lat, lon, ..self.clone() };
+        for _ in 0..4 {
+            let Some([e, s]) = world.town.wall_push(c.lat, c.lon, EYE, 3.) else { break };
+            c.step(e, s);
+        }
+        (!world.town.solid(c.lat, c.lon, EYE)).then_some(Site { lat: c.lat, lon: c.lon, heading })
     }
 
     /// Start moving on the first animation frame after idle. There is no
@@ -1242,6 +1268,22 @@ mod tests {
         let [x, y] = c.to(TILE.at(0.8, 0.5).0, TILE.at(0.8, 0.5).1);
         assert!((c.height - 279.6).abs() < 0.02 && x.hypot(y) < 0.3, "{} m, off by {x} {y}", c.height);
         assert!(wrap(c.heading - FRAC_PI_2).abs() < 0.02 && !c.moving());
+    }
+
+    #[test]
+    fn never_lands_inside_a_building_on_street_arrival() {
+        let p = Place3::new();
+        // Middle of the house in Place3.
+        let mut c = camera(0.5, 0.4, 0.);
+        c.go(&c.place(), true);
+        assert!(c.update(0.1, &STILL, p.world(), None) && !c.waiting());
+        c.arrive(p.world());
+        p.run(&mut c, 8., STILL);
+        assert!(!p.1.solid(c.lat, c.lon, EYE), "landed inside a wall");
+        // Looking back toward the building from the street south of it.
+        let [e, s] = c.to(TILE.at(0.5, 0.4).0, TILE.at(0.5, 0.4).1);
+        let toward = e.atan2(-s).rem_euclid(TAU);
+        assert!(wrap(c.heading - toward).abs() < 0.15, "heading {} vs toward {}", c.heading, toward);
     }
 
     #[test]

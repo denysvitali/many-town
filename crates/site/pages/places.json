@@ -2,6 +2,7 @@
   {
     "id": "zurich",
     "name": "Zürich",
+    "country": "CH",
     "about": "Zürich in 3D: the Limmat, the old town and its churches, the main station and the streets between them, built from open data.",
     "start": "#47.3672000,8.5440000,500,345,-22",
     "scenes": [
@@ -35,6 +36,7 @@
   {
     "id": "lugano",
     "name": "Lugano",
+    "country": "CH",
     "about": "Lugano in 3D: the lake front, the Lido, the harbour and the streets of the centre, built from open data.",
     "start": "#45.9975000,8.9570000,420,345,-14",
     "scenes": [
@@ -63,6 +65,7 @@
   {
     "id": "bissone",
     "name": "Bissone",
+    "country": "CH",
     "about": "Bissone in 3D: the lido on Lake Lugano, built from open data.",
     "start": "#45.9505000,8.9662000,310,310,-15",
     "scenes": [

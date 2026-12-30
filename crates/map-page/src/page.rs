@@ -1,6 +1,7 @@
 use crate::gesture::{stick, Change, Gesture, Point};
 use crate::pace::{Effects, Pace};
-use js_sys::{Array, Reflect, Uint8Array};
+use crate::places::{self, PlaceItem};
+use js_sys::{Array, Reflect, Uint8Array, JSON};
 // Linked for what it exports to JavaScript: `Explorer` and `decode`.
 use map_explorer as _;
 use std::cell::{Cell, RefCell};
@@ -8,8 +9,8 @@ use std::collections::BTreeSet;
 use wasm_bindgen::{prelude::*, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
-    AddEventListenerOptions, Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlElement, HtmlInputElement,
-    HtmlOptionElement, HtmlProgressElement, HtmlSelectElement, KeyboardEvent, MouseEvent, PointerEvent, Response,
+    AddEventListenerOptions, Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlDialogElement, HtmlElement,
+    HtmlInputElement, HtmlProgressElement, HtmlSelectElement, KeyboardEvent, MouseEvent, PointerEvent, Response,
     WheelEvent, Window, Worker, WorkerOptions, WorkerType,
 };
 
@@ -155,6 +156,10 @@ struct Page {
     introduced: bool,
     /// Whether a ride goes on that nobody has stopped.
     riding: bool,
+    /// Sorted places for the interactive country picker.
+    places: Vec<PlaceItem>,
+    /// Selected ISO-2 country filter in the picker (`None` = all).
+    country: Option<String>,
 }
 
 thread_local! {
@@ -366,11 +371,10 @@ impl Page {
         self.introduced = true;
         let get =
             |o: &JsValue, key: &str| Reflect::get(o, &key.into()).ok().and_then(|v| v.as_string()).unwrap_or_default();
-        let list: HtmlSelectElement = find("places");
-        for p in places.iter() {
-            let option = HtmlOptionElement::new_with_text_and_value(&get(&p, "name"), &get(&p, "link"));
-            list.append_child(&option.expect("an option")).expect("a place in the list");
-        }
+        let regions: Vec<(String, String, String)> =
+            places.iter().map(|p| (get(&p, "id"), get(&p, "name"), get(&p, "link"))).collect();
+        self.places = places::merge(std::mem::take(&mut self.places), &regions);
+        self.render_picker();
         let credits: Element = find("sources");
         credits.set_text_content(Some("Base map: "));
         for (i, s) in sources.iter().enumerate() {
@@ -387,6 +391,87 @@ impl Page {
         credits
             .append_with_str_1(". Reconstructed from open data, partly guessed. Not for navigation.")
             .expect("a note");
+    }
+
+    fn render_picker(&self) {
+        self.render_countries();
+        self.render_place_list();
+    }
+
+    fn render_countries(&self) {
+        let bar: Element = find("countries");
+        bar.set_inner_html("");
+        let list = places::countries(&self.places);
+        let add = |code: &str, label: &str, active: bool| {
+            let btn = document().create_element("button").expect("button");
+            btn.set_attribute("type", "button").ok();
+            btn.set_attribute("data-country", code).ok();
+            btn.set_attribute("aria-pressed", &active.to_string()).ok();
+            btn.set_text_content(Some(label));
+            bar.append_child(&btn).ok();
+        };
+        add("", &format!("All ({})", self.places.len()), self.country.is_none());
+        for (code, name, count) in list {
+            let active = self.country.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&code));
+            add(&code, &format!("{name} ({count})"), active);
+        }
+    }
+
+    fn render_place_list(&self) {
+        let container: Element = find("place-list");
+        container.set_inner_html("");
+        let query = find::<HtmlInputElement>("place-search").value();
+        let matched = places::filter(&self.places, self.country.as_deref(), &query);
+        if matched.is_empty() {
+            let empty = document().create_element("p").expect("p");
+            empty.set_attribute("class", "place-empty").ok();
+            empty.set_text_content(Some("No matching places."));
+            container.append_child(&empty).ok();
+            return;
+        }
+        let grouped = self.country.is_none();
+        let groups: Vec<(String, Vec<&PlaceItem>)> = if grouped {
+            let mut by_country: std::collections::BTreeMap<(String, String), Vec<&PlaceItem>> = Default::default();
+            for p in matched {
+                let cname = places::country_name(&p.country);
+                by_country.entry((places::fold(&cname), cname)).or_default().push(p);
+            }
+            by_country.into_iter().map(|((_, cname), items)| (cname, items)).collect()
+        } else {
+            vec![(String::new(), matched)]
+        };
+        for (heading, items) in groups {
+            if !heading.is_empty() {
+                let h3 = document().create_element("h3").expect("h3");
+                h3.set_text_content(Some(&heading));
+                container.append_child(&h3).ok();
+            }
+            let grid = document().create_element("div").expect("div");
+            grid.set_attribute("class", "place-grid").ok();
+            for p in items {
+                let btn = document().create_element("button").expect("button");
+                btn.set_attribute("type", "button").ok();
+                btn.set_attribute("class", "place-item").ok();
+                btn.set_attribute("data-link", &p.link).ok();
+                let title = document().create_element("strong").expect("strong");
+                title.set_text_content(Some(&p.name));
+                btn.append_child(&title).ok();
+                let sub = match (p.landmark.is_empty(), p.objects) {
+                    (false, n) if n > 1 => format!("{} · {n} objects", p.landmark),
+                    (false, _) => p.landmark.clone(),
+                    (true, 1) => "1 object".into(),
+                    (true, n) if n > 1 => format!("{n} objects"),
+                    _ => String::new(),
+                };
+                if !sub.is_empty() {
+                    let span = document().create_element("span").expect("span");
+                    span.set_text_content(Some(&sub));
+                    btn.append_child(&span).ok();
+                }
+                grid.append_child(&btn).ok();
+            }
+            container.append_child(&grid).ok();
+        }
     }
 
     fn describe(&mut self, view: &View) {
@@ -638,6 +723,32 @@ pub fn go(link: String) {
     });
 }
 
+fn read_curated_places() -> Vec<PlaceItem> {
+    let Some(el) = document().get_element_by_id("places-data") else { return vec![] };
+    let text = el.text_content().unwrap_or_default();
+    let Ok(val) = JSON::parse(&text) else { return vec![] };
+    let Ok(arr) = val.dyn_into::<Array>() else { return vec![] };
+    let str_field =
+        |o: &JsValue, key: &str| Reflect::get(o, &key.into()).ok().and_then(|v| v.as_string()).unwrap_or_default();
+    let num_field = |o: &JsValue, key: &str| {
+        Reflect::get(o, &key.into()).ok().and_then(|v| v.as_f64()).map_or(0, |n| n.max(0.0) as u32)
+    };
+    arr.iter()
+        .filter_map(|o| {
+            let id = str_field(&o, "id");
+            let link = str_field(&o, "link");
+            (!id.is_empty() && !link.is_empty()).then(|| PlaceItem {
+                id,
+                name: str_field(&o, "name"),
+                country: str_field(&o, "country"),
+                link,
+                landmark: str_field(&o, "landmark"),
+                objects: num_field(&o, "objects"),
+            })
+        })
+        .collect()
+}
+
 /// Opens the map of map.html at a link's place. `assets` is the address of
 /// this module's folder, `maps` that of the map.
 #[wasm_bindgen]
@@ -650,6 +761,7 @@ pub async fn start(class: Class, assets: String, maps: String, link: String) -> 
     for load in loads {
         pictures.push(&JsFuture::from(load).await?);
     }
+    let curated = read_curated_places();
     PAGE.set(Some(Page {
         class,
         assets,
@@ -679,7 +791,14 @@ pub async fn start(class: Class, assets: String, maps: String, link: String) -> 
         said: 0.0,
         introduced: false,
         riding: false,
+        places: curated,
+        country: None,
     }));
+    PAGE.with_borrow(|p| {
+        if let Some(p) = p {
+            p.render_picker();
+        }
+    });
     progress(PICTURES_DONE);
     pointers();
     keys();
@@ -794,7 +913,7 @@ fn keys() {
     on(&window(), "keydown", |e: KeyboardEvent| {
         let target = e.target().and_then(|t| t.dyn_into::<Element>().ok());
         let within = |what: &str| target.as_ref().is_some_and(|t| t.closest(what).ok().flatten().is_some());
-        if !whole() || e.ctrl_key() || e.meta_key() || e.alt_key() || within("input,select") {
+        if !whole() || e.ctrl_key() || e.meta_key() || e.alt_key() || within("input,select,dialog") {
             return;
         }
         let code = e.code();
@@ -875,15 +994,68 @@ fn buttons() {
     on(&find::<EventTarget>("light"), "change", |_: Event| {
         with(|_, view| view.set_light(&find::<HtmlSelectElement>("light").value()));
     });
-    for id in ["places", "objects"] {
-        on(&find::<EventTarget>(id), "change", move |_: Event| {
-            let list: HtmlSelectElement = find(id);
-            more(false);
-            go(list.value());
-            // So that the same place can be picked again.
-            list.set_selected_index(0);
+    on(&find::<EventTarget>("places"), "click", |_: Event| {
+        let dialog: HtmlDialogElement = find("picker");
+        PAGE.with_borrow(|p| {
+            if let Some(p) = p {
+                p.render_picker();
+            }
         });
-    }
+        dialog.show_modal().ok();
+    });
+    let picker: HtmlDialogElement = find("picker");
+    on(&find::<EventTarget>("close-picker"), "click", {
+        let picker = picker.clone();
+        move |_: Event| picker.close()
+    });
+    on(&picker.clone().into(), "click", move |e: MouseEvent| {
+        if e.target().is_some_and(|t| t == *picker.as_ref()) {
+            picker.close();
+        }
+    });
+    on(&find::<EventTarget>("countries"), "click", |e: MouseEvent| {
+        let Some(btn) = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|el| el.closest("button[data-country]").ok().flatten())
+        else {
+            return;
+        };
+        let code = btn.get_attribute("data-country").unwrap_or_default();
+        PAGE.with_borrow_mut(|p| {
+            if let Some(p) = p {
+                p.country = (!code.is_empty()).then_some(code);
+                p.render_picker();
+            }
+        });
+    });
+    on(&find::<EventTarget>("place-search"), "input", |_: Event| {
+        PAGE.with_borrow(|p| {
+            if let Some(p) = p {
+                p.render_place_list();
+            }
+        });
+    });
+    on(&find::<EventTarget>("place-list"), "click", |e: MouseEvent| {
+        let Some(btn) = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|el| el.closest("button[data-link]").ok().flatten())
+        else {
+            return;
+        };
+        let Some(link) = btn.get_attribute("data-link") else { return };
+        find::<HtmlDialogElement>("picker").close();
+        more(false);
+        go(link);
+    });
+    on(&find::<EventTarget>("objects"), "change", |_: Event| {
+        let list: HtmlSelectElement = find("objects");
+        more(false);
+        go(list.value());
+        // So that the same object can be picked again.
+        list.set_selected_index(0);
+    });
     on(&find::<EventTarget>("go"), "submit", |e: Event| {
         e.prevent_default();
         with(|p, view| {

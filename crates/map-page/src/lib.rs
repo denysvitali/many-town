@@ -4,3 +4,4 @@ pub mod gesture;
 pub mod pace;
 #[cfg(target_arch = "wasm32")]
 mod page;
+pub mod places;

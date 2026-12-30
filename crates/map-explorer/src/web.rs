@@ -257,6 +257,83 @@ impl Explorer {
         true
     }
 
+    /// Places the camera directly in WGS84 degrees and metres above sea level
+    /// so external renderers (such as Three.js) can sync 1:1 with the map.
+    #[wasm_bindgen(js_name = setPose)]
+    pub fn set_pose(&mut self, lat: f64, lon: f64, height: f64, heading: f64, pitch: f64) {
+        self.scene.camera.set_pose(lat, lon, height, heading, pitch);
+        self.scene.touch();
+    }
+
+    /// Vertical field of view of the map camera, in degrees.
+    pub fn fov(&self) -> f64 {
+        self.scene.camera.fov().to_degrees()
+    }
+
+    /// Ground elevation (metres above sea level) below `under` and whether it is paved.
+    #[wasm_bindgen(js_name = groundAt)]
+    pub fn ground_at(&self, lat: f64, lon: f64, under: f64) -> JsValue {
+        let (lat, lon) = (lat.to_radians(), lon.to_radians());
+        let Some(height) = self.scene.ground.below(lat, lon, under) else { return JsValue::NULL };
+        let paved = self.scene.ground.paved(map_format::geo::mercator(lat, lon, 16), 16).unwrap_or(false);
+        object(&[("height", height.into()), ("paved", paved.into())])
+    }
+
+    /// Horizontal push-out vector `[east_m, south_m]` if within `radius` m of a building at `above` m over ground.
+    #[wasm_bindgen(js_name = wallPush)]
+    pub fn wall_push(&self, lat: f64, lon: f64, above: f64, radius: f64) -> JsValue {
+        let Some([e, s]) = self.scene.town().wall_push(lat.to_radians(), lon.to_radians(), above, radius) else {
+            return JsValue::NULL;
+        };
+        let out = Array::new_with_length(2);
+        out.set(0, e.into());
+        out.set(1, s.into());
+        out.into()
+    }
+
+    /// Whether the 3D line of sight between two WGS84 points is clear of buildings.
+    pub fn visible(&self, lat0: f64, lon0: f64, h0: f64, lat1: f64, lon1: f64, h1: f64) -> bool {
+        self.scene.town().clear_line(
+            (lat0.to_radians(), lon0.to_radians(), h0),
+            (lat1.to_radians(), lon1.to_radians(), h1),
+            &self.scene.ground,
+        )
+    }
+
+    /// Nearest free spot on an open street around `(lat, lon)` facing near `heading` degrees.
+    #[wasm_bindgen(js_name = landAt)]
+    pub fn land_at(&self, lat: f64, lon: f64, heading: f64) -> JsValue {
+        let Some(site) = self.scene.town().land(lat.to_radians(), lon.to_radians(), heading.to_radians(), &self.scene.ground) else {
+            return JsValue::NULL;
+        };
+        let Some(height) = self.scene.ground.top(site.lat, site.lon) else { return JsValue::NULL };
+        object(&[
+            ("lat", site.lat.to_degrees().into()),
+            ("lon", site.lon.to_degrees().into()),
+            ("heading", site.heading.to_degrees().into()),
+            ("height", height.into()),
+        ])
+    }
+
+    /// Point `dist` metres ahead along the best matching road lane, for placing dynamic street targets.
+    #[wasm_bindgen(js_name = roadAhead)]
+    pub fn road_ahead(&self, lat: f64, lon: f64, heading: f64, dist: f64, wish: f64) -> JsValue {
+        let (lat_r, lon_r, head_r) = (lat.to_radians(), lon.to_radians(), heading.to_radians());
+        let Some(aim) = crate::roads::aim(self.scene.town().tiles(), (lat_r, lon_r), head_r, dist, wish.to_radians()) else {
+            return JsValue::NULL;
+        };
+        let (s, c) = aim.heading.sin_cos();
+        let next_lat = lat_r + c * dist / 6_378_137.;
+        let next_lon = lon_r + s * dist / (6_378_137. * lat_r.cos().max(1e-6));
+        let Some(height) = self.scene.ground.top(next_lat, next_lon) else { return JsValue::NULL };
+        object(&[
+            ("lat", next_lat.to_degrees().into()),
+            ("lon", next_lon.to_degrees().into()),
+            ("heading", aim.heading.to_degrees().rem_euclid(360.).into()),
+            ("height", height.into()),
+        ])
+    }
+
     /// Retain the camera and the loaded tiles when changing the light.
     #[wasm_bindgen(js_name = setLight)]
     pub fn set_light(&mut self, preset: &str) {

@@ -1,515 +1,557 @@
-// Limmat Line — a downhill street-skating & trick combo demo on real many.town 3D streets.
-// Uses sdk/three/materials.js directly for map-render calibrated materials, lighting, and credits.
+// Live many.town + Three.js street skating game.
+// Streams the real 3D world via many.town's Explorer (WebGPU/WebGL2) and renders
+// the skater, board, dynamic street-following rings, contact shadow and particles
+// in Three.js locked 1:1 to the exact same WGS84 camera pose and projection.
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import {
-  applyManyTownMaterials,
-  createManyTownLighting,
-  formatCredits,
-} from "../../sdk/three/materials.js";
+import { LIGHTING_PRESETS } from "../../sdk/three/materials.js";
 import { SkateAudio } from "./audio.js";
-import { CityCollider } from "./collider.js";
+import { cameraEuler, createPose, deltaGeo, distanceM, headingTo, stepGeo, wrapAngleDeg } from "./geo.js";
 
-const TIME_ORDER = ["day", "sunset", "night"];
-const TIME_LABELS = { day: '☀️<span class="txt"> Day</span>', sunset: '🌅<span class="txt"> Sunset</span>', night: '🌙<span class="txt"> Night</span>' };
+const PICTURES = ["leaves", "bark", "ground", "facades", "lawn", "hills", "relief", "shops"];
+const DEFAULT_MAPS = "https://many-town.denys-358.workers.dev/rolling.fsdmap";
 
-const params = new URLSearchParams(location.search);
-const MAP_DIR = (params.get("map") ?? "./map").replace(/\/+$/, "");
+const SPOTS = [
+  { id: "zurich-limmat", name: "Zürich · Limmatquai", lat: 47.3702, lon: 8.5432, height: 412, heading: 345 },
+  { id: "zurich-opernhaus", name: "Zürich · Opernhaus", lat: 47.3658, lon: 8.5447, height: 412, heading: 325 },
+  { id: "zurich-hb", name: "Zürich · Bahnhofstrasse", lat: 47.3765, lon: 8.5403, height: 414, heading: 195 },
+  { id: "lugano-lake", name: "Lugano · Lakefront", lat: 45.9995, lon: 8.9517, height: 277, heading: 35 },
+  { id: "lugano-lido", name: "Lugano · Lido", lat: 46.0021, lon: 8.9636, height: 277, heading: 255 },
+  { id: "bissone", name: "Bissone · Lakeside", lat: 45.9506, lon: 8.9660, height: 278, heading: 350 },
+];
 
-// ------------------------------------------------------------ Skater rig
+const $ = (id) => document.getElementById(id);
+const ui = {
+  mapCanvas: $("map-canvas"),
+  gameCanvas: $("game-canvas"),
+  score: $("score"),
+  best: $("best"),
+  timer: $("timer"),
+  rings: $("rings"),
+  spot: $("spot-select"),
+  speed: $("speed"),
+  surface: $("surface"),
+  charge: $("charge"),
+  trickName: $("trick-name"),
+  trickPts: $("trick-pts"),
+  balanceWrap: $("balance-wrap"),
+  balanceLabel: $("balance-label"),
+  balanceDot: $("balance-dot"),
+  overlay: $("overlay"),
+  status: $("status"),
+  loadBar: $("load-bar"),
+  loadFill: $("load-fill"),
+  runStats: $("run-stats"),
+  finalScore: $("final-score"),
+  finalCombo: $("final-combo"),
+  finalRings: $("final-rings"),
+  actions: $("card-actions"),
+  credits: $("credits"),
+  btnCredits: $("btn-credits"),
+  btnPlay: $("btn-play"),
+  btnFree: $("btn-free"),
+  btnTime: $("btn-time"),
+  btnMode: $("btn-mode"),
+  btnMute: $("btn-mute"),
+  btnReset: $("btn-reset"),
+};
+
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
+const audio = new SkateAudio();
+
+// ---------------------------------------------------------------------------
+// Three.js overlay renderer (transparent over the live many.town canvas)
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({
+  canvas: ui.gameCanvas,
+  alpha: true,
+  antialias: true,
+  powerPreference: "high-performance",
+});
+renderer.setClearColor(0x000000, 0);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 2000);
+camera.rotation.order = "YXZ";
+
+const sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
+const hemiLight = new THREE.HemisphereLight(0x9ec5ff, 0x776858, 0.9);
+const fillLight = new THREE.DirectionalLight(0x8fb4ff, 0.4);
+fillLight.position.set(12, 8, -14);
+scene.add(sunLight, hemiLight, fillLight);
+
+const TIME_MODES = ["day", "sunset", "night"];
+const TIME_LABELS = { day: ["☀️", " Day"], sunset: ["🌅", " Sunset"], night: ["🌙", " Night"] };
+let timeIdx = 0;
+
+function syncLighting(presetName) {
+  const p = LIGHTING_PRESETS[presetName] || LIGHTING_PRESETS.day;
+  sunLight.color.setRGB(p.sun.color[0], p.sun.color[1], p.sun.color[2]);
+  sunLight.intensity = p.sun.intensity * 1.1;
+  sunLight.position.set(p.sun.direction[0] * 40, p.sun.direction[1] * 40, p.sun.direction[2] * 40);
+  hemiLight.color.setRGB(p.hemisphere.skyColor[0], p.hemisphere.skyColor[1], p.hemisphere.skyColor[2]);
+  hemiLight.groundColor.setRGB(p.hemisphere.groundColor[0], p.hemisphere.groundColor[1], p.hemisphere.groundColor[2]);
+  hemiLight.intensity = p.hemisphere.intensity * 1.2;
+  const [icon, txt] = TIME_LABELS[presetName];
+  ui.btnTime.innerHTML = `${icon}<span class="txt">${txt}</span>`;
+  if (explorer) explorer.setLight(presetName);
+}
+syncLighting("day");
+
+// ---------------------------------------------------------------------------
+// Skater, skateboard, ground contact shadow, rings & sparks
+// ---------------------------------------------------------------------------
+function makeShadowTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 6, 64, 64, 60);
+  grad.addColorStop(0, "rgba(0,0,0,0.62)");
+  grad.addColorStop(0.55, "rgba(0,0,0,0.28)");
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+const shadowMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.5, 2.0),
+  new THREE.MeshBasicMaterial({ map: makeShadowTexture(), transparent: true, depthWrite: false }),
+);
+shadowMesh.rotation.x = -Math.PI / 2;
+scene.add(shadowMesh);
+
 function buildSkater() {
   const root = new THREE.Group();
   const boardPivot = new THREE.Group();
   root.add(boardPivot);
 
-  // Deck
-  const deckGeo = new THREE.BoxGeometry(0.24, 0.032, 0.88);
-  const deckMat = new THREE.MeshStandardMaterial({ color: 0x1a1e28, roughness: 0.78 });
-  const deck = new THREE.Mesh(deckGeo, deckMat);
-  deck.position.y = 0.09;
-  deck.castShadow = true;
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0x1e2530, roughness: 0.72, metalness: 0.08 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xffbe3b, roughness: 0.45, metalness: 0.1 });
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.025, 0.84), deckMat);
+  deck.position.y = 0.085;
   boardPivot.add(deck);
 
-  // Bright underside graphic stripe
-  const stripe = new THREE.Mesh(
-    new THREE.BoxGeometry(0.22, 0.01, 0.80),
-    new THREE.MeshStandardMaterial({ color: 0xff5c39, roughness: 0.4 }),
-  );
-  stripe.position.y = 0.072;
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.246, 0.012, 0.22), stripeMat);
+  stripe.position.set(0, 0.082, 0);
   boardPivot.add(stripe);
 
-  // Wheels
-  const wheelGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.032, 10);
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.024, 0.14), deckMat);
+  nose.position.set(0, 0.105, -0.45);
+  nose.rotation.x = 0.26;
+  boardPivot.add(nose);
+
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.024, 0.14), deckMat);
+  tail.position.set(0, 0.105, 0.45);
+  tail.rotation.x = -0.26;
+  boardPivot.add(tail);
+
+  const truckMat = new THREE.MeshStandardMaterial({ color: 0xc8d0da, metalness: 0.82, roughness: 0.26 });
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0xff5c39, roughness: 0.42 });
+  const wheelGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.028, 12);
   wheelGeo.rotateZ(Math.PI / 2);
-  const wheelMat = new THREE.MeshStandardMaterial({ color: 0xffbe3b, roughness: 0.45 });
   const wheels = [];
-  for (const [wx, wz] of [[-0.10, -0.26], [0.10, -0.26], [-0.10, 0.26], [0.10, 0.26]]) {
-    const w = new THREE.Mesh(wheelGeo, wheelMat);
-    w.position.set(wx, 0.036, wz);
-    boardPivot.add(w);
-    wheels.push(w);
+  for (const tz of [-0.26, 0.26]) {
+    const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.22, 8), truckMat);
+    axle.rotation.z = Math.PI / 2;
+    axle.position.set(0, 0.042, tz);
+    boardPivot.add(axle);
+    for (const tx of [-0.105, 0.105]) {
+      const w = new THREE.Mesh(wheelGeo, wheelMat);
+      w.position.set(tx, 0.034, tz);
+      boardPivot.add(w);
+      wheels.push(w);
+    }
   }
 
-  // Articulated stylized skater
   const body = new THREE.Group();
-  body.position.y = 0.11;
+  body.position.y = 0.10;
   root.add(body);
 
-  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x26354d, roughness: 0.85 });
-  const hoodieMat = new THREE.MeshStandardMaterial({ color: 0xff5c39, roughness: 0.75 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xe6b898, roughness: 0.65 });
-  const helmetMat = new THREE.MeshStandardMaterial({ color: 0xf4f6fa, roughness: 0.35 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf4f6fa, roughness: 0.65 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x202b3d, roughness: 0.85 });
+  const jacketMat = new THREE.MeshStandardMaterial({ color: 0xd93829, roughness: 0.65 });
+  const packMat = new THREE.MeshStandardMaterial({ color: 0x1a202c, roughness: 0.8 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xe3b18a, roughness: 0.72 });
+  const helmetMat = new THREE.MeshStandardMaterial({ color: 0xf2f4f8, roughness: 0.3, metalness: 0.08 });
 
-  const legGeo = new THREE.CapsuleGeometry(0.075, 0.42, 4, 8);
-  const legL = new THREE.Mesh(legGeo, pantsMat);
-  legL.position.set(0, 0.34, -0.18);
-  legL.castShadow = true;
-  const legR = new THREE.Mesh(legGeo, pantsMat);
-  legR.position.set(0, 0.34, 0.18);
-  legR.castShadow = true;
-  body.add(legL, legR);
+  const leftLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.46, 5, 8), pantsMat);
+  leftLeg.position.set(-0.04, 0.38, -0.15);
+  const rightLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.46, 5, 8), pantsMat);
+  rightLeg.position.set(0.04, 0.38, 0.15);
+  body.add(leftLeg, rightLeg);
 
-  for (const sz of [-0.19, 0.19]) {
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.07, 0.20), shoeMat);
-    shoe.position.set(0, 0.04, sz);
-    body.add(shoe);
-  }
+  const leftShoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.07, 0.21), shoeMat);
+  leftShoe.position.set(-0.04, 0.04, -0.16);
+  const rightShoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.07, 0.21), shoeMat);
+  rightShoe.position.set(0.04, 0.04, 0.16);
+  body.add(leftShoe, rightShoe);
 
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.40, 6, 10), hoodieMat);
-  torso.position.set(0, 0.88, 0);
-  torso.castShadow = true;
+  const torso = new THREE.Group();
+  torso.position.set(0, 0.76, 0);
   body.add(torso);
 
-  const armGeo = new THREE.CapsuleGeometry(0.052, 0.38, 4, 8);
-  const armL = new THREE.Mesh(armGeo, hoodieMat);
-  armL.position.set(-0.22, 0.78, -0.06);
-  armL.rotation.z = -0.35;
-  const armR = new THREE.Mesh(armGeo, hoodieMat);
-  armR.position.set(0.22, 0.78, 0.06);
-  armR.rotation.z = 0.35;
-  body.add(armL, armR);
+  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.34, 6, 10), jacketMat);
+  chest.position.y = 0.22;
+  torso.add(chest);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 10), skinMat);
-  head.position.set(0, 1.32, 0);
-  head.castShadow = true;
-  body.add(head);
+  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.30, 0.11), packMat);
+  pack.position.set(0, 0.24, 0.15);
+  torso.add(pack);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 10), skinMat);
+  head.position.set(0, 0.56, 0);
+  torso.add(head);
 
   const helmet = new THREE.Mesh(
-    new THREE.SphereGeometry(0.152, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    new THREE.SphereGeometry(0.138, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
     helmetMat,
   );
-  helmet.position.set(0, 1.34, 0);
-  body.add(helmet);
+  helmet.position.set(0, 0.58, 0);
+  torso.add(helmet);
 
-  return { root, boardPivot, body, armL, armR, wheels };
+  const armGeo = new THREE.CapsuleGeometry(0.045, 0.34, 4, 8);
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.20, 0.38, 0);
+  const leftArmMesh = new THREE.Mesh(armGeo, jacketMat);
+  leftArmMesh.position.y = -0.19;
+  leftArm.add(leftArmMesh);
+  leftArm.rotation.z = -0.28;
+
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.20, 0.38, 0);
+  const rightArmMesh = new THREE.Mesh(armGeo, jacketMat);
+  rightArmMesh.position.y = -0.19;
+  rightArm.add(rightArmMesh);
+  rightArm.rotation.z = 0.28;
+  torso.add(leftArm, rightArm);
+
+  return { root, boardPivot, body, torso, leftArm, rightArm, rightLeg, wheels };
 }
 
-// ------------------------------------------------------------ Spark & dust particles
-class ParticlePool {
-  constructor(scene, count = 120) {
-    this.items = [];
-    const geo = new THREE.BoxGeometry(0.07, 0.07, 0.07);
-    for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xffbe3b, transparent: true, opacity: 0 });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      scene.add(mesh);
-      this.items.push({ mesh, vel: new THREE.Vector3(), life: 0, maxLife: 0.4 });
-    }
-    this.cursor = 0;
-  }
+const skaterVis = buildSkater();
+scene.add(skaterVis.root);
 
-  emit(pos, vel, color = 0xffbe3b, life = 0.35) {
-    const p = this.items[this.cursor];
-    this.cursor = (this.cursor + 1) % this.items.length;
-    p.mesh.position.copy(pos);
-    p.mesh.material.color.setHex(color);
-    p.mesh.material.opacity = 1;
-    p.mesh.visible = true;
-    p.vel.copy(vel);
-    p.life = life;
-    p.maxLife = life;
-  }
+// Sparks & burst particles
+const MAX_PARTICLES = 180;
+const partGeo = new THREE.BufferGeometry();
+const partPos = new Float32Array(MAX_PARTICLES * 3);
+const partCol = new Float32Array(MAX_PARTICLES * 3);
+partGeo.setAttribute("position", new THREE.BufferAttribute(partPos, 3));
+partGeo.setAttribute("color", new THREE.BufferAttribute(partCol, 3));
+const partMesh = new THREE.Points(
+  partGeo,
+  new THREE.PointsMaterial({ size: 0.19, vertexColors: true, transparent: true, opacity: 0.92, depthWrite: false }),
+);
+partMesh.frustumCulled = false;
+scene.add(partMesh);
 
-  update(dt) {
-    for (const p of this.items) {
-      if (p.life <= 0) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.mesh.visible = false;
-        continue;
-      }
-      p.vel.y -= 14 * dt;
-      p.mesh.position.addScaledVector(p.vel, dt);
-      const t = p.life / p.maxLife;
-      p.mesh.material.opacity = t;
-      p.mesh.scale.setScalar(0.5 + 0.7 * t);
-    }
+const particles = [];
+function spawnBurst(lat, lon, height, count, colorHex, speed = 4.5) {
+  const col = new THREE.Color(colorHex);
+  for (let i = 0; i < count; i++) {
+    if (particles.length >= MAX_PARTICLES) particles.shift();
+    const ang = Math.random() * Math.PI * 2;
+    const spd = (0.35 + Math.random() * 0.65) * speed;
+    particles.push({
+      lat,
+      lon,
+      height,
+      ve: Math.cos(ang) * spd,
+      vy: 1.5 + Math.random() * 3.2,
+      vs: Math.sin(ang) * spd,
+      life: 0.35 + Math.random() * 0.4,
+      maxLife: 0.75,
+      r: col.r,
+      g: col.g,
+      b: col.b,
+    });
   }
 }
 
-// ------------------------------------------------------------ Main game
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-document.body.appendChild(renderer.domElement);
+// Dynamic street-following rings
+const RING_COUNT = 6;
+const ringGeo = new THREE.TorusGeometry(1.15, 0.11, 14, 32);
+const ringInnerGeo = new THREE.TorusGeometry(0.86, 0.04, 10, 24);
+const ringMat = new THREE.MeshStandardMaterial({
+  color: 0xffbe3b,
+  emissive: 0xff8c1a,
+  emissiveIntensity: 0.55,
+  roughness: 0.25,
+  metalness: 0.7,
+});
+const ringHighMat = new THREE.MeshStandardMaterial({
+  color: 0x4ce0b3,
+  emissive: 0x16a37f,
+  emissiveIntensity: 0.6,
+  roughness: 0.25,
+  metalness: 0.7,
+});
 
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 1600);
-const audio = new SkateAudio();
-const particles = new ParticlePool(scene, 140);
-const skater = buildSkater();
-scene.add(skater.root);
+const rings = [];
+function createRingMesh(high) {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(ringGeo, high ? ringHighMat : ringMat));
+  g.add(new THREE.Mesh(ringInnerGeo, high ? ringHighMat : ringMat));
+  g.visible = false;
+  scene.add(g);
+  return g;
+}
 
-const collider = new CityCollider(THREE, 5);
-let cityRoot = null;
-let lightingRig = null;
-let timeOfDay = params.get("time") ?? "day";
-if (!TIME_ORDER.includes(timeOfDay)) timeOfDay = "day";
+function clearRings() {
+  for (const r of rings) scene.remove(r.mesh);
+  rings.length = 0;
+}
 
-// HUD elements
-const $ = (id) => document.getElementById(id);
-const ui = {
-  score: $("score"), best: $("best"), timer: $("timer"), rings: $("rings"),
-  speed: $("speed"), surface: $("surface"), charge: $("charge"),
-  trickName: $("trick-name"), trickPts: $("trick-pts"),
-  balanceWrap: $("balance-wrap"), balanceLabel: $("balance-label"), balanceDot: $("balance-dot"),
-  credits: $("credits"), overlay: $("overlay"), status: $("status"),
-  runStats: $("run-stats"), cardActions: $("card-actions"),
-  finalScore: $("final-score"), finalCombo: $("final-combo"), finalRings: $("final-rings"),
-  btnPlay: $("btn-play"), btnFree: $("btn-free"), btnTime: $("btn-time"),
-  btnMode: $("btn-mode"), btnMute: $("btn-mute"), btnReset: $("btn-reset"),
-  btnCredits: $("btn-credits"),
-};
+function ensureRingsAhead() {
+  if (!explorer) return;
+  // Prune rings far behind the player (> 32 m behind).
+  const fwdE = Math.sin(player.heading * DEG2RAD);
+  const fwdS = -Math.cos(player.heading * DEG2RAD);
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i];
+    const [de, ds] = deltaGeo(player.lat, player.lon, r.lat, r.lon, player.height);
+    const along = de * fwdE + ds * fwdS;
+    const dist = Math.hypot(de, ds);
+    if (along < -22 || dist > 260) {
+      scene.remove(r.mesh);
+      rings.splice(i, 1);
+    }
+  }
+  // Extend chain ahead along the real road network from Explorer's live semantic tiles.
+  while (rings.length < RING_COUNT) {
+    const anchor = rings.length > 0
+      ? rings[rings.length - 1]
+      : { lat: player.lat, lon: player.lon, heading: player.heading, height: player.groundH };
+    const stepDist = rings.length === 0 ? 22 : 24 + (rings.length % 2) * 5;
+    let next = explorer.roadAhead(anchor.lat, anchor.lon, anchor.heading, stepDist, 0);
+    if (!next) {
+      // Fallback: continue straight along current heading if road tile is still streaming in.
+      const rad = anchor.heading * DEG2RAD;
+      const p = stepGeo(anchor.lat, anchor.lon, Math.sin(rad) * stepDist, -Math.cos(rad) * stepDist, anchor.height);
+      const g = explorer.groundAt(p.lat, p.lon, anchor.height + 15);
+      if (!g) break;
+      next = { lat: p.lat, lon: p.lon, heading: anchor.heading, height: g.height };
+    }
+    const high = (ringsCollected + rings.length) % 3 === 2;
+    rings.push({
+      lat: next.lat,
+      lon: next.lon,
+      height: next.height + (high ? 2.25 : 1.35),
+      heading: next.heading,
+      high,
+      mesh: createRingMesh(high),
+      phase: Math.random() * Math.PI * 2,
+    });
+  }
+}
 
-// Game state
-const state = {
-  ready: false,
-  playing: false,
-  freeSkate: false,
-  timeLeft: 90,
-  score: 0,
-  bestScore: Number(localStorage.getItem("limmat-line-best") || 0),
-  bestCombo: 0,
-  pos: new THREE.Vector3(0, 1, 0),
-  vel: new THREE.Vector3(0, 0, 0),
-  heading: -0.6, // radians, 0 = -Z (north)
+// ---------------------------------------------------------------------------
+// Game & physics state (pure WGS84 + local ENU velocity)
+// ---------------------------------------------------------------------------
+let explorer = null;
+let activeSpot = SPOTS[0];
+let mode = "timed"; // "timed" | "free"
+let phase = "loading"; // "loading" | "ready" | "playing" | "finished"
+let timeLeft = 90;
+let score = 0;
+let bestScore = Number(localStorage.getItem("many-town-skate-best") || "0");
+let bestCombo = 0;
+let ringsCollected = 0;
+let creditsPopulated = false;
+let regionsPopulated = false;
+let slowFrames = 0;
+
+ui.best.textContent = `Best: ${bestScore.toLocaleString()}`;
+
+const player = {
+  lat: activeSpot.lat,
+  lon: activeSpot.lon,
+  height: activeSpot.height,
+  groundH: activeSpot.height,
+  ve: 0,
+  vy: 0,
+  vs: 0,
+  heading: activeSpot.heading,
   grounded: true,
-  surface: "paving",
-  groundNormal: new THREE.Vector3(0, 1, 0),
-  crouch: 0,
-  airTime: 0,
-  airSpinAcc: 0,
-  trickAnim: null, // { name, axis, duration, elapsed, completed }
+  paved: true,
+  slopeE: 0,
+  slopeS: 0,
   grinding: false,
+  grindNormal: [0, 0],
+  grindBalance: 0,
   manual: false,
-  balance: 0,
-  balanceVel: 0,
-  comboPts: 0,
-  comboMult: 0,
-  comboTricks: [],
-  feedTimer: 0,
-  feedKind: "",
-  shake: 0,
+  manualBalance: 0,
+  ollieCharge: 0,
+  pushTimer: 0,
   bailTimer: 0,
-  spawnPos: new THREE.Vector3(0, 2, 0),
-  spawnHeading: -0.6,
-  rings: [],
-  ringsCollected: 0,
-  ramps: [],
+  airTime: 0,
+  airSpinAccum: 0,
+  airSpinCredited: 0,
+  trickAnim: null,
+  trickTime: 0,
+  comboTricks: [],
+  comboBase: 0,
+  comboMult: 0,
+  comboGrace: 0,
+  feedTimer: 0,
+  feedState: "",
 };
-ui.best.textContent = `Best: ${state.bestScore.toLocaleString()}`;
 
-function applyLighting(nextTime) {
-  timeOfDay = nextTime;
-  if (lightingRig) scene.remove(lightingRig.group);
-  lightingRig = createManyTownLighting(THREE, { timeOfDay, shadowExtent: 140 });
-  scene.add(lightingRig.group);
-  scene.background = lightingRig.haze.clone();
-  scene.fog = new THREE.FogExp2(lightingRig.haze, 1 / (lightingRig.sight * 0.25));
-  renderer.toneMappingExposure = lightingRig.exposure;
-  if (cityRoot) applyManyTownMaterials(THREE, cityRoot, { timeOfDay });
-  ui.btnTime.innerHTML = TIME_LABELS[timeOfDay];
+const cam = {
+  lat: activeSpot.lat,
+  lon: activeSpot.lon,
+  height: activeSpot.height + 3,
+  heading: activeSpot.heading,
+  pitch: -12,
+};
+
+// ---------------------------------------------------------------------------
+// Input (keyboard + touch)
+// ---------------------------------------------------------------------------
+const keys = new Set();
+const touchState = { left: false, right: false, push: false, ollie: false, flip: false, grind: false };
+
+function setTrickFeed(name, ptsText, stateClass = "") {
+  ui.trickName.textContent = name;
+  ui.trickName.className = `trick-name ${stateClass}`;
+  ui.trickPts.textContent = ptsText;
+  player.feedTimer = 1.8;
+  player.feedState = stateClass;
 }
 
-// Pick a wide, sunny asphalt street spawn with clear sightline (e.g. Limmatquai)
-// and scatter golden rings cleanly along open streets!
-function populateCourse() {
-  const spots = collider.roadSpots;
-  // Measure how wide & wall-free a street is along `heading` for 40 m ahead.
-  const scoreLine = (s, heading) => {
-    const fx = -Math.sin(heading), fz = -Math.cos(heading);
-    const rx = Math.cos(heading), rz = -Math.sin(heading);
-    let score = 0;
-    for (let dist = 4; dist <= 40; dist += 4) {
-      const px = s.x + fx * dist, pz = s.z + fz * dist;
-      const g = collider.sampleGround(px, pz, s.y + 4);
-      if (!g || Math.abs(g.y - s.y) > 5.0) return -1e6;
-      const probePos = { x: px, y: g.y, z: pz };
-      const probeVel = { x: fx, y: 0, z: fz };
-      if (collider.resolveWall(probePos, probeVel, 3.0)) return -1e6;
-      score += g.kind === "asphalt" ? 5 : g.kind === "paving" ? 2 : 0.2;
-      // Reward wide open boulevards (check 4 m to left and right for openness / river).
-      for (const side of [-4, 4]) {
-        const sx = px + rx * side, sz = pz + rz * side;
-        const sg = collider.sampleGround(sx, sz, s.y + 4);
-        const sw = collider.sampleWater(sx, sz);
-        if (sg && (sg.kind === "asphalt" || sg.kind === "paving")) score += 1.2;
-        if (sw !== null) score += 2.0; // Bonus for scenic waterfront boulevard!
-      }
-    }
-    return score;
-  };
-
-  let bestSpawn = null;
-  let bestHeading = 0;
-  let bestScore = -Infinity;
-  const asphaltSpots = spots.filter((s) => s.kind === "asphalt");
-  const pool = asphaltSpots.length > 20 ? asphaltSpots : spots;
-  const stride = Math.max(1, Math.floor(pool.length / 260));
-  for (let i = 0; i < pool.length; i += stride) {
-    const s = pool[i];
-    const r = Math.hypot(s.x, s.z);
-    if (r > 105) continue;
-    for (let k = 0; k < 12; k++) {
-      const h = (k / 12) * Math.PI * 2;
-      const ahead = scoreLine(s, h);
-      if (ahead < 0) continue;
-      const sc = ahead - r * 0.06;
-      if (sc > bestScore) {
-        bestScore = sc;
-        bestSpawn = s;
-        bestHeading = h;
-      }
-    }
-  }
-  if (bestSpawn) {
-    state.spawnPos.set(bestSpawn.x, bestSpawn.y + 0.05, bestSpawn.z);
-    state.spawnHeading = bestHeading;
-  } else {
-    const g = collider.sampleGround(0, 0);
-    state.spawnPos.set(0, (g?.y ?? 0) + 0.1, 0);
-    state.spawnHeading = 0;
-  }
-
-  // Place 16 golden checkpoint rings: first 3 directly along the opening boulevard!
-  const ringGeo = new THREE.TorusGeometry(1.15, 0.12, 10, 24);
-  const ringMat = new THREE.MeshStandardMaterial({
-    color: 0xffbe3b, emissive: 0xff8c1a, emissiveIntensity: 0.65, roughness: 0.25, metalness: 0.75,
-  });
-  const chosen = [];
-  const addRing = (x, y, z) => {
-    const mesh = new THREE.Mesh(ringGeo, ringMat.clone());
-    mesh.position.set(x, y + 1.55, z);
-    mesh.castShadow = false;
-    scene.add(mesh);
-    chosen.push({ x, y: y + 1.55, z, mesh, collected: false });
-  };
-  const fx = -Math.sin(state.spawnHeading), fz = -Math.cos(state.spawnHeading);
-  for (const dist of [14, 28, 42]) {
-    const rx = state.spawnPos.x + fx * dist;
-    const rz = state.spawnPos.z + fz * dist;
-    const g = collider.sampleGround(rx, rz, state.spawnPos.y + 5);
-    if (g && (g.kind === "asphalt" || g.kind === "paving")) addRing(rx, g.y, rz);
-  }
-  const sorted = [...pool].sort((a, b) => b.y - a.y);
-  for (const s of sorted) {
-    if (chosen.length >= 16) break;
-    if (Math.hypot(s.x - state.spawnPos.x, s.z - state.spawnPos.z) < 12) continue;
-    if (chosen.some((c) => Math.hypot(c.x - s.x, c.z - s.z) < 20)) continue;
-    addRing(s.x, s.y, s.z);
-  }
-  state.rings = chosen;
-}
-
-function respawn() {
-  state.pos.copy(state.spawnPos);
-  state.vel.set(0, 0, 0);
-  state.heading = state.spawnHeading;
-  state.grounded = true;
-  state.grinding = false;
-  state.manual = false;
-  state.trickAnim = null;
-  state.crouch = 0;
-  state.bailTimer = 0;
-  clearCombo(false);
-  updateCamera(1);
-}
-
-function startRun(freeSkate) {
-  audio.unlock();
-  state.freeSkate = freeSkate;
-  state.playing = true;
-  state.timeLeft = 90;
-  state.score = 0;
-  state.bestCombo = 0;
-  state.ringsCollected = 0;
-  for (const r of state.rings) {
-    r.collected = false;
-    r.mesh.visible = true;
-  }
-  ui.btnMode.innerHTML = freeSkate ? '♾<span class="txt"> Free</span>' : '⏱<span class="txt"> Timed</span>';
-  ui.overlay.classList.add("hidden");
-  respawn();
-  syncHud();
-}
-
-function finishRun() {
-  state.playing = false;
-  bankCombo();
-  if (state.score > state.bestScore) {
-    state.bestScore = state.score;
-    localStorage.setItem("limmat-line-best", String(state.bestScore));
-  }
-  ui.best.textContent = `Best: ${state.bestScore.toLocaleString()}`;
-  ui.finalScore.textContent = state.score.toLocaleString();
-  ui.finalCombo.textContent = state.bestCombo.toLocaleString();
-  ui.finalRings.textContent = `${state.ringsCollected}/${state.rings.length}`;
-  ui.status.textContent = "Time's up! Ready for another line down Zürich?";
-  ui.runStats.style.display = "grid";
-  ui.cardActions.style.display = "flex";
-  ui.overlay.classList.remove("hidden");
-}
-
-// ------------------------------------------------------------ Trick & combo engine
-function addTrick(name, pts) {
-  state.comboPts += pts;
-  state.comboMult += 1;
-  state.comboTricks.push(name);
-  if (state.comboTricks.length > 5) state.comboTricks.shift();
-  state.feedKind = "";
-  state.feedTimer = 2.2;
-  showFeed(state.comboTricks.join(" + "), `${state.comboPts} × ${state.comboMult}`);
+function addComboTrick(name, pts) {
+  player.comboTricks.push(name);
+  player.comboBase += pts;
+  player.comboMult += 1;
+  player.comboGrace = 0.85;
+  const label = player.comboTricks.slice(-4).join(" + ");
+  setTrickFeed(label, `${player.comboBase.toLocaleString()} × ${player.comboMult}`);
 }
 
 function bankCombo() {
-  if (state.comboPts <= 0) return;
-  const total = state.comboPts * Math.max(1, state.comboMult);
-  state.score += total;
-  if (total > state.bestCombo) state.bestCombo = total;
-  if (state.score > state.bestScore) {
-    state.bestScore = state.score;
-    localStorage.setItem("limmat-line-best", String(state.bestScore));
-    ui.best.textContent = `Best: ${state.bestScore.toLocaleString()}`;
+  if (player.comboMult === 0) return;
+  const total = player.comboBase * player.comboMult;
+  score += total;
+  if (total > bestCombo) bestCombo = total;
+  if (score > bestScore) {
+    bestScore = score;
+    localStorage.setItem("many-town-skate-best", String(bestScore));
+    ui.best.textContent = `Best: ${bestScore.toLocaleString()}`;
   }
-  state.feedKind = "banked";
-  state.feedTimer = 1.8;
-  showFeed(state.comboTricks.join(" + "), `+${total.toLocaleString()}!`);
-  state.comboPts = 0;
-  state.comboMult = 0;
-  state.comboTricks = [];
+  ui.score.textContent = score.toLocaleString();
+  setTrickFeed(`${player.comboTricks.slice(-3).join(" + ")}!`, `+${total.toLocaleString()}`, "banked");
+  player.comboTricks = [];
+  player.comboBase = 0;
+  player.comboMult = 0;
+  player.comboGrace = 0;
 }
 
-function clearCombo(bailed) {
-  if (bailed && state.comboPts > 0) {
-    audio.playBail();
-    state.shake = 0.55;
-    state.bailTimer = 0.85;
-    state.feedKind = "bailed";
-    state.feedTimer = 1.6;
-    showFeed("BAILED!", `Lost ${(state.comboPts * Math.max(1, state.comboMult)).toLocaleString()} pts`);
+function bailCombo(reason = "BAILED!") {
+  if (player.comboMult > 0) {
+    setTrickFeed(reason, `Lost ${(player.comboBase * player.comboMult).toLocaleString()}`, "bailed");
+  } else {
+    setTrickFeed(reason, "", "bailed");
   }
-  state.comboPts = 0;
-  state.comboMult = 0;
-  state.comboTricks = [];
+  player.comboTricks = [];
+  player.comboBase = 0;
+  player.comboMult = 0;
+  player.comboGrace = 0;
+  player.grinding = false;
+  player.manual = false;
+  player.trickAnim = null;
+  player.bailTimer = 0.85;
+  player.ve *= 0.25;
+  player.vs *= 0.25;
+  audio.playBail();
+  spawnBurst(player.lat, player.lon, player.height + 0.3, 18, 0xff5c39, 4.2);
 }
 
-function showFeed(title, pts) {
-  ui.trickName.textContent = title;
-  ui.trickName.className = `trick-name ${state.feedKind}`;
-  ui.trickPts.textContent = pts;
+function triggerOllie() {
+  const power = Math.max(0.28, player.ollieCharge);
+  player.ollieCharge = 0;
+  const wasGrinding = player.grinding;
+  const wasManual = player.manual;
+  player.grinding = false;
+  player.manual = false;
+  player.grounded = false;
+  player.vy = 5.4 + power * 3.8;
+  player.airTime = 0;
+  player.airSpinAccum = 0;
+  player.airSpinCredited = 0;
+  audio.playOllie(power);
+  if (wasGrinding) {
+    // Pop slightly away from the wall on dismount.
+    player.ve += player.grindNormal[0] * 2.4;
+    player.vs += player.grindNormal[1] * 2.4;
+    addComboTrick("Wall Pop", 150);
+  } else if (wasManual) {
+    addComboTrick("Manual Pop", 120);
+  } else if (power > 0.72) {
+    addComboTrick("Big Ollie", 100);
+  }
 }
 
-// ------------------------------------------------------------ Input
-const keys = new Set();
-window.addEventListener("keydown", (e) => {
+function triggerAirTrick(kind) {
+  if (player.grounded || player.grinding || player.trickAnim) return;
+  player.trickAnim = kind;
+  player.trickTime = 0;
+  audio.playTrick();
+  const table = {
+    kickflip: ["Kickflip", 250],
+    shuvit: ["360 Shuvit", 300],
+    backflip: ["Backflip", 500],
+  };
+  const [name, pts] = table[kind];
+  addComboTrick(name, pts);
+  spawnBurst(player.lat, player.lon, player.height + 0.25, 10, 0x4ce0b3, 3.0);
+}
+
+addEventListener("keydown", (e) => {
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
   audio.unlock();
-  const fresh = !keys.has(e.code);
+  if (e.repeat) return;
   keys.add(e.code);
-
-  if (!fresh) return;
   if (e.code === "KeyT") {
-    applyLighting(TIME_ORDER[(TIME_ORDER.indexOf(timeOfDay) + 1) % TIME_ORDER.length]);
-  } else if (e.code === "KeyR" && state.ready) {
-    respawn();
-  } else if (e.code === "KeyM") {
-    audio.setMuted(!audio.muted);
-    ui.btnMute.textContent = audio.muted ? "🔇" : "🔊";
-  } else if (state.playing && !state.grounded && !state.grinding && state.bailTimer <= 0) {
-    if ((e.code === "KeyJ" || e.code === "Digit1") && !state.trickAnim) {
-      state.trickAnim = { name: "Kickflip", axis: "z", turns: 1, duration: 0.42, elapsed: 0, pts: 250 };
-      audio.playTrick();
-    } else if ((e.code === "KeyK" || e.code === "Digit2") && !state.trickAnim) {
-      state.trickAnim = { name: "360 Shuvit", axis: "y", turns: 1, duration: 0.46, elapsed: 0, pts: 350 };
-      audio.playTrick();
-    } else if ((e.code === "KeyL" || e.code === "Digit3") && !state.trickAnim) {
-      state.trickAnim = { name: "Backflip", axis: "bodyX", turns: 1, duration: 0.62, elapsed: 0, pts: 650 };
-      audio.playTrick();
-    }
+    timeIdx = (timeIdx + 1) % TIME_MODES.length;
+    syncLighting(TIME_MODES[timeIdx]);
   }
+  if (e.code === "KeyM") toggleMute();
+  if (e.code === "KeyR" && phase === "playing") resetSkaterToSpot(activeSpot, false);
+  if (phase !== "playing" || player.bailTimer > 0) return;
+  if (e.code === "KeyJ") triggerAirTrick("kickflip");
+  if (e.code === "KeyK") triggerAirTrick("shuvit");
+  if (e.code === "KeyL") triggerAirTrick("backflip");
 });
 
-window.addEventListener("keyup", (e) => {
+addEventListener("keyup", (e) => {
   keys.delete(e.code);
-  if (e.code === "Space") triggerOllieRelease();
+  if (e.code === "Space" && phase === "playing" && (player.grounded || player.grinding) && player.bailTimer <= 0) {
+    triggerOllie();
+  }
 });
 
-ui.btnPlay.onclick = () => startRun(false);
-ui.btnFree.onclick = () => startRun(true);
-ui.btnTime.onclick = () => applyLighting(TIME_ORDER[(TIME_ORDER.indexOf(timeOfDay) + 1) % TIME_ORDER.length]);
-ui.btnMode.onclick = () => { if (state.ready) startRun(!state.freeSkate); };
-ui.btnMute.onclick = () => {
-  audio.setMuted(!audio.muted);
-  ui.btnMute.textContent = audio.muted ? "🔇" : "🔊";
-};
-ui.btnReset.onclick = () => { if (state.ready) respawn(); };
-ui.btnCredits.onclick = () => ui.credits.classList.toggle("open");
+addEventListener("blur", () => {
+  keys.clear();
+  for (const k of Object.keys(touchState)) touchState[k] = false;
+});
 
-// Touch controls for phones & tablets
-function triggerOllieRelease() {
-  if (!state.playing || (!state.grounded && !state.grinding) || state.bailTimer > 0) return;
-  const power = 0.45 + 0.55 * state.crouch;
-  state.vel.y = 6.4 + power * 4.6;
-  state.grounded = false;
-  state.grinding = false;
-  state.manual = false;
-  state.crouch = 0;
-  state.airTime = 0;
-  state.airSpinAcc = 0;
-  audio.playOllie(power);
-  for (let i = 0; i < 8; i++) {
-    particles.emit(
-      state.pos.clone().add(new THREE.Vector3(0, 0.1, 0)),
-      new THREE.Vector3((Math.random() - 0.5) * 3, Math.random() * 2.5, (Math.random() - 0.5) * 3),
-      0xd8d8d0, 0.28,
-    );
-  }
-}
-
-let flipCycle = 0;
-const FLIPS = [
-  { name: "Kickflip", axis: "z", turns: 1, duration: 0.42, pts: 250 },
-  { name: "360 Shuvit", axis: "y", turns: 1, duration: 0.46, pts: 350 },
-  { name: "Backflip", axis: "bodyX", turns: 1, duration: 0.62, pts: 650 },
-];
-function bindHold(id, code, onRelease) {
+function bindTouchBtn(id, key, onPress, onRelease) {
   const el = $(id);
   if (!el) return;
   const down = (e) => {
     e.preventDefault();
     audio.unlock();
-    keys.add(code);
+    touchState[key] = true;
     el.classList.add("active");
+    if (onPress) onPress();
   };
   const up = (e) => {
     e.preventDefault();
-    if (!keys.has(code)) return;
-    keys.delete(code);
+    if (!touchState[key]) return;
+    touchState[key] = false;
     el.classList.remove("active");
     if (onRelease) onRelease();
   };
@@ -518,449 +560,848 @@ function bindHold(id, code, onRelease) {
   el.addEventListener("pointercancel", up);
   el.addEventListener("pointerleave", up);
 }
-bindHold("t-left", "KeyA");
-bindHold("t-right", "KeyD");
-bindHold("t-push", "KeyW");
-bindHold("t-grind", "KeyE");
-bindHold("t-ollie", "Space", triggerOllieRelease);
-const flipBtn = $("t-flip");
-if (flipBtn) {
-  flipBtn.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    audio.unlock();
-    flipBtn.classList.add("active");
-    if (state.playing && !state.grounded && !state.grinding && !state.trickAnim && state.bailTimer <= 0) {
-      const f = FLIPS[flipCycle++ % FLIPS.length];
-      state.trickAnim = { ...f, elapsed: 0 };
-      audio.playTrick();
+
+bindTouchBtn("t-left", "left");
+bindTouchBtn("t-right", "right");
+bindTouchBtn("t-push", "push");
+bindTouchBtn("t-grind", "grind");
+bindTouchBtn("t-flip", "flip", () => {
+  if (phase !== "playing" || player.bailTimer > 0) return;
+  if (!player.grounded && !player.grinding) {
+    const tricks = ["kickflip", "shuvit", "backflip"];
+    triggerAirTrick(tricks[Math.floor(Math.random() * tricks.length)]);
+  }
+});
+bindTouchBtn("t-ollie", "ollie", null, () => {
+  if (phase === "playing" && (player.grounded || player.grinding) && player.bailTimer <= 0) triggerOllie();
+});
+
+// ---------------------------------------------------------------------------
+// Spot management & reset
+// ---------------------------------------------------------------------------
+function populateSpotMenu() {
+  ui.spot.innerHTML = "";
+  for (const s of SPOTS) {
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = s.name;
+    ui.spot.appendChild(opt);
+  }
+  ui.spot.value = activeSpot.id;
+}
+populateSpotMenu();
+
+function resetSkaterToSpot(spot, snapToRoad = true) {
+  activeSpot = spot;
+  let lat = spot.lat;
+  let lon = spot.lon;
+  let heading = spot.heading;
+  let height = spot.height;
+
+  if (explorer) {
+    const landed = snapToRoad ? explorer.landAt(spot.lat, spot.lon, spot.heading) : null;
+    if (landed) {
+      lat = landed.lat;
+      lon = landed.lon;
+      heading = landed.heading;
+      height = landed.height;
+    } else {
+      const g = explorer.groundAt(spot.lat, spot.lon, 2500);
+      if (g) height = g.height;
     }
-  });
-  const endFlip = () => flipBtn.classList.remove("active");
-  flipBtn.addEventListener("pointerup", endFlip);
-  flipBtn.addEventListener("pointercancel", endFlip);
+  }
+
+  player.lat = lat;
+  player.lon = lon;
+  player.height = height;
+  player.groundH = height;
+  player.heading = heading;
+  const rad = heading * DEG2RAD;
+  player.ve = Math.sin(rad) * 4.5;
+  player.vs = -Math.cos(rad) * 4.5;
+  player.vy = 0;
+  player.grounded = true;
+  player.paved = true;
+  player.grinding = false;
+  player.manual = false;
+  player.ollieCharge = 0;
+  player.bailTimer = 0;
+  player.trickAnim = null;
+  player.comboTricks = [];
+  player.comboBase = 0;
+  player.comboMult = 0;
+  player.comboGrace = 0;
+
+  // Snap chase camera cleanly behind the skater.
+  const back = stepGeo(lat, lon, -Math.sin(rad) * 5.2, Math.cos(rad) * 5.2, height);
+  cam.lat = back.lat;
+  cam.lon = back.lon;
+  cam.height = height + 2.4;
+  cam.heading = heading;
+  cam.pitch = -11;
+  if (explorer) explorer.setPose(cam.lat, cam.lon, cam.height, cam.heading, cam.pitch);
+
+  clearRings();
+  ensureRingsAhead();
 }
 
-// ------------------------------------------------------------ Physics step
-const forward = new THREE.Vector3();
-const right = new THREE.Vector3();
+function startRun(selectedMode) {
+  audio.unlock();
+  mode = selectedMode;
+  score = 0;
+  bestCombo = 0;
+  ringsCollected = 0;
+  timeLeft = 90;
+  phase = "playing";
+  ui.score.textContent = "0";
+  ui.rings.textContent = "Rings 0";
+  ui.btnMode.innerHTML = mode === "timed" ? '⏱<span class="txt"> Timed</span>' : '∞<span class="txt"> Free</span>';
+  ui.overlay.classList.add("hidden");
+  resetSkaterToSpot(activeSpot, true);
+  setTrickFeed(activeSpot.name, "Drop in & carve the streets!");
+}
+
+function finishRun() {
+  bankCombo();
+  phase = "finished";
+  ui.status.textContent = "Time's up! Switch towns or drop back in to beat your high score.";
+  ui.loadBar.style.display = "none";
+  ui.runStats.style.display = "grid";
+  ui.finalScore.textContent = score.toLocaleString();
+  ui.finalCombo.textContent = bestCombo.toLocaleString();
+  ui.finalRings.textContent = String(ringsCollected);
+  ui.btnPlay.textContent = "Run Again (90s)";
+  ui.actions.style.display = "flex";
+  ui.overlay.classList.remove("hidden");
+}
+
+function toggleMute() {
+  audio.setMuted(!audio.muted);
+  ui.btnMute.textContent = audio.muted ? "🔇" : "🔊";
+}
+
+ui.btnPlay.onclick = () => startRun("timed");
+ui.btnFree.onclick = () => startRun("free");
+ui.btnTime.onclick = () => {
+  timeIdx = (timeIdx + 1) % TIME_MODES.length;
+  syncLighting(TIME_MODES[timeIdx]);
+};
+ui.btnMode.onclick = () => {
+  if (phase === "playing") startRun(mode === "timed" ? "free" : "timed");
+};
+ui.btnMute.onclick = toggleMute;
+ui.btnReset.onclick = () => {
+  if (phase === "playing") resetSkaterToSpot(activeSpot, true);
+};
+ui.btnCredits.onclick = () => ui.credits.classList.toggle("open");
+ui.spot.onchange = () => {
+  const found = SPOTS.find((s) => s.id === ui.spot.value);
+  if (!found) return;
+  activeSpot = found;
+  // Jump camera over to stream the new town immediately.
+  if (explorer) {
+    const rad = found.heading * DEG2RAD;
+    const back = stepGeo(found.lat, found.lon, -Math.sin(rad) * 5.2, Math.cos(rad) * 5.2, found.height);
+    explorer.setPose(back.lat, back.lon, found.height + 3, found.heading, -12);
+  }
+  resetSkaterToSpot(found, true);
+  setTrickFeed(found.name, "Streaming live tiles…");
+};
+
+// ---------------------------------------------------------------------------
+// Physics step using live Explorer ground + building queries
+// ---------------------------------------------------------------------------
+function sampleGroundWithSlope(lat, lon, under) {
+  const g = explorer.groundAt(lat, lon, under);
+  if (!g) return null;
+  const pe = stepGeo(lat, lon, 1.0, 0, g.height);
+  const ps = stepGeo(lat, lon, 0, 1.0, g.height);
+  const ge = explorer.groundAt(pe.lat, pe.lon, g.height + 1.5);
+  const gs = explorer.groundAt(ps.lat, ps.lon, g.height + 1.5);
+  const slopeE = ge ? Math.max(-0.45, Math.min(0.45, ge.height - g.height)) : 0;
+  const slopeS = gs ? Math.max(-0.45, Math.min(0.45, gs.height - g.height)) : 0;
+  return { height: g.height, paved: g.paved, slopeE, slopeS };
+}
 
 function stepPhysics(dt) {
-  if (!state.playing) return;
+  if (!explorer) return;
 
-  if (!state.freeSkate) {
-    state.timeLeft = Math.max(0, state.timeLeft - dt);
-    if (state.timeLeft <= 0) {
+  // Keep player snapped to real ground when idle on the title screen.
+  if (phase !== "playing") {
+    const g = sampleGroundWithSlope(player.lat, player.lon, player.height + 2.5);
+    if (g) {
+      player.groundH = g.height;
+      player.height = g.height;
+      player.slopeE = g.slopeE;
+      player.slopeS = g.slopeS;
+    }
+    return;
+  }
+
+  if (mode === "timed") {
+    timeLeft = Math.max(0, timeLeft - dt);
+    const m = Math.floor(timeLeft / 60);
+    const s = Math.floor(timeLeft % 60);
+    ui.timer.textContent = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    ui.timer.classList.toggle("low", timeLeft < 15);
+    if (timeLeft <= 0) {
       finishRun();
       return;
     }
+  } else {
+    ui.timer.textContent = "FREE";
+    ui.timer.classList.remove("low");
   }
 
-  if (state.bailTimer > 0) {
-    state.bailTimer -= dt;
-    state.vel.multiplyScalar(Math.max(0, 1 - 4.5 * dt));
-    state.pos.addScaledVector(state.vel, dt);
-    const g = collider.sampleGround(state.pos.x, state.pos.z, state.pos.y + 1.5);
-    if (g) state.pos.y = g.y;
-    return;
+  const left = keys.has("KeyA") || keys.has("ArrowLeft") || touchState.left;
+  const right = keys.has("KeyD") || keys.has("ArrowRight") || touchState.right;
+  const steer = (right ? 1 : 0) - (left ? 1 : 0);
+  const push = keys.has("KeyW") || keys.has("ArrowUp") || touchState.push;
+  const manualKey = keys.has("KeyS") || keys.has("ArrowDown");
+  const grindKey = keys.has("KeyE") || keys.has("ShiftLeft") || keys.has("ShiftRight") || touchState.grind;
+  const ollieHold = keys.has("Space") || touchState.ollie;
+
+  if (player.bailTimer > 0) {
+    player.bailTimer = Math.max(0, player.bailTimer - dt);
   }
 
-  const push = keys.has("KeyW") || keys.has("ArrowUp");
-  const brake = keys.has("KeyS") || keys.has("ArrowDown");
-  const left = keys.has("KeyA") || keys.has("ArrowLeft");
-  const turnR = keys.has("KeyD") || keys.has("ArrowRight");
-  const wantGrind = keys.has("KeyE") || keys.has("ShiftLeft") || keys.has("ShiftRight");
-  const charging = keys.has("Space");
-
-  forward.set(-Math.sin(state.heading), 0, -Math.cos(state.heading));
-  right.set(Math.cos(state.heading), 0, -Math.sin(state.heading));
-
-  const horizSpeed = Math.hypot(state.vel.x, state.vel.z);
-
-  if (state.grinding) {
-    // Grind balance mini-game + sparks!
-    const steer = (turnR ? 1 : 0) - (left ? 1 : 0);
-    state.balanceVel += (steer * 2.6 + (Math.random() - 0.5) * 1.8 + state.balance * 1.2) * dt;
-    state.balance += state.balanceVel * dt;
-    state.balanceVel *= 0.92;
-    state.comboPts += Math.round(90 * dt);
-    state.pos.addScaledVector(state.vel, dt);
-    const edge = collider.findGrindEdge(state.pos.x, state.pos.y, state.pos.z, 2.0);
-    if (!edge || !wantGrind || Math.abs(state.balance) > 1.05 || horizSpeed < 2.2) {
-      const bailed = Math.abs(state.balance) > 1.05;
-      state.grinding = false;
-      if (bailed) clearCombo(true);
-    } else {
-      state.pos.y = THREE.MathUtils.lerp(state.pos.y, edge.y, 12 * dt);
-      particles.emit(
-        state.pos.clone().add(new THREE.Vector3(0, 0.08, 0)),
-        new THREE.Vector3(-state.vel.x * 0.25 + (Math.random() - 0.5) * 2.5, 1.5 + Math.random() * 2.2, -state.vel.z * 0.25 + (Math.random() - 0.5) * 2.5),
-        0xffd060, 0.25,
-      );
+  if (player.feedTimer > 0) {
+    player.feedTimer -= dt;
+    if (player.feedTimer <= 0 && player.comboMult === 0) {
+      ui.trickName.textContent = "";
+      ui.trickPts.textContent = "";
     }
-  } else if (state.grounded) {
-    // Carve steering
-    const steer = (left ? 1 : 0) - (turnR ? 1 : 0);
-    const turnRate = state.manual ? 2.0 : 2.35 - Math.min(0.85, horizSpeed * 0.025);
-    state.heading += steer * turnRate * dt;
-    forward.set(-Math.sin(state.heading), 0, -Math.cos(state.heading));
+  }
 
-    // Align horizontal velocity smoothly toward deck heading (carve grip!)
-    const speed = Math.hypot(state.vel.x, state.vel.z);
-    let forwardSpeed = state.vel.x * forward.x + state.vel.z * forward.z;
-    if (push) forwardSpeed += (forwardSpeed < 12 ? 15.5 : 8.5) * dt;
-    if (brake && !state.manual) forwardSpeed -= 14.0 * dt;
+  const gNow = sampleGroundWithSlope(player.lat, player.lon, player.height + 2.0);
+  if (gNow) {
+    player.groundH = gNow.height;
+    player.paved = gNow.paved;
+    player.slopeE = gNow.slopeE;
+    player.slopeS = gNow.slopeS;
+  }
 
-    // Real gravity downhill slope acceleration!
-    const slopePush = (state.groundNormal.x * forward.x + state.groundNormal.z * forward.z) * 22.0;
-    forwardSpeed += slopePush * dt;
+  // Trick animation progress
+  if (player.trickAnim) {
+    const dur = player.trickAnim === "backflip" ? 0.56 : 0.42;
+    player.trickTime += dt;
+    if (player.trickTime >= dur) {
+      player.trickAnim = null;
+      player.trickTime = 0;
+    }
+  }
 
-    // Surface rolling drag (asphalt fast, paving medium, grass slow)
-    const drag = state.surface === "grass" || state.surface === "land" ? 2.6 : state.surface === "paving" ? 0.55 : 0.34;
-    forwardSpeed *= Math.max(0, 1 - drag * dt);
-    forwardSpeed = THREE.MathUtils.clamp(forwardSpeed, -4, 29);
+  const hSpeed = Math.hypot(player.ve, player.vs);
+  const rad = player.heading * DEG2RAD;
+  const fwdE = Math.sin(rad);
+  const fwdS = -Math.cos(rad);
 
-    const grip = Math.min(1, 8.5 * dt);
-    state.vel.x = THREE.MathUtils.lerp(state.vel.x, forward.x * forwardSpeed, grip);
-    state.vel.z = THREE.MathUtils.lerp(state.vel.z, forward.z * forwardSpeed, grip);
-    state.vel.y = 0;
+  if (player.grinding) {
+    // Wall-ride / ledge grind along a real building wall!
+    player.grindBalance += (steer * 1.9 + (Math.random() - 0.5) * 1.45) * dt;
+    if (Math.abs(player.grindBalance) > 1.0) {
+      bailCombo("LOST BALANCE!");
+    } else {
+      const grindSpd = Math.max(7.5, hSpeed);
+      player.ve = fwdE * grindSpd;
+      player.vs = fwdS * grindSpd;
+      player.vy = 0;
+      const step = stepGeo(player.lat, player.lon, player.ve * dt, player.vs * dt, player.height);
+      player.lat = step.lat;
+      player.lon = step.lon;
+      const gGrind = explorer.groundAt(player.lat, player.lon, player.height + 1.5);
+      if (gGrind) player.height = gGrind.height + 0.55;
+      player.comboBase += Math.round(115 * dt);
+      if (Math.random() < 0.6) spawnBurst(player.lat, player.lon, player.height, 2, 0xffbe3b, 2.4);
 
-    // Ollie crouch charge
-    state.crouch = charging ? Math.min(1, state.crouch + 2.2 * dt) : Math.max(0, state.crouch - 6 * dt);
-
-    // Manual balancing if holding S while already in a combo
-    if (state.manual) {
-      if (!brake || speed < 2.2) {
-        state.manual = false;
-        bankCombo();
+      const wall = explorer.wallPush(player.lat, player.lon, 0.9, 1.35);
+      if (!wall || !grindKey) {
+        player.grinding = false;
+        player.grounded = false;
+        player.vy = 1.8;
       } else {
-        state.comboPts += Math.round(55 * dt);
-        state.balanceVel += ((turnR ? 1 : 0) - (left ? 1 : 0) + (Math.random() - 0.5) * 1.1) * 1.8 * dt;
-        state.balance += state.balanceVel * dt;
-        if (Math.abs(state.balance) > 1.05) {
-          state.manual = false;
-          clearCombo(true);
+        const pushStep = stepGeo(player.lat, player.lon, wall[0] * 0.45, wall[1] * 0.45, player.height);
+        player.lat = pushStep.lat;
+        player.lon = pushStep.lon;
+      }
+    }
+  } else if (player.grounded) {
+    // Carve steering
+    const turnRate = (115 - Math.min(48, hSpeed * 2.2)) * (player.manual ? 0.65 : 1.0);
+    player.heading = (player.heading + steer * turnRate * dt + 360) % 360;
+    const nRad = player.heading * DEG2RAD;
+    const nfE = Math.sin(nRad);
+    const nfS = -Math.cos(nRad);
+
+    // Align horizontal momentum to board carve direction
+    let speed = Math.hypot(player.ve, player.vs);
+    const align = Math.min(1, dt * 8.5);
+    if (speed > 0.2) {
+      const curE = player.ve / speed;
+      const curS = player.vs / speed;
+      const mixE = curE + (nfE - curE) * align;
+      const mixS = curS + (nfS - curS) * align;
+      const mLen = Math.hypot(mixE, mixS) || 1;
+      player.ve = (mixE / mLen) * speed;
+      player.vs = (mixS / mLen) * speed;
+    }
+
+    // Real downhill gravity from the live terrain slope!
+    player.ve += -player.slopeE * 11.5 * dt;
+    player.vs += -player.slopeS * 11.5 * dt;
+
+    // Push forward
+    if (push && player.bailTimer <= 0) {
+      player.pushTimer += dt * 7.5;
+      const maxPush = player.paved ? 16.5 : 11.5;
+      const along = player.ve * nfE + player.vs * nfS;
+      if (along < maxPush) {
+        const accel = (player.paved ? 10.5 : 7.0) * dt;
+        player.ve += nfE * accel;
+        player.vs += nfS * accel;
+      }
+    } else {
+      player.pushTimer = 0;
+    }
+
+    // Surface drag (paved streets glide fast; grass/offroad slows you down)
+    const drag = player.paved ? 0.34 : 1.35;
+    const damp = Math.max(0, 1 - drag * dt);
+    player.ve *= damp;
+    player.vs *= damp;
+
+    // Manual balance
+    if (manualKey && speed > 3.5 && player.bailTimer <= 0) {
+      if (!player.manual) {
+        player.manual = true;
+        player.manualBalance = 0;
+        addComboTrick("Manual", 140);
+      }
+      player.manualBalance += (steer * 1.4 + (Math.random() - 0.5) * 1.3) * dt;
+      player.comboBase += Math.round(70 * dt);
+      if (Math.abs(player.manualBalance) > 1.0) bailCombo("MANUAL BAIL!");
+    } else if (player.manual) {
+      player.manual = false;
+      player.comboGrace = 0.5;
+    }
+
+    // Ollie charge
+    if (ollieHold && player.bailTimer <= 0) {
+      player.ollieCharge = Math.min(1, player.ollieCharge + dt * 1.9);
+    }
+
+    // Advance on ellipsoid
+    const nextPos = stepGeo(player.lat, player.lon, player.ve * dt, player.vs * dt, player.height);
+    player.lat = nextPos.lat;
+    player.lon = nextPos.lon;
+
+    // Real building wall collision & wall-grind entry!
+    const wall = explorer.wallPush(player.lat, player.lon, 0.8, 0.85);
+    if (wall) {
+      const [pe, ps] = wall;
+      const wLen = Math.hypot(pe, ps) || 1;
+      const ne = pe / wLen;
+      const ns = ps / wLen;
+      const pushed = stepGeo(player.lat, player.lon, pe, ps, player.height);
+      player.lat = pushed.lat;
+      player.lon = pushed.lon;
+
+      const vn = player.ve * ne + player.vs * ns;
+      if (grindKey && hSpeed > 5.5 && Math.abs(vn) < hSpeed * 0.72 && player.bailTimer <= 0) {
+        // Snap into a wall-ride grind along the facade!
+        const t1e = -ns;
+        const t1s = ne;
+        const dot = player.ve * t1e + player.vs * t1s;
+        const te = dot >= 0 ? t1e : -t1e;
+        const ts = dot >= 0 ? t1s : -t1s;
+        player.grinding = true;
+        player.manual = false;
+        player.grindNormal = [ne, ns];
+        player.grindBalance = 0;
+        player.heading = ((Math.atan2(te, -ts) * RAD2DEG) + 360) % 360;
+        addComboTrick("Wall Grind", 320);
+      } else if (vn < 0) {
+        // Smooth elastic slide / bounce off the real building wall
+        player.ve -= 1.35 * vn * ne;
+        player.vs -= 1.35 * vn * ns;
+        if (-vn > 11.0 && player.bailTimer <= 0) {
+          bailCombo("SLAMMED WALL!");
         }
       }
-    } else if (state.comboPts > 0) {
-      bankCombo();
     }
 
-    // Move & follow real Zürich terrain!
-    state.pos.x += state.vel.x * dt;
-    state.pos.z += state.vel.z * dt;
-    collider.resolveWall(state.pos, state.vel);
+    // Stick to real ground height (or launch off a steep drop/ledge!)
+    const gAfter = explorer.groundAt(player.lat, player.lon, player.height + 1.4);
+    if (gAfter) {
+      if (player.height - gAfter.height > 0.75) {
+        player.grounded = false;
+        player.vy = 0;
+        player.airTime = 0;
+      } else {
+        player.height = gAfter.height;
+        player.groundH = gAfter.height;
+        player.vy = 0;
+      }
+    }
 
-    const ground = collider.sampleGround(state.pos.x, state.pos.z, state.pos.y + 1.25);
-    if (ground && state.pos.y - ground.y < 0.75) {
-      state.pos.y = ground.y;
-      state.groundNormal.set(ground.nx, ground.ny, ground.nz);
-      state.surface = ground.kind;
-    } else {
-      // Dropped off stairs / ledge / terrace -> airborne!
-      state.grounded = false;
-      state.airTime = 0;
-      state.airSpinAcc = 0;
+    // Bank combo after grace timer
+    if (player.comboMult > 0 && !player.manual && !player.grinding) {
+      player.comboGrace -= dt;
+      if (player.comboGrace <= 0) bankCombo();
     }
   } else {
     // Airborne!
-    state.airTime += dt;
-    const spin = (left ? 1 : 0) - (turnR ? 1 : 0);
-    const spinDelta = spin * 5.2 * dt;
-    state.heading += spinDelta;
-    state.airSpinAcc += Math.abs(spinDelta);
-
-    // Update active trick animation
-    if (state.trickAnim) {
-      state.trickAnim.elapsed += dt;
-      if (state.trickAnim.elapsed >= state.trickAnim.duration) {
-        addTrick(state.trickAnim.name, state.trickAnim.pts);
-        state.trickAnim = null;
-      }
+    player.airTime += dt;
+    player.vy -= 17.5 * dt;
+    const spinStep = steer * 270 * dt;
+    player.heading = (player.heading + spinStep + 360) % 360;
+    player.airSpinAccum += Math.abs(spinStep);
+    if (player.airSpinAccum - player.airSpinCredited >= 180) {
+      player.airSpinCredited += 180;
+      addComboTrick(player.airSpinCredited >= 360 ? "360 Spin" : "180 Spin", 180);
     }
 
-    state.vel.y -= 21.0 * dt;
-    state.pos.addScaledVector(state.vel, dt);
-    collider.resolveWall(state.pos, state.vel);
+    const nextPos = stepGeo(player.lat, player.lon, player.ve * dt, player.vs * dt, player.height);
+    player.lat = nextPos.lat;
+    player.lon = nextPos.lon;
+    player.height += player.vy * dt;
 
-    // Check grind snap onto nearby kerb!
-    if (wantGrind && state.vel.y < 2.5) {
-      const edge = collider.findGrindEdge(state.pos.x, state.pos.y, state.pos.z, 1.85);
-      if (edge) {
-        state.grinding = true;
-        state.trickAnim = null;
-        state.balance = 0;
-        state.balanceVel = 0;
-        state.pos.set(edge.x, edge.y, edge.z);
-        const speed = Math.max(7.5, Math.hypot(state.vel.x, state.vel.z));
-        const dot = state.vel.x * edge.dirX + state.vel.z * edge.dirZ >= 0 ? 1 : -1;
-        state.vel.set(edge.dirX * dot * speed, 0, edge.dirZ * dot * speed);
-        state.heading = Math.atan2(-state.vel.x, -state.vel.z);
-        addTrick("50-50 Kerb Grind", 300);
-        return;
-      }
-    }
-
-    // Landing check
-    const ground = collider.sampleGround(state.pos.x, state.pos.z, state.pos.y + 0.6);
-    if (ground && state.pos.y <= ground.y && state.vel.y <= 0) {
-      state.pos.y = ground.y;
-      state.groundNormal.set(ground.nx, ground.ny, ground.nz);
-      state.surface = ground.kind;
-      state.grounded = true;
-      const bigDrop = state.vel.y < -11.5;
-      state.vel.y = 0;
-
-      // Award spin bonus
-      const spins180 = Math.floor(state.airSpinAcc / (Math.PI * 0.85));
-      if (spins180 >= 1) addTrick(`${spins180 * 180}° Spin`, spins180 * 180);
-      if (bigDrop) addTrick("Big Drop", 250);
-
-      if (state.trickAnim && state.trickAnim.elapsed < state.trickAnim.duration * 0.78) {
-        // Landed mid-flip -> bail!
-        state.trickAnim = null;
-        clearCombo(true);
+    // Building collision while airborne (can catch a wall grind mid-air!)
+    const above = Math.max(0.4, player.height - player.groundH);
+    const wall = explorer.wallPush(player.lat, player.lon, above, 0.85);
+    if (wall) {
+      const [pe, ps] = wall;
+      const wLen = Math.hypot(pe, ps) || 1;
+      const ne = pe / wLen;
+      const ns = ps / wLen;
+      const pushed = stepGeo(player.lat, player.lon, pe, ps, player.height);
+      player.lat = pushed.lat;
+      player.lon = pushed.lon;
+      if (grindKey && hSpeed > 4.5 && player.bailTimer <= 0) {
+        const t1e = -ns;
+        const t1s = ne;
+        const dot = player.ve * t1e + player.vs * t1s;
+        const te = dot >= 0 ? t1e : -t1e;
+        const ts = dot >= 0 ? t1s : -t1s;
+        player.grinding = true;
+        player.grounded = false;
+        player.trickAnim = null;
+        player.grindNormal = [ne, ns];
+        player.grindBalance = 0;
+        player.heading = ((Math.atan2(te, -ts) * RAD2DEG) + 360) % 360;
+        addComboTrick("Air Wallride", 380);
       } else {
-        state.trickAnim = null;
-        audio.playLand(bigDrop);
-        if (bigDrop) state.shake = 0.28;
-        if (brake && state.comboPts > 0 && horizSpeed > 2.5) {
-          state.manual = true;
-          state.balance = 0;
-          state.balanceVel = 0;
-          addTrick("Manual", 150);
+        const vn = player.ve * ne + player.vs * ns;
+        if (vn < 0) {
+          player.ve -= 1.3 * vn * ne;
+          player.vs -= 1.3 * vn * ns;
+        }
+      }
+    }
+
+    // Touchdown
+    const gLand = explorer.groundAt(player.lat, player.lon, player.height + 1.5);
+    if (gLand && player.height <= gLand.height) {
+      player.height = gLand.height;
+      player.groundH = gLand.height;
+      player.vy = 0;
+      player.grounded = true;
+      if (player.trickAnim) {
+        bailCombo("LANDED MID-TRICK!");
+      } else {
+        audio.playLand(player.airTime > 0.6);
+        if (player.airTime > 0.72) addComboTrick("Big Air", 200);
+        if (manualKey && hSpeed > 3.5) {
+          player.manual = true;
+          player.manualBalance = 0;
+          addComboTrick("Manual Link", 160);
         } else {
-          bankCombo();
+          player.comboGrace = 0.65;
+        }
+      }
+      player.airTime = 0;
+      player.airSpinAccum = 0;
+      player.airSpinCredited = 0;
+    }
+  }
+
+  // Ring collection & dynamic street streaming
+  ensureRingsAhead();
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i];
+    const dHoriz = distanceM(player.lat, player.lon, r.lat, r.lon);
+    const dVert = Math.abs(player.height + 0.9 - r.height);
+    if (dHoriz < 2.15 && dVert < 2.1) {
+      ringsCollected += 1;
+      ui.rings.textContent = `Rings ${ringsCollected}`;
+      audio.playRing(player.comboMult + 1);
+      addComboTrick(r.high ? "High Ring" : "Street Ring", r.high ? 350 : 250);
+      spawnBurst(r.lat, r.lon, r.height, 26, r.high ? 0x4ce0b3 : 0xffbe3b, 5.2);
+      scene.remove(r.mesh);
+      rings.splice(i, 1);
+      ensureRingsAhead();
+    }
+  }
+
+  // Update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) {
+      particles.splice(i, 1);
+      continue;
+    }
+    p.vy -= 9.8 * dt;
+    const step = stepGeo(p.lat, p.lon, p.ve * dt, p.vs * dt, p.height);
+    p.lat = step.lat;
+    p.lon = step.lon;
+    p.height += p.vy * dt;
+  }
+
+  // HUD updates
+  const kmh = Math.round(Math.hypot(player.ve, player.vs) * 3.6);
+  ui.speed.textContent = String(kmh);
+  ui.surface.textContent = player.grinding
+    ? "wall grind"
+    : !player.grounded
+      ? "airborne"
+      : player.manual
+        ? "manual"
+        : player.paved
+          ? "paved street"
+          : "off-road";
+  ui.charge.style.width = `${Math.round(player.ollieCharge * 100)}%`;
+
+  const showBal = player.grinding || player.manual;
+  ui.balanceWrap.classList.toggle("show", showBal);
+  if (showBal) {
+    ui.balanceLabel.textContent = player.grinding ? "WALL GRIND BALANCE" : "MANUAL BALANCE";
+    const val = player.grinding ? player.grindBalance : player.manualBalance;
+    ui.balanceDot.style.left = `${50 + val * 44}%`;
+  }
+
+  audio.updateRoll(
+    Math.hypot(player.ve, player.vs),
+    player.grounded,
+    player.grinding,
+    player.paved ? "asphalt" : "grass",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Collision-safe chase camera + 1:1 sync between Explorer and Three.js
+// ---------------------------------------------------------------------------
+function updateCameraAndScene(dt, nowSec) {
+  const hSpeed = Math.hypot(player.ve, player.vs);
+  const steer = (keys.has("KeyD") || keys.has("ArrowRight") || touchState.right ? 1 : 0)
+    - (keys.has("KeyA") || keys.has("ArrowLeft") || touchState.left ? 1 : 0);
+
+  // Smooth chase heading toward skater's travel direction (or idle orbit on title card)
+  let targetHeading = player.heading;
+  if (phase !== "playing") {
+    targetHeading = (player.heading + Math.sin(nowSec * 0.35) * 14 + 360) % 360;
+  } else if (hSpeed > 2.5 && player.grounded) {
+    targetHeading = ((Math.atan2(player.ve, -player.vs) * RAD2DEG) + 360) % 360;
+  }
+  const diffH = wrapAngleDeg(targetHeading - cam.heading);
+  cam.heading = (cam.heading + diffH * Math.min(1, dt * 6.5) + 360) % 360;
+
+  const camRad = cam.heading * DEG2RAD;
+  const distBack = 4.9 + Math.min(1.6, hSpeed * 0.08);
+  const targetHeight = player.height + 2.35 + Math.min(0.45, hSpeed * 0.02);
+
+  // Pull camera in along the arm if a building wall stands behind the skater.
+  let safeDist = distBack;
+  if (explorer) {
+    for (let frac = 0.35; frac <= 1.0; frac += 0.2) {
+      const test = stepGeo(
+        player.lat,
+        player.lon,
+        -Math.sin(camRad) * distBack * frac,
+        Math.cos(camRad) * distBack * frac,
+        targetHeight,
+      );
+      if (explorer.wallPush(test.lat, test.lon, 2.0, 0.7)) {
+        safeDist = Math.max(1.8, distBack * Math.max(0.25, frac - 0.18));
+        break;
+      }
+    }
+  }
+
+  const desired = stepGeo(
+    player.lat,
+    player.lon,
+    -Math.sin(camRad) * safeDist,
+    Math.cos(camRad) * safeDist,
+    targetHeight,
+  );
+  const [de, ds] = deltaGeo(cam.lat, cam.lon, desired.lat, desired.lon, cam.height);
+  const follow = Math.min(1, dt * 11);
+  const moved = stepGeo(cam.lat, cam.lon, de * follow, ds * follow, cam.height);
+  cam.lat = moved.lat;
+  cam.lon = moved.lon;
+
+  // Never dip camera below terrain behind the skater.
+  let minCamH = player.groundH + 1.1;
+  if (explorer) {
+    const gCam = explorer.groundAt(cam.lat, cam.lon, targetHeight + 4);
+    if (gCam) minCamH = Math.max(minCamH, gCam.height + 0.9);
+  }
+  const clampedTargetH = Math.max(minCamH, targetHeight);
+  cam.height += (clampedTargetH - cam.height) * Math.min(1, dt * 10);
+
+  // Compute exact pitch aiming at skater's upper body (player.height + 1.15 m).
+  const lookHoriz = Math.max(0.5, distanceM(cam.lat, cam.lon, player.lat, player.lon));
+  const lookVert = (player.height + 1.18) - cam.height;
+  const targetPitch = Math.atan2(lookVert, lookHoriz) * RAD2DEG;
+  cam.pitch += (targetPitch - cam.pitch) * Math.min(1, dt * 10);
+
+  // 1) Push exact pose into many.town Explorer!
+  if (explorer) {
+    explorer.setPose(cam.lat, cam.lon, cam.height, cam.heading, cam.pitch);
+  }
+
+  // 2) Match Three.js camera 1:1 to Explorer's exact pose & FOV!
+  const pose = createPose(cam.lat, cam.lon, cam.height);
+  const eul = cameraEuler(cam.heading, cam.pitch);
+  camera.position.set(0, 0, 0);
+  camera.rotation.set(eul.x, eul.y, eul.z, eul.order);
+
+  // Place skater in camera-relative local ENU metres.
+  const [sx, sy, sz] = pose.relative(player.lat, player.lon, player.height);
+  skaterVis.root.position.set(sx, sy, sz);
+  skaterVis.root.rotation.order = "YXZ";
+  skaterVis.root.rotation.y = -player.heading * DEG2RAD;
+  skaterVis.root.rotation.z = player.grounded ? -steer * Math.min(0.24, hSpeed * 0.018) : 0;
+  skaterVis.root.rotation.x = player.manual ? 0.22 : 0;
+
+  // Board trick rotations & wheel spin
+  const wheelSpin = hSpeed * dt / 0.032;
+  for (const w of skaterVis.wheels) w.rotation.x -= wheelSpin;
+
+  skaterVis.boardPivot.rotation.set(0, 0, 0);
+  skaterVis.body.rotation.set(0, 0, 0);
+  skaterVis.body.position.y = 0.10 - player.ollieCharge * 0.16;
+  if (player.trickAnim === "kickflip") {
+    skaterVis.boardPivot.rotation.z = (player.trickTime / 0.42) * Math.PI * 2;
+  } else if (player.trickAnim === "shuvit") {
+    skaterVis.boardPivot.rotation.y = (player.trickTime / 0.42) * Math.PI * 2;
+  } else if (player.trickAnim === "backflip") {
+    skaterVis.body.rotation.x = (player.trickTime / 0.56) * Math.PI * 2;
+    skaterVis.boardPivot.rotation.x = skaterVis.body.rotation.x;
+  }
+  skaterVis.leftArm.rotation.z = -0.32 - (player.grounded ? 0 : 0.45) - (player.grinding ? 0.55 : 0);
+  skaterVis.rightArm.rotation.z = 0.32 + (player.grounded ? 0 : 0.45) + (player.grinding ? 0.55 : 0);
+  skaterVis.rightLeg.rotation.x = player.pushTimer > 0 ? Math.sin(player.pushTimer) * 0.55 : 0;
+
+  // Contact shadow on real street surface underneath skater
+  const above = Math.max(0, player.height - player.groundH);
+  const [shx, shy, shz] = pose.relative(player.lat, player.lon, player.groundH + 0.04);
+  shadowMesh.position.set(shx, shy, shz);
+  const sc = Math.max(0.42, 1.0 - above * 0.14);
+  shadowMesh.scale.set(sc, sc, 1);
+  shadowMesh.material.opacity = Math.max(0.18, 0.9 - above * 0.22);
+
+  // Place rings & cull any occluded behind real buildings!
+  for (const r of rings) {
+    const [rx, ry, rz] = pose.relative(r.lat, r.lon, r.height + Math.sin(nowSec * 3.1 + r.phase) * 0.14);
+    r.mesh.position.set(rx, ry, rz);
+    r.mesh.rotation.y = -r.heading * DEG2RAD + Math.sin(nowSec * 1.4 + r.phase) * 0.25;
+    r.mesh.visible = !explorer || explorer.visible(cam.lat, cam.lon, cam.height, r.lat, r.lon, r.height);
+  }
+
+  // Update particle buffer in camera-relative coords
+  for (let i = 0; i < MAX_PARTICLES; i++) {
+    if (i < particles.length) {
+      const p = particles[i];
+      const [px, py, pz] = pose.relative(p.lat, p.lon, p.height);
+      partPos[i * 3] = px;
+      partPos[i * 3 + 1] = py;
+      partPos[i * 3 + 2] = pz;
+      const fade = Math.max(0, p.life / p.maxLife);
+      partCol[i * 3] = p.r * fade;
+      partCol[i * 3 + 1] = p.g * fade;
+      partCol[i * 3 + 2] = p.b * fade;
+    } else {
+      partPos[i * 3] = 0;
+      partPos[i * 3 + 1] = -9999;
+      partPos[i * 3 + 2] = 0;
+    }
+  }
+  partGeo.attributes.position.needsUpdate = true;
+  partGeo.attributes.color.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Resize & live metadata sync
+// ---------------------------------------------------------------------------
+function syncSize() {
+  const w = Math.max(1, innerWidth);
+  const h = Math.max(1, innerHeight);
+  const coarse = matchMedia("(pointer:coarse),(max-width:820px)").matches;
+  const dpr = Math.min(devicePixelRatio || 1, coarse ? 1.5 : 2);
+  const pw = Math.round(w * dpr);
+  const ph = Math.round(h * dpr);
+
+  if (ui.mapCanvas.width !== pw || ui.mapCanvas.height !== ph) {
+    ui.mapCanvas.width = pw;
+    ui.mapCanvas.height = ph;
+  }
+  if (explorer) {
+    explorer.resize(pw, ph);
+    camera.fov = explorer.fov();
+  }
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", syncSize);
+
+function syncLiveCreditsAndRegions() {
+  if (!explorer) return;
+  if (!creditsPopulated) {
+    const list = explorer.credits();
+    if (list && list.length > 0) {
+      creditsPopulated = true;
+      ui.credits.textContent = "Live map: ";
+      list.forEach((c, idx) => {
+        if (idx > 0) ui.credits.append(" · ");
+        if (c.url && c.url.startsWith("https://")) {
+          const a = document.createElement("a");
+          a.href = c.url;
+          a.target = "_blank";
+          a.rel = "noopener";
+          a.textContent = c.text;
+          ui.credits.append(a);
+        } else {
+          ui.credits.append(c.text);
+        }
+      });
+    }
+  }
+  if (!regionsPopulated) {
+    const regs = explorer.regions();
+    if (regs && regs.length > 0) {
+      regionsPopulated = true;
+      for (const r of regs) {
+        if (!r.link || SPOTS.some((s) => s.name.toLowerCase().includes(r.name.toLowerCase()))) continue;
+        const m = r.link.replace(/^#/, "").split(",").map(Number);
+        if (m.length >= 2 && Number.isFinite(m[0]) && Number.isFinite(m[1])) {
+          const spot = {
+            id: `region-${r.id}`,
+            name: r.name,
+            lat: m[0],
+            lon: m[1],
+            height: Number.isFinite(m[2]) ? m[2] : 400,
+            heading: Number.isFinite(m[3]) ? m[3] : 0,
+          };
+          SPOTS.push(spot);
+          const opt = document.createElement("option");
+          opt.value = spot.id;
+          opt.textContent = spot.name;
+          ui.spot.appendChild(opt);
         }
       }
     }
   }
+}
 
-  // Water splash / out-of-bounds respawn
-  const waterY = collider.sampleWater(state.pos.x, state.pos.z);
-  if ((waterY !== null && state.pos.y < waterY + 0.15) || state.pos.y < collider.bounds.min.y - 12) {
-    clearCombo(true);
-    showFeed("SPLASH! LIMMAT RIVER", "Respawning on dry street…");
-    state.feedKind = "bailed";
-    state.feedTimer = 1.6;
-    respawn();
-    return;
-  }
+// ---------------------------------------------------------------------------
+// Bootstrap live many.town Explorer + animation loop
+// ---------------------------------------------------------------------------
+async function boot() {
+  const mapsUrl = document.body.dataset.maps && !document.body.dataset.maps.includes("{{")
+    ? document.body.dataset.maps
+    : DEFAULT_MAPS;
+  const assets = document.body.dataset.assets && !document.body.dataset.assets.includes("{{")
+    ? document.body.dataset.assets
+    : "../";
 
-  // Keep inside exported area cleanly with soft rebound
-  const pad = 4;
-  if (state.pos.x < collider.bounds.min.x + pad || state.pos.x > collider.bounds.max.x - pad ||
-      state.pos.z < collider.bounds.min.z + pad || state.pos.z > collider.bounds.max.z - pad) {
-    state.pos.x = THREE.MathUtils.clamp(state.pos.x, collider.bounds.min.x + pad, collider.bounds.max.x - pad);
-    state.pos.z = THREE.MathUtils.clamp(state.pos.z, collider.bounds.min.z + pad, collider.bounds.max.z - pad);
-    state.vel.x *= -0.5;
-    state.vel.z *= -0.5;
-    state.heading += Math.PI;
-  }
+  try {
+    ui.status.innerHTML = "Loading the <strong>many.town</strong> 3D engine &amp; landscape textures…";
+    ui.loadFill.style.width = "18%";
 
-  // Golden ring pickups!
-  for (const r of state.rings) {
-    if (r.collected) continue;
-    const d = Math.hypot(r.x - state.pos.x, (r.y - (state.pos.y + 0.9)) * 0.7, r.z - state.pos.z);
-    if (d < 2.2) {
-      r.collected = true;
-      r.mesh.visible = false;
-      state.ringsCollected++;
-      if (!state.freeSkate) state.timeLeft = Math.min(120, state.timeLeft + 6);
-      // Speed boost!
-      state.vel.x += forward.x * 4.5;
-      state.vel.z += forward.z * 4.5;
-      addTrick("Limmat Ring +6s", 400);
-      audio.playRing(state.comboMult);
-      for (let i = 0; i < 16; i++) {
-        particles.emit(
-          new THREE.Vector3(r.x, r.y, r.z),
-          new THREE.Vector3((Math.random() - 0.5) * 7, 2 + Math.random() * 4, (Math.random() - 0.5) * 7),
-          0xffbe3b, 0.55,
-        );
+    const [mod, ...pics] = await Promise.all([
+      import(assets + "page.js"),
+      ...PICTURES.map((name) =>
+        fetch(`${assets}${name}.webp`).then((r) => {
+          if (!r.ok) throw new Error(`${r.url}: ${r.status}`);
+          return r.arrayBuffer();
+        }).then((buf) => new Uint8Array(buf)),
+      ),
+    ]);
+
+    ui.loadFill.style.width = "48%";
+    await mod.default(assets + "page_bg.wasm");
+    ui.loadFill.style.width = "64%";
+
+    syncSize();
+    const worker = new Worker(assets + "decoder.js", { type: "module" });
+    const startLink = `#${activeSpot.lat},${activeSpot.lon},${activeSpot.height + 3},${activeSpot.heading},-12`;
+    explorer = await mod.Explorer.open(ui.mapCanvas, mapsUrl, startLink, false, worker, pics);
+    explorer.setFree(true);
+    explorer.setLight(TIME_MODES[timeIdx]);
+    syncSize();
+
+    ui.status.innerHTML = "Streaming live Zürich tiles from <strong>many.town</strong>…";
+    ui.loadFill.style.width = "74%";
+    resetSkaterToSpot(activeSpot, false);
+
+    let last = performance.now();
+    function tick(now) {
+      requestAnimationFrame(tick);
+      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+      last = now;
+
+      if (explorer.lost()) {
+        ui.status.textContent = "Graphics context was lost. Reload to continue.";
+        ui.overlay.classList.remove("hidden");
+        return;
       }
-      if (state.ringsCollected === state.rings.length) {
-        addTrick("ALL RINGS CLEARED!", 2500);
-        // Respawn rings for endless scoring!
-        for (const ring of state.rings) { ring.collected = false; ring.mesh.visible = true; }
+
+      syncLiveCreditsAndRegions();
+
+      if (phase === "loading") {
+        const st = explorer.status();
+        const g = explorer.groundAt(activeSpot.lat, activeSpot.lon, 2500);
+        if (st.needed > 0) {
+          const pct = 74 + Math.round((st.loaded / Math.max(1, st.needed)) * 24);
+          ui.loadFill.style.width = `${Math.min(98, pct)}%`;
+        }
+        if (st.shown && g) {
+          phase = "ready";
+          resetSkaterToSpot(activeSpot, true);
+          ui.loadBar.style.display = "none";
+          ui.status.innerHTML =
+            "Skate live across the real <strong>many.town</strong> 3D world — stream Zürich, Lugano, and beyond in real time, chain flip tricks, wall grinds &amp; street rings.";
+          ui.actions.style.display = "flex";
+        }
+      }
+
+      stepPhysics(dt);
+      updateCameraAndScene(dt, now / 1000);
+
+      // Draw live map first, then Three.js skater/rings synced in the same frame!
+      explorer.frame(now);
+      renderer.render(scene, camera);
+
+      // Adaptive quality safeguard on slow GPUs
+      if (phase === "playing" && dt > 0.045) {
+        slowFrames += 1;
+        if (slowFrames === 45 && explorer.status().high) {
+          explorer.lowerQuality();
+        }
+      } else {
+        slowFrames = Math.max(0, slowFrames - 1);
       }
     }
-  }
-
-  audio.updateRoll(horizSpeed, state.grounded, state.grinding, state.surface);
-}
-
-// ------------------------------------------------------------ Skater visuals & camera
-const camTarget = new THREE.Vector3();
-const camDesired = new THREE.Vector3();
-
-function updateSkaterVisuals(dt, time) {
-  skater.root.position.copy(state.pos);
-  skater.root.rotation.set(0, state.heading, 0);
-
-  const steer = (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0) - (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0);
-  const speed = Math.hypot(state.vel.x, state.vel.z);
-
-  // Spin wheels
-  for (const w of skater.wheels) w.rotation.x -= speed * dt * 6;
-
-  // Crouch + lean + manual tilt + trick spin!
-  skater.body.position.y = 0.11 - state.crouch * 0.22;
-  skater.body.rotation.set(0, 0, steer * 0.18);
-  skater.boardPivot.rotation.set(state.manual ? 0.26 : 0, 0, steer * 0.12);
-
-  if (state.bailTimer > 0) {
-    skater.body.rotation.x = Math.PI * 0.45;
-    skater.boardPivot.rotation.z = Math.PI;
-  } else if (state.trickAnim) {
-    const t = Math.min(1, state.trickAnim.elapsed / state.trickAnim.duration);
-    const angle = t * Math.PI * 2 * state.trickAnim.turns;
-    if (state.trickAnim.axis === "z") skater.boardPivot.rotation.z = angle;
-    else if (state.trickAnim.axis === "y") skater.boardPivot.rotation.y = angle;
-    else if (state.trickAnim.axis === "bodyX") skater.body.rotation.x = -angle;
-  }
-
-  // Arms balance wave during grind/manual
-  const wave = state.grinding || state.manual ? Math.sin(time * 10) * 0.25 + state.balance * 0.5 : 0;
-  skater.armL.rotation.z = -0.35 + wave;
-  skater.armR.rotation.z = 0.35 + wave;
-
-  // Rotate golden rings
-  for (const r of state.rings) {
-    if (!r.collected) r.mesh.rotation.y = time * 1.8;
-  }
-}
-
-function updateCamera(alpha) {
-  const speed = Math.hypot(state.vel.x, state.vel.z);
-  const backX = Math.sin(state.heading);
-  const backZ = Math.cos(state.heading);
-  const dist = 6.2 + Math.min(2.6, speed * 0.1);
-  const height = 3.1 + (state.grounded ? 0 : 0.7);
-  camDesired.set(state.pos.x + backX * dist, state.pos.y + height, state.pos.z + backZ * dist);
-  camera.position.lerp(camDesired, alpha);
-  if (state.shake > 0.01) {
-    camera.position.x += (Math.random() - 0.5) * state.shake;
-    camera.position.y += (Math.random() - 0.5) * state.shake;
-    state.shake *= 0.86;
-  }
-  camTarget.set(state.pos.x - backX * 4.5, state.pos.y + 1.35, state.pos.z - backZ * 4.5);
-  camera.lookAt(camTarget);
-  const targetFov = 62 + Math.min(18, speed * 0.7);
-  if (Math.abs(camera.fov - targetFov) > 0.1) {
-    camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 0.12);
-    camera.updateProjectionMatrix();
-  }
-}
-
-function syncHud(dt = 0) {
-  ui.score.textContent = state.score.toLocaleString();
-  const speedKmh = Math.round(Math.hypot(state.vel.x, state.vel.z) * 3.6);
-  ui.speed.textContent = String(speedKmh);
-  ui.surface.textContent = state.grinding ? "⚡ grinding" : state.manual ? "⚖ manual" : state.grounded ? state.surface : "airborne";
-  ui.charge.style.width = `${Math.round(state.crouch * 100)}%`;
-  ui.rings.textContent = `Rings ${state.ringsCollected} / ${state.rings.length}`;
-
-  if (state.freeSkate) {
-    ui.timer.textContent = "FREE";
-    ui.timer.classList.remove("low");
-  } else {
-    const secs = Math.ceil(state.timeLeft);
-    const m = String(Math.floor(secs / 60)).padStart(2, "0");
-    const s = String(secs % 60).padStart(2, "0");
-    ui.timer.textContent = `${m}:${s}`;
-    ui.timer.classList.toggle("low", secs <= 15);
-  }
-
-  const showBal = state.grinding || state.manual;
-  ui.balanceWrap.classList.toggle("show", showBal);
-  if (showBal) {
-    ui.balanceLabel.textContent = state.grinding ? "GRIND BALANCE" : "MANUAL BALANCE";
-    ui.balanceDot.style.left = `${50 + THREE.MathUtils.clamp(state.balance, -1, 1) * 46}%`;
-  }
-
-  if (state.feedTimer > 0) {
-    state.feedTimer -= dt;
-    if (state.feedTimer <= 0 && state.comboPts === 0) showFeed("", "");
-  }
-}
-
-// ------------------------------------------------------------ Load exported map
-async function init() {
-  applyLighting(timeOfDay);
-  try {
-    const loader = new GLTFLoader();
-    const gltf = await loader.loadAsync(`${MAP_DIR}/area.glb`, (ev) => {
-      if (ev.total > 0) {
-        const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
-        ui.status.innerHTML = `Loading real 3D Zürich streets from <strong>many.town</strong>… ${pct}%`;
-      } else if (ev.loaded > 0) {
-        const mb = (ev.loaded / 1e6).toFixed(1);
-        ui.status.innerHTML = `Loading real 3D Zürich streets from <strong>many.town</strong>… ${mb} MB`;
-      }
-    });
-    cityRoot = gltf.scene;
-    applyManyTownMaterials(THREE, cityRoot, { timeOfDay });
-    scene.add(cityRoot);
-
-    collider.addScene(cityRoot);
-    populateCourse();
-
-    let creditsDoc = null;
-    try {
-      const res = await fetch(`${MAP_DIR}/credits.json`);
-      if (res.ok) creditsDoc = await res.json();
-    } catch {}
-    const creditsText = formatCredits(creditsDoc ?? gltf.asset?.extras?.manyTown);
-    ui.credits.innerHTML = `${creditsText} · <a href="https://many.town" target="_blank" rel="noopener">many.town</a>`;
-
-    state.ready = true;
-    respawn();
-    ui.status.innerHTML =
-      "Carve downhill through real 3D <strong>many.town</strong> streets! Chain Kickflips (<kbd>J</kbd>), 360 Shuvits (<kbd>K</kbd>), Backflips (<kbd>L</kbd>), Kerb Grinds (<kbd>E</kbd>) &amp; Golden Rings.";
-    ui.cardActions.style.display = "flex";
-    if (params.get("autostart") === "1") startRun(params.get("free") === "1");
+    requestAnimationFrame(tick);
   } catch (err) {
     console.error(err);
-    ui.status.innerHTML =
-      `Could not load <code>${MAP_DIR}/area.glb</code>. Export an area from <strong>many.town</strong> first:
-      <code>cargo run --release -p map-export --bin many-town-export -- glb --lat 47.3701 --lon 8.5441 --radius 180 --out examples/skate/map</code>
-      Then serve the repository root over HTTP and open <code>/examples/skate/</code>.`;
+    ui.loadBar.style.display = "none";
+    ui.status.innerHTML = `Could not start the live many.town map in this browser: <code>${String(err.message || err)}</code>`;
   }
 }
 
-window.addEventListener("resize", () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
-
-// Expose lightweight inspection handle for automated tests & debugging.
-window.__SKATE__ = {
-  state,
-  applyLighting,
-  startRun,
-  collider,
-  setCamera: (pos, lookAt) => {
-    camera.position.set(...pos);
-    camera.lookAt(...lookAt);
-    renderer.render(scene, camera);
-  },
-};
-
-let last = performance.now();
-function loop(now) {
-  requestAnimationFrame(loop);
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  if (state.ready) {
-    stepPhysics(dt);
-    updateSkaterVisuals(dt, now * 0.001);
-    particles.update(dt);
-    updateCamera(Math.min(1, 8.5 * dt));
-    syncHud(dt);
-  }
-  renderer.render(scene, camera);
-}
-
-init();
-requestAnimationFrame(loop);
+boot();

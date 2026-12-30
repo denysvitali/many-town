@@ -115,13 +115,14 @@ fn main() -> Result<()> {
     for name in ["icon.svg", "overpass.woff2"] {
         fs::copy(pages.join(name), dist.join(name))?;
     }
-    copy_skate(&root, &dist)?;
+    copy_skate(&root, &dist, &folder)?;
     println!("dist/ is ready, assets in {folder}");
     Ok(())
 }
 
-/// Copies the Three.js skating demo to `dist/skate/` and the Three.js SDK to `dist/sdk/three/`.
-fn copy_skate(root: &Path, dist: &Path) -> Result<()> {
+/// Copies the live Three.js skating demo to `dist/skate/` (wired to the site's
+/// compiled `map-page` WebAssembly assets) and the Three.js SDK to `dist/sdk/three/`.
+fn copy_skate(root: &Path, dist: &Path, folder: &str) -> Result<()> {
     let sdk_src = root.join("sdk/three/materials.js");
     let sdk_dst = dist.join("sdk/three");
     fs::create_dir_all(&sdk_dst)?;
@@ -131,13 +132,16 @@ fn copy_skate(root: &Path, dist: &Path) -> Result<()> {
     let dst = dist.join("skate");
     fs::create_dir_all(&dst)?;
     fs::copy(&sdk_src, dst.join("materials.js"))?;
-    for name in ["index.html", "audio.js"] {
+    let html = fill(
+        &fs::read_to_string(src.join("index.html"))?,
+        &[("maps", MAPS.to_owned()), ("assets", format!("../{folder}/"))],
+    )?;
+    fs::write(dst.join("index.html"), html)?;
+    for name in ["audio.js", "geo.js"] {
         fs::copy(src.join(name), dst.join(name))?;
     }
-    for name in ["game.js", "collider.js"] {
-        let code = fs::read_to_string(src.join(name))?.replace("../../sdk/three/materials.js", "./materials.js");
-        fs::write(dst.join(name), code)?;
-    }
+    let game = fs::read_to_string(src.join("game.js"))?.replace("../../sdk/three/materials.js", "./materials.js");
+    fs::write(dst.join("game.js"), game)?;
     Ok(())
 }
 
@@ -152,7 +156,7 @@ authorship, licence and consent, and nothing may be published before they agree.
 
 - [join.md](join.md): the prompt to contribute a project's buildings, with the package format
 - [use.md](use.md): the prompt to bring an area of the map into any 3D project (glTF, 3D Tiles 1.1, GeoParquet, Three.js materials)
-- [skate](skate/): Limmat Line, a live Three.js downhill skating demo built on exported Zürich streets
+- [skate](skate/): live Three.js street-skating demo streaming the real many.town 3D world
 - [objects](objects/): every object on the map, with its place, licence and a link to its model as GLB
 - [Source](https://github.com/denysvitali/many-town): the checker, the exporter, the plan and the design
 ";
@@ -272,14 +276,15 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("many-town-site-skate-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
-        copy_skate(&root, &tmp).unwrap();
+        copy_skate(&root, &tmp, "a-test").unwrap();
         assert!(tmp.join("skate/index.html").is_file());
+        assert!(tmp.join("skate/geo.js").is_file());
         assert!(tmp.join("skate/materials.js").is_file());
         assert!(tmp.join("sdk/three/materials.js").is_file());
+        let html = fs::read_to_string(tmp.join("skate/index.html")).unwrap();
+        assert!(html.contains(MAPS) && html.contains("../a-test/") && !html.contains("{{"));
         let game = fs::read_to_string(tmp.join("skate/game.js")).unwrap();
-        let collider = fs::read_to_string(tmp.join("skate/collider.js")).unwrap();
         assert!(game.contains("./materials.js") && !game.contains("../../sdk/three/materials.js"));
-        assert!(collider.contains("./materials.js") && !collider.contains("../../sdk/three/materials.js"));
         let _ = fs::remove_dir_all(&tmp);
     }
 

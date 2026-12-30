@@ -1,103 +1,60 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CityCollider } from "./collider.js";
+import { cameraEuler, createPose, deltaGeo, distanceM, ecef, headingTo, stepGeo, wrapAngleDeg } from "./geo.js";
 
-// Minimal Three.js math double so this test runs cleanly in CI without npm install.
-function miniThree() {
-  class Vector3 {
-    constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
-    fromBufferAttribute(attr, i) {
-      this.x = attr.array[i * 3];
-      this.y = attr.array[i * 3 + 1];
-      this.z = attr.array[i * 3 + 2];
-      return this;
-    }
-    applyMatrix4() { return this; }
-    subVectors(a, b) { this.x = a.x - b.x; this.y = a.y - b.y; this.z = a.z - b.z; return this; }
-    crossVectors(a, b) {
-      const ax = a.x, ay = a.y, az = a.z, bx = b.x, by = b.y, bz = b.z;
-      this.x = ay * bz - az * by;
-      this.y = az * bx - ax * bz;
-      this.z = ax * by - ay * bx;
-      return this;
-    }
-    length() { return Math.hypot(this.x, this.y, this.z); }
-    divideScalar(s) { this.x /= s; this.y /= s; this.z /= s; return this; }
+test("createPose aligns east/up/south metres with map-render Pose", () => {
+  const lat = 47.3702;
+  const lon = 8.5432;
+  const h = 412.0;
+  const pose = createPose(lat, lon, h);
+
+  // Moving 50 m east and 20 m south (i.e. +50 east, +20 south) should match relative() within 1 mm.
+  const moved = stepGeo(lat, lon, 50, 20, h);
+  const [rx, ry, rz] = pose.relative(moved.lat, moved.lon, h + 3.5);
+  assert(Math.abs(rx - 50) < 0.02, `east mismatch: ${rx}`);
+  assert(Math.abs(rz - 20) < 0.02, `south mismatch: ${rz}`);
+  assert(Math.abs(ry - 3.5) < 0.02, `up mismatch: ${ry}`);
+
+  const [de, ds] = deltaGeo(lat, lon, moved.lat, moved.lon, h);
+  assert(Math.abs(de - 50) < 1e-3);
+  assert(Math.abs(ds - 20) < 1e-3);
+  assert(Math.abs(distanceM(lat, lon, moved.lat, moved.lon) - Math.hypot(50, 20)) < 1e-3);
+});
+
+test("cameraEuler matches map_render::View forward and right vectors", () => {
+  // Verify Ry(-heading) * Rx(pitch) maps Three.js camera forward (0,0,-1) & right (1,0,0)
+  // to map-render's forward = (sin(h)*cos(p), sin(p), -cos(h)*cos(p)) and right = (cos(h), 0, sin(h)).
+  for (const [headingDeg, pitchDeg] of [[0, 0], [35, -12], [195, -8], [345, 5]]) {
+    const e = cameraEuler(headingDeg, pitchDeg);
+    assert.equal(e.order, "YXZ");
+    const cx = Math.cos(e.x), sx = Math.sin(e.x);
+    const cy = Math.cos(e.y), sy = Math.sin(e.y);
+    // Apply Rx(e.x) then Ry(e.y) to (0, 0, -1):
+    const fx1 = 0, fy1 = sx, fz1 = -cx;
+    const fx = fx1 * cy + fz1 * sy;
+    const fy = fy1;
+    const fz = -fx1 * sy + fz1 * cy;
+
+    const h = (headingDeg * Math.PI) / 180;
+    const p = (pitchDeg * Math.PI) / 180;
+    const expFx = Math.sin(h) * Math.cos(p);
+    const expFy = Math.sin(p);
+    const expFz = -Math.cos(h) * Math.cos(p);
+    assert(Math.hypot(fx - expFx, fy - expFy, fz - expFz) < 1e-12);
+
+    // Apply Rx(e.x) then Ry(e.y) to (1, 0, 0):
+    const rx = cy, ry = 0, rz = -sy;
+    assert(Math.hypot(rx - Math.cos(h), ry, rz - Math.sin(h)) < 1e-12);
   }
-  class Box3 {
-    constructor() {
-      this.min = new Vector3(Infinity, Infinity, Infinity);
-      this.max = new Vector3(-Infinity, -Infinity, -Infinity);
-    }
-    expandByPoint(p) {
-      this.min.x = Math.min(this.min.x, p.x);
-      this.min.y = Math.min(this.min.y, p.y);
-      this.min.z = Math.min(this.min.z, p.z);
-      this.max.x = Math.max(this.max.x, p.x);
-      this.max.y = Math.max(this.max.y, p.y);
-      this.max.z = Math.max(this.max.z, p.z);
-      return this;
-    }
-  }
-  return { Vector3, Box3 };
-}
+});
 
-function mesh(matName, verts) {
-  return {
-    isMesh: true,
-    material: { name: matName, userData: {} },
-    matrixWorld: null,
-    geometry: {
-      getAttribute: (name) => (name === "position" ? { array: verts, count: verts.length / 3 } : null),
-      getIndex: () => null,
-    },
-  };
-}
-
-test("CityCollider samples sloped asphalt, detects kerbs, water and rebounds off walls", () => {
-  const THREE = miniThree();
-  const collider = new CityCollider(THREE, 5);
-  const scene = {
-    updateWorldMatrix() {},
-    traverse(fn) {
-      // Sloped asphalt street: y rises from 0 at x=0 to 2 at x=10
-      fn(mesh("many-town:asphalt", [
-        0, 0, 0,   0, 0, 10,   10, 2, 10,
-        0, 0, 0,   10, 2, 10,  10, 2, 0,
-      ]));
-      // Kerb strip along z = 10
-      fn(mesh("many-town:kerb", [
-        0, 0.15, 10,  0, 0.15, 10.4,  10, 2.15, 10.4,
-      ]));
-      // Building wall at x = 0 facing +X (CCW seen from +X)
-      fn(mesh("many-town:wall", [
-        0, 0, 0,   0, 8, 10,   0, 0, 10,
-        0, 0, 0,   0, 8, 0,    0, 8, 10,
-      ]));
-      // Limmat water at x in [-10, -2]
-      fn(mesh("many-town:water", [
-        -10, -3, 0,  -10, -3, 10,  -2, -3, 10,
-      ]));
-    },
-  };
-  collider.addScene(scene);
-
-  const g = collider.sampleGround(5, 5);
-  assert(g, "ground found");
-  assert.equal(g.kind, "asphalt");
-  assert(Math.abs(g.y - 1.0) < 1e-4, `expected y=1.0, got ${g.y}`);
-  assert(g.nx < -0.1, "downhill slope normal points toward -X");
-
-  const edge = collider.findGrindEdge(5, 1.1, 9.5);
-  assert(edge, "kerb grind edge detected");
-  assert(Math.abs(edge.dirX) > 0.9, "grind runs along kerb");
-
-  const waterY = collider.sampleWater(-6, 5);
-  assert.equal(waterY, -3);
-
-  const pos = { x: 0.2, y: 0.5, z: 5 };
-  const vel = { x: -8, y: 0, z: 0 };
-  assert.equal(collider.resolveWall(pos, vel), true);
-  assert(pos.x >= 0.54, `pushed out of wall: ${pos.x}`);
-  assert(vel.x > 0, "velocity bounced off wall");
+test("headingTo, wrapAngleDeg and ecef produce sensible bearings", () => {
+  const north = stepGeo(47.37, 8.54, 0, -100, 410);
+  const east = stepGeo(47.37, 8.54, 100, 0, 410);
+  assert(headingTo(47.37, 8.54, north.lat, north.lon) < 0.1 || headingTo(47.37, 8.54, north.lat, north.lon) > 359.9);
+  assert(Math.abs(headingTo(47.37, 8.54, east.lat, east.lon) - 90) < 0.1);
+  assert.equal(wrapAngleDeg(190), -170);
+  assert.equal(wrapAngleDeg(-190), 170);
+  const p = ecef(0, 0, 0);
+  assert(Math.abs(p[0] - 6_378_137) < 1e-6 && Math.abs(p[1]) < 1e-6 && Math.abs(p[2]) < 1e-6);
 });

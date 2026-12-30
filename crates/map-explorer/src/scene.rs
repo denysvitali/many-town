@@ -49,7 +49,7 @@ impl Scene {
         self.spare = (dt * 80.).clamp(1.5, 25.);
         self.learn();
         let aim = self.road(input);
-        if self.camera.update(dt, input, World { ground: &self.ground, town: &self.town }, aim) { self.dirty = true; }
+        if !self.camera.direct && self.camera.update(dt, input, World { ground: &self.ground, town: &self.town }, aim) { self.dirty = true; }
         self.select(now);
     }
 
@@ -153,7 +153,7 @@ impl Scene {
     /// Loads what the streets are where the camera is, or will come down.
     fn learn(&mut self) {
         // The first picture needs all of the line.
-        if !self.shown { return; }
+        if !self.shown && !self.camera.direct { return; }
         let c = &self.camera;
         let mut units = if self.above() < 1500. { around(c.lat, c.lon) } else { vec![] };
         for id in c.goal().into_iter().flat_map(|(lat, lon)| around(lat, lon)) {
@@ -197,6 +197,10 @@ impl Scene {
 
     pub fn drawn(&self) -> &[TileId] {
         &self.draw
+    }
+
+    pub fn town(&self) -> &Town {
+        &self.town
     }
 
     pub fn fixed_bytes(&self) -> u64 {

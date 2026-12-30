@@ -62,6 +62,32 @@ fn away(rings: &[Vec<P>], p: P) -> f64 {
     }).fold(f64::INFINITY, f64::min)
 }
 
+/// Closest point on `rings` to `p` and its distance.
+fn closest_point(rings: &[Vec<P>], p: P) -> Option<(P, f64)> {
+    let mut best: Option<(P, f64)> = None;
+    for r in rings {
+        for (&a, &b) in r.iter().zip(r.iter().cycle().skip(1)) {
+            let t = nearest(a, b, p);
+            let q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+            if best.is_none_or(|b| d < b.1) { best = Some((q, d)); }
+        }
+    }
+    best
+}
+
+/// Parameter along segment `a -> b` where it crosses `c -> d`, if they intersect.
+fn segment_hit(a: P, b: P, c: P, d: P) -> Option<f64> {
+    let (rx, ry) = (b[0] - a[0], b[1] - a[1]);
+    let (sx, sy) = (d[0] - c[0], d[1] - c[1]);
+    let denom = rx * sy - ry * sx;
+    if denom.abs() < 1e-10 { return None; }
+    let (qx, qy) = (c[0] - a[0], c[1] - a[1]);
+    let t = (qx * sy - qy * sx) / denom;
+    let u = (qx * ry - qy * rx) / denom;
+    ((0. ..=1.).contains(&t) && (0. ..=1.).contains(&u)).then_some(t)
+}
+
 /// One may come down there.
 fn open(road: &Road) -> bool {
     road.structure() != Structure::Tunnel && (drivable(road) || road.class == "pedestrian")
@@ -190,6 +216,67 @@ impl Town {
         })
     }
 
+    /// Shortest horizontal displacement `[east_m, south_m]` that pushes a circle of `radius`
+    /// metres out of any building standing at `above` metres over the ground.
+    pub fn wall_push(&self, lat: f64, lon: f64, above: f64, radius: f64) -> Option<[f64; 2]> {
+        let mut best: Option<([f64; 2], f64)> = None;
+        for (_, b) in self.blocks.values() {
+            let p = b.local(lat, lon);
+            for h in b.near(p, radius) {
+                if !(above < h.to + 0.5 && above > h.from - 2.2) { continue; }
+                let Some((q, d)) = closest_point(&h.rings, p) else { continue };
+                let inside_now = inside(&h.rings, p);
+                if !inside_now && d >= radius { continue; }
+                let (push, mag) = if inside_now {
+                    let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                    let len = d.max(1e-6);
+                    let m = d + radius;
+                    ([dx / len * m, dy / len * m], m)
+                } else {
+                    let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
+                    let len = d.max(1e-6);
+                    let m = radius - d;
+                    ([dx / len * m, dy / len * m], m)
+                };
+                if best.is_none_or(|b| mag > b.1) { best = Some((push, mag)); }
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    /// Whether the 3D line of sight between `(lat0, lon0, h0)` and `(lat1, lon1, h1)`
+    /// (radians, metres above sea level) is clear of building volumes.
+    pub fn clear_line(&self, a: (f64, f64, f64), b: (f64, f64, f64), ground: &Ground) -> bool {
+        let ga = ground.below(a.0, a.1, a.2 + 1.5);
+        let gb = ground.below(b.0, b.1, b.2 + 1.5);
+        for (_, block) in self.blocks.values() {
+            let (pa, pb) = (block.local(a.0, a.1), block.local(b.0, b.1));
+            let seg_min = [pa[0].min(pb[0]), pa[1].min(pb[1])];
+            let seg_max = [pa[0].max(pb[0]), pa[1].max(pb[1])];
+            for h in &block.houses {
+                if h.bounds[1][0] < seg_min[0] || h.bounds[0][0] > seg_max[0]
+                    || h.bounds[1][1] < seg_min[1] || h.bounds[0][1] > seg_max[1]
+                {
+                    continue;
+                }
+                for ring in &h.rings {
+                    for (&c, &d) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                        let Some(t) = segment_hit(pa, pb, c, d) else { continue };
+                        let hz = a.2 + (b.2 - a.2) * t;
+                        let g = match (ga, gb) {
+                            (Some(x), Some(y)) => x + (y - x) * t,
+                            (Some(x), None) | (None, Some(x)) => x,
+                            (None, None) => continue,
+                        };
+                        let above = hz - g;
+                        if above > h.from - 0.5 && above < h.to + 0.5 { return false; }
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Metres above the ground that clear all roofs, falling off beside them
     /// so that one glides over.
     pub fn roofs(&self, lat: f64, lon: f64) -> f64 {
@@ -261,5 +348,20 @@ pub(crate) mod tests {
         assert_eq!(t.roofs(lat, lon), 33.);
         let beside = tile.at(0.5, 0.45 + 6. / tile.metres());
         assert!((t.roofs(beside.0, beside.1) - 21.).abs() < 0.2);
+
+        // Push-out just south of the house's south wall (v = 0.45).
+        let grazing = tile.at(0.5, 0.45 + 0.3 / tile.metres());
+        let push = t.wall_push(grazing.0, grazing.1, 1.0, 0.8).expect("wall push");
+        assert!(push[1] > 0.4 && push[0].abs() < 0.05, "{push:?}");
+        assert!(t.wall_push(a, b, 1.0, 0.8).is_none());
+
+        // Sightline through the building is blocked at eye height, clear above the roof.
+        let g = slope();
+        let south = tile.at(0.5, 0.5);
+        let north = tile.at(0.5, 0.2);
+        let gs = g.top(south.0, south.1).unwrap();
+        let gn = g.top(north.0, north.1).unwrap();
+        assert!(!t.clear_line((south.0, south.1, gs + 2.), (north.0, north.1, gn + 2.), &g));
+        assert!(t.clear_line((south.0, south.1, gs + 40.), (north.0, north.1, gn + 40.), &g));
     }
 }

@@ -1,44 +1,23 @@
-# Limmat Line — Three.js Skate Demo on `many.town`
+# many.town Skate
 
-A small downhill street-skating & trick-combo demo built directly on [many.town](https://many.town) exports (`many-town-export`) and [`sdk/three/materials.js`](../../sdk/three/materials.js). Zero build step, zero npm install.
+A live Three.js street-skating game built directly on top of the streaming **many.town** 3D world — no static city cutouts or baked `.glb` slices.
 
-**[Play it live on many.town/skate/](https://many.town/skate/)**
+- Streams real 3D tiles (Zürich, Lugano, Bissone, and any region on `many.town`) directly from `rolling.fsdmap` via `Explorer` (`crates/map-explorer`).
+- Syncs a transparent `Three.js` scene 1:1 with `map-render`'s exact WGS84 camera pose and projection (`geo.js`).
+- Queries live ground heights, downhill slopes, paved vs off-road surfaces, building wall collisions, line-of-sight occlusion, and street-following waypoints (`roadAhead`) directly from the streamed map tiles.
 
-## Run locally
+## Running locally
 
-1. Export an area from `many.town` (for example Grossmünster → Limmatquai in Zürich — real downhill slope from the church terrace down to the Limmat river):
+Build the site (which compiles `map-page` WebAssembly + copies `dist/skate/`) and serve `dist/`:
 
-   ```sh
-   cargo run --release -p map-export --bin many-town-export -- glb \
-     --lat 47.3701 --lon 8.5441 --radius 180 \
-     --elevation ground \
-     --out examples/skate/map
-   ```
+```bash
+cargo run --locked -p site
+python3 -m http.server -d dist 8080
+# Open http://localhost:8080/skate/
+```
 
-2. Serve the repository root over HTTP:
+Run the math unit tests:
 
-   ```sh
-   python3 -m http.server 8000
-   ```
-
-3. Open **http://localhost:8000/examples/skate/** and hit **Drop In**!
-
-## Skate any other town on `many.town`
-
-Export any covered place (e.g. Lugano waterfront `--lat 46.0039 --lon 8.9535 --radius 180`) into `examples/skate/map-lugano` and open `http://localhost:8000/examples/skate/?map=./map-lugano`.
-
-## Controls
-
-| Key | Action |
-| --- | --- |
-| `W` / `↑` | Push / accelerate |
-| `A` / `D` or `←` / `→` | Carve (ground), Spin 180°/360° (air), Balance (grind/manual) |
-| `Space` (hold & release) | Crouch & Ollie |
-| `J` / `1` (air) | Kickflip |
-| `K` / `2` (air) | 360 Shuvit |
-| `L` / `3` (air) | Backflip |
-| `E` / `Shift` | Snap to nearby kerb for a 50-50 Grind |
-| `S` / `↓` | Brake, or hold on landing for a Manual |
-| `T` | Toggle Day / Sunset / Night (`map-render` lighting presets) |
-| `M` | Mute / unmute procedural Web Audio |
-| `R` | Respawn at the top of the hill |
+```bash
+node --test examples/skate/skate.test.mjs
+```

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Limmat Line — many.town Three.js Skate Demo</title>
+<title>many.town Skate — Live 3D World Demo</title>
 <style>
   :root {
     --bg: rgba(12, 16, 24, 0.76);
@@ -12,13 +12,23 @@
     --hot: #ff5c39;
     --mint: #4ce0b3;
     --text: #f4f6fa;
-    --muted: rgba(244, 246, 250, 0.76);
+    --muted: rgba(244, 246, 250, 0.78);
   }
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1420; color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; touch-action: none; }
-  canvas { display: block; width: 100vw; height: 100vh; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #0d1420; color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; touch-action: none;
+  }
 
-  .hud { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); gap: 8px; }
+  #viewport { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  #viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #game-canvas { pointer-events: none; }
+
+  .hud {
+    position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column;
+    justify-content: space-between; padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+    gap: 8px; z-index: 4;
+  }
   .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: nowrap; }
   .panel { background: var(--bg); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px; }
   .score-box { min-width: 112px; }
@@ -26,13 +36,19 @@
   .score { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.05; color: var(--accent); }
   .best { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
 
-  .center-top { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; flex-shrink: 0; }
-  .timer { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 0.04em; padding: 5px 12px; }
+  .center-top { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; flex-shrink: 0; pointer-events: auto; }
+  .top-meta { display: flex; gap: 6px; align-items: center; }
+  .timer { font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 0.04em; padding: 5px 12px; }
   .timer.low { color: var(--hot); border-color: rgba(255, 92, 57, 0.6); }
   .rings {
     font-size: 11px; color: var(--mint); font-weight: 700;
     background: var(--bg); border: 1px solid var(--border); border-radius: 99px;
-    padding: 2px 10px; backdrop-filter: blur(8px);
+    padding: 3px 10px; backdrop-filter: blur(8px);
+  }
+  select.spot-select {
+    appearance: none; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 99px; padding: 4px 12px; font-size: 11px; font-weight: 700; cursor: pointer;
+    backdrop-filter: blur(8px); max-width: 190px; text-overflow: ellipsis;
   }
 
   .top-right { display: flex; gap: 6px; align-items: center; pointer-events: auto; flex-wrap: wrap; justify-content: flex-end; }
@@ -47,8 +63,8 @@
   button.primary:hover { background: #ffd06a; }
 
   .trick-feed {
-    position: fixed; left: 50%; top: 102px; transform: translateX(-50%);
-    text-align: center; pointer-events: none; width: min(92vw, 520px);
+    position: fixed; left: 50%; top: 108px; transform: translateX(-50%);
+    text-align: center; pointer-events: none; width: min(92vw, 520px); z-index: 5;
   }
   .trick-name {
     font-size: 20px; font-weight: 900; letter-spacing: 0.03em; text-transform: uppercase;
@@ -59,8 +75,8 @@
   .trick-pts { font-size: 14px; font-weight: 800; color: var(--accent); text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85); margin-top: 2px; }
 
   .balance-wrap {
-    position: fixed; left: 50%; top: 156px; transform: translateX(-50%);
-    width: 170px; opacity: 0; transition: opacity 0.12s; text-align: center;
+    position: fixed; left: 50%; top: 162px; transform: translateX(-50%);
+    width: 170px; opacity: 0; transition: opacity 0.12s; text-align: center; z-index: 5;
   }
   .balance-wrap.show { opacity: 1; }
   .balance-bar { height: 8px; border-radius: 99px; background: rgba(0,0,0,0.7); border: 1px solid var(--border); position: relative; overflow: hidden; }
@@ -68,7 +84,7 @@
   .balance-dot { position: absolute; top: -2px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); transform: translateX(-50%); left: 50%; box-shadow: 0 0 8px var(--accent); }
 
   .bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
-  .speedo { min-width: 104px; }
+  .speedo { min-width: 106px; }
   .speed-val { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
   .speed-unit { font-size: 11px; color: var(--muted); margin-left: 3px; }
   .surface-tag { font-size: 10px; color: var(--mint); margin-top: 3px; text-transform: uppercase; letter-spacing: 0.08em; }
@@ -93,7 +109,6 @@
   }
   .credits a { color: var(--text); text-decoration: none; border-bottom: 1px dotted rgba(255,255,255,0.4); }
 
-  /* On-screen touch controls for phones & tablets */
   .touch-controls {
     display: none; pointer-events: none; justify-content: space-between; align-items: flex-end;
     width: 100%; margin-bottom: 4px;
@@ -112,30 +127,31 @@
 
   .overlay {
     position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-    background: rgba(10, 14, 22, 0.72); backdrop-filter: blur(6px); z-index: 10; padding: 18px;
+    background: rgba(10, 14, 22, 0.62); backdrop-filter: blur(5px); z-index: 10; padding: 18px;
   }
   .overlay.hidden { display: none; }
   .card {
-    max-width: 460px; width: 100%; background: rgba(16, 22, 34, 0.95); border: 1px solid var(--border);
+    max-width: 460px; width: 100%; background: rgba(16, 22, 34, 0.92); border: 1px solid var(--border);
     border-radius: 16px; padding: 22px 24px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
   }
   .card h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
   .card p { margin: 0 0 14px; font-size: 14px; color: var(--muted); line-height: 1.5; }
+  .load-bar { height: 6px; background: rgba(255,255,255,0.12); border-radius: 99px; overflow: hidden; margin: 8px 0 14px; }
+  .load-fill { height: 100%; width: 8%; background: var(--mint); transition: width 0.2s ease; }
   .card .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 18px; }
   .stat { background: rgba(255,255,255,0.05); border-radius: 10px; padding: 10px; text-align: center; }
   .stat b { display: block; font-size: 20px; color: var(--accent); font-variant-numeric: tabular-nums; }
   .stat span { font-size: 11px; color: var(--muted); }
   .card .actions { display: flex; gap: 10px; flex-wrap: wrap; }
-  .card code { display: block; background: rgba(0,0,0,0.45); padding: 10px; border-radius: 8px; font-size: 11px; color: var(--mint); overflow-x: auto; margin: 10px 0; user-select: text; }
 
   @media (max-width: 820px), (pointer: coarse) {
     .controls-bar { display: none; }
     .touch-controls { display: flex; }
     .top-right .txt { display: none; }
     .top-right button, .top-right a.nav-btn { padding: 7px 9px; font-size: 13px; }
-    .score-box { min-width: 88px; padding: 6px 10px; }
+    .score-box { min-width: 84px; padding: 6px 10px; }
     .score { font-size: 22px; }
-    .timer { font-size: 17px; padding: 4px 10px; }
+    .timer { font-size: 16px; padding: 4px 10px; }
     .credits-toggle { display: inline-block; }
     .credits { display: none; max-width: 86vw; text-align: left; }
     .credits.open { display: block; }
@@ -144,13 +160,17 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+    "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js"
   }
 }
 </script>
 </head>
-<body>
+<body data-maps="{{maps}}" data-assets="{{assets}}">
+<div id="viewport">
+  <canvas id="map-canvas" aria-label="Live many.town 3D map"></canvas>
+  <canvas id="game-canvas" aria-hidden="true"></canvas>
+</div>
+
 <div class="hud">
   <div class="top">
     <div class="panel score-box">
@@ -159,15 +179,18 @@
       <div class="best" id="best">Best: 0</div>
     </div>
     <div class="center-top">
-      <div class="panel timer" id="timer">01:30</div>
-      <div class="rings" id="rings">Rings 0 / 0</div>
+      <div class="top-meta">
+        <div class="panel timer" id="timer">01:30</div>
+        <div class="rings" id="rings">Rings 0</div>
+      </div>
+      <select class="spot-select" id="spot-select" aria-label="Choose town or spot"></select>
     </div>
     <div class="top-right">
       <a class="nav-btn" href="../" title="Back to many.town">←<span class="txt"> many.town</span></a>
       <button id="btn-time" type="button" title="Toggle lighting (T)">☀️<span class="txt"> Day</span></button>
       <button id="btn-mode" type="button" title="Switch mode">⏱<span class="txt"> Timed</span></button>
       <button id="btn-mute" type="button" title="Mute audio (M)">🔊</button>
-      <button id="btn-reset" type="button" title="Respawn at start (R)">↺</button>
+      <button id="btn-reset" type="button" title="Respawn at spot (R)">↺</button>
     </div>
   </div>
 
@@ -203,17 +226,17 @@
     <div class="bottom">
       <div class="panel speedo">
         <div><span class="speed-val" id="speed">0</span><span class="speed-unit">km/h</span></div>
-        <div class="surface-tag" id="surface">asphalt</div>
+        <div class="surface-tag" id="surface">paved</div>
         <div class="charge-bar"><div class="charge-fill" id="charge"></div></div>
       </div>
       <div class="controls-bar">
         <kbd>W</kbd>/<kbd>↑</kbd> Push · <kbd>A</kbd><kbd>D</kbd> Carve/Spin · <kbd>Space</kbd> Hold &amp; release Ollie ·
         Air: <kbd>J</kbd> Kickflip <kbd>K</kbd> 360 Shuvit <kbd>L</kbd> Backflip ·
-        <kbd>E</kbd>/<kbd>Shift</kbd> Grind · <kbd>S</kbd> Manual · <kbd>T</kbd> Sky · <kbd>R</kbd> Reset
+        <kbd>E</kbd>/<kbd>Shift</kbd> Wall Grind · <kbd>S</kbd> Manual · <kbd>T</kbd> Sky · <kbd>R</kbd> Reset
       </div>
       <div class="credits-wrap">
         <button class="credits-toggle" id="btn-credits" type="button">© Map credits</button>
-        <div class="credits" id="credits">Loading map credits…</div>
+        <div class="credits" id="credits">Streaming live map from many.town…</div>
       </div>
     </div>
   </div>
@@ -221,8 +244,9 @@
 
 <div class="overlay" id="overlay">
   <div class="card" id="card">
-    <h1>🛹 Limmat Line</h1>
-    <p id="status">Loading real 3D Zürich streets from <strong>many.town</strong>…</p>
+    <h1>🛹 many.town Skate</h1>
+    <p id="status">Streaming the live 3D world from <strong>many.town</strong>…</p>
+    <div class="load-bar" id="load-bar"><div class="load-fill" id="load-fill"></div></div>
     <div class="stats" id="run-stats" style="display:none">
       <div class="stat"><b id="final-score">0</b><span>Final Score</span></div>
       <div class="stat"><b id="final-combo">0</b><span>Best Combo</span></div>

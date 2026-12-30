@@ -158,6 +158,8 @@ pub struct Camera {
     /// Zooms to what is pointed at rather than to a street, and pans, twists
     /// and tilts alike at any height. Only shortcuts still land on a street.
     pub free: bool,
+    /// Controlled directly by a host (e.g. a game camera) via [`Self::set_pose`].
+    pub direct: bool,
     /// Somebody chose the pitch from above, so zooming leaves it alone.
     tilted: bool,
 }
@@ -181,7 +183,7 @@ impl Camera {
     pub fn new(place: &Place, drop: bool) -> Self {
         let mut camera = Self {
             lat: 0., lon: 0., height: 0., heading: 0., pitch: 0., size: [960, 540], velocity: [0.; 2], floor: 0., owed: 0.,
-            touch: Touch::default(), home: None, ride: None, glide: None, drop: false, arrival: None, free: false, tilted: false,
+            touch: Touch::default(), home: None, ride: None, glide: None, drop: false, arrival: None, free: false, direct: false, tilted: false,
         };
         camera.go(place, drop);
         camera
@@ -194,11 +196,23 @@ impl Camera {
         (self.heading, self.pitch) = (p.heading.to_radians(), p.pitch.to_radians().clamp(-FRAC_PI_2, FRAC_PI_2));
         (self.touch, self.ride, self.glide, self.home, self.owed, self.drop) = (Touch::default(), None, None, None, 0., drop);
         self.velocity = [0.; 2];
+        self.direct = false;
         self.tilted = false;
         self.arrival = (!drop).then_some(Arrival::Altitude(p.height));
         // Until the ground is known, near enough to want all it will need.
         if drop { self.height = 1500.; }
         self.floor = self.height - 50.;
+    }
+
+    /// Places the camera directly in WGS84 degrees and metres above sea level,
+    /// bypassing built-in walking/gliding motion.
+    pub fn set_pose(&mut self, lat: f64, lon: f64, height: f64, heading: f64, pitch: f64) {
+        (self.lat, self.lon, self.height) = (lat.to_radians(), lon.to_radians(), height);
+        (self.heading, self.pitch) = (heading.to_radians(), pitch.to_radians().clamp(-FRAC_PI_2, FRAC_PI_2));
+        (self.touch, self.ride, self.glide, self.home, self.owed, self.drop, self.arrival) =
+            (Touch::default(), None, None, None, 0., false, None);
+        self.velocity = [0.; 2];
+        self.direct = true;
     }
 
     pub fn waiting(&self) -> bool {
@@ -275,7 +289,7 @@ impl Camera {
     }
 
     /// Vertical, radians. Portrait screens get a taller view, not a keyhole.
-    fn fov(&self) -> f64 {
+    pub fn fov(&self) -> f64 {
         if self.size[0] < self.size[1] { 1.22 } else { 1.05 }
     }
 
@@ -388,6 +402,7 @@ impl Camera {
         self.glide = None;
         self.arrival = None;
         self.velocity = [0.; 2];
+        self.direct = false;
         self.tilted = false;
         let pull = apart(self.over(world).max(EYE), height);
         self.touch = Touch { pull, target: Some(height), haste: 2.6, settles: true, ..Default::default() };

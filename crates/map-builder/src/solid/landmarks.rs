@@ -149,6 +149,27 @@ fn fixtures(local: &Local, lamps: &[catalog::CeilingLamp], centre: P, along: P, 
     }
 }
 
+// At Zürich HB the station relation includes the open end of the platform
+// hall. Both models replace their mapped volumes, but the station footprint
+// would still put an invisible wall under the separately mapped roof.
+fn station_clearance(volumes: &mut [Building], replaced: impl Fn(&Building) -> bool) {
+    if !volumes.iter().any(|b| b.usage == "train_station" && replaced(b)) { return; }
+    let roofs: Vec<_> = volumes.iter()
+        .filter(|b| b.usage == "roof" && b.min_height > 0. && replaced(b))
+        .map(|b| (Shape::from(b.polygon.clone()), b.min_height)).collect();
+    for station in volumes.iter_mut().filter(|b| b.usage == "train_station" && replaced(b)) {
+        let footprint = Shape::from(station.polygon.clone());
+        // Independently simplified shared edges leave small slivers. Require
+        // virtually complete coverage, so an entrance awning never opens a hall.
+        let area = footprint.area();
+        for (roof, clearance) in &roofs {
+            if *clearance > station.min_height && *clearance < station.height && footprint.and(roof).area() > area * 0.999 {
+                station.min_height = *clearance;
+            }
+        }
+    }
+}
+
 impl Landmarks {
     /// A surface placement samples the receiving unit's mesh. Retain its
     /// parent for the usual footprint checks even on the far side of a seam.
@@ -185,8 +206,10 @@ impl Landmarks {
         notes: &mut Vec<Note>,
         sites: impl Iterator<Item = (&'static Site, &'static catalog::Building)>,
     ) -> Self {
-        Self(sites.filter(|(site, _)| site.nearby(frame))
-            .filter_map(|(site, building)| keep(frame, site, Placed::fit(frame, volumes, site, building), notes)).collect())
+        let placed = Self(sites.filter(|(site, _)| site.nearby(frame))
+            .filter_map(|(site, building)| keep(frame, site, Placed::fit(frame, volumes, site, building), notes)).collect());
+        station_clearance(volumes, |b| placed.replaces(b));
+        placed
     }
 
     pub fn place(frame: &Frame, volumes: &mut [Building], notes: &mut Vec<Note>) -> Self {
@@ -358,6 +381,24 @@ mod tests {
     use super::super::tests::house;
     use map_core::{Ground, Polygon, Terrain};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn only_the_modelled_station_volume_under_the_platform_roof_opens() {
+        let mut hall = house(Roof::Flat);
+        hall.usage = "train_station".into();
+        let mut roof = hall.clone();
+        roof.usage = "roof".into();
+        roof.id = Id(2);
+        roof.min_height = 5.65;
+        roof.polygon = Polygon::rectangle([P::new(10.005, 5.), P::new(40., 25.)]);
+        let mut wing = hall.clone();
+        wing.polygon = Polygon::rectangle([P::new(0., 10.), P::new(20., 20.)]);
+        let mut volumes = [hall, roof, wing, house(Roof::Flat)];
+        station_clearance(&mut volumes, |b| b.id == Id(1));
+        assert_eq!(volumes[0].min_height, 0.);
+        station_clearance(&mut volumes, |_| true);
+        assert_eq!(volumes.map(|b| b.min_height), [5.65, 5.65, 0., 0.]);
+    }
 
     #[test]
     fn a_floating_prop_belongs_to_its_water_tile_and_follows_the_waterline() {

@@ -3,6 +3,7 @@ name = "Southern Ticino"
 country = "CH"
 neighbour = "IT"
 parts = 12
+publish = true
 start = [46.00312, 8.95165, 60.0]
 bbox = [8.765, 45.815, 9.095, 46.10]
 photo = ["swissimage", "lombardy"]

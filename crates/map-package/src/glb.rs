@@ -13,11 +13,15 @@ pub struct Paint {
     pub color: [f32; 3],
     pub double_sided: bool,
     pub material: usize,
+    /// In a node named "detail": too small to be seen from afar.
+    pub detail: bool,
+    /// Shares a corner with the triangle before it, so both shade as one surface.
+    pub joined: bool,
 }
 
 impl Default for Paint {
     fn default() -> Self {
-        Self { color: [0.72, 0.72, 0.70], double_sided: false, material: 0 }
+        Self { color: [0.72, 0.72, 0.70], double_sided: false, material: 0, detail: false, joined: false }
     }
 }
 
@@ -102,7 +106,7 @@ pub fn read(bytes: &[u8], limit: usize) -> Result<Shape, String> {
     };
     let scene = json.get("scene").map_or(Some(0), index).unwrap_or(usize::MAX);
     for root in list(&json["scenes"][scene]["nodes"]) {
-        reader.visit(root, &ONE, 0)?;
+        reader.visit(root, &ONE, 0, false)?;
     }
     must(!reader.shape.triangles.is_empty(), "has no triangles in its scene")?;
     Ok(reader.shape)
@@ -117,7 +121,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn visit(&mut self, node: &Value, parent: &Matrix, depth: usize) -> Result<(), String> {
+    fn visit(&mut self, node: &Value, parent: &Matrix, depth: usize, detail: bool) -> Result<(), String> {
         // Each node once, as glTF asks. Shared children would let a small file
         // unfold without end.
         let broken = || "the node tree is broken".to_string();
@@ -126,16 +130,17 @@ impl<'a> Reader<'a> {
         let json = self.json;
         let node = &json["nodes"][i];
         let m = mul(parent, &local(node)?);
+        let detail = detail || node["name"] == "detail";
         if let Some(mesh) = node.get("mesh") {
             let mesh = index(mesh).and_then(|i| json["meshes"].get(i)).ok_or_else(broken)?;
             for part in list(&mesh["primitives"]) {
-                self.part(part, &m)?;
+                self.part(part, &m, detail)?;
             }
         }
-        list(&node["children"]).iter().try_for_each(|child| self.visit(child, &m, depth + 1))
+        list(&node["children"]).iter().try_for_each(|child| self.visit(child, &m, depth + 1, detail))
     }
 
-    fn part(&mut self, part: &Value, m: &Matrix) -> Result<(), String> {
+    fn part(&mut self, part: &Value, m: &Matrix, detail: bool) -> Result<(), String> {
         must(part.get("mode").is_none_or(|mode| mode == 4), "only plain triangles")?;
         let places = self.column(&part["attributes"]["POSITION"], true)?;
         let order = part.get("indices").map(|i| self.column(i, false)).transpose()?;
@@ -163,8 +168,10 @@ impl<'a> Reader<'a> {
             }
         };
         let mut paint = material_paint(mat);
-        paint.material = mat_idx;
+        (paint.material, paint.detail) = (mat_idx, detail);
         for i in (0..count).step_by(3) {
+            paint.joined = i > 0
+                && order.as_ref().is_some_and(|o| (i..i + 3).any(|a| (i - 3..i).any(|b| o.whole(a) == o.whole(b))));
             self.shape.triangles.push([corner(i)?, corner(i + 1)?, corner(i + 2)?]);
             self.shape.paints.push(paint);
         }
@@ -233,7 +240,7 @@ fn material_paint(mat: Option<&Value>) -> Paint {
         .map(|c| c.map(|v| v.clamp(0.0, 1.0) as f32))
         .unwrap_or(Paint::default().color);
     let double_sided = mat.get("doubleSided").and_then(Value::as_bool).unwrap_or(false);
-    Paint { color, double_sided, material: 0 }
+    Paint { color, double_sided, ..Paint::default() }
 }
 
 fn mul(a: &Matrix, b: &Matrix) -> Matrix {

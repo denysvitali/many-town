@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub struct PackageInput {
     pub id: String,
     pub folder: PathBuf,
+    /// From a repository of ours, so what it says about sites is taken.
+    pub ours: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,7 +86,16 @@ pub struct ResolvedFeature {
     pub gone: bool,
     pub claims: BTreeMap<String, ResolvedClaim>,
     pub model: Option<ResolvedModel>,
+    pub site: Option<ResolvedSite>,
     pub alternatives: Vec<Alternative>,
+}
+
+/// How the place itself is laid out ([`crate::site`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedSite {
+    pub package: String,
+    pub package_folder: PathBuf,
+    pub value: Value,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +202,7 @@ struct Candidate {
     same: Vec<String>,
     claims: Vec<CandidateClaim>,
     model: Option<CandidateModel>,
+    site: Option<ResolvedSite>,
 }
 
 /// Blends verified packages into one resolved feature set.
@@ -213,7 +225,7 @@ pub fn blend(inputs: &[PackageInput], decisions: &BTreeMap<String, String>) -> R
             return Err(format!("package \"{}\" failed check: {}", input.id, report.errors[0]));
         }
         let (meta, sources) = read_manifest(&input.id, &input.folder)?;
-        let feats = read_candidates(pkg_idx, &input.id, &input.folder, &sources)?;
+        let feats = read_candidates(pkg_idx, input, &sources)?;
         packages.push(meta);
         candidates.extend(feats);
     }
@@ -482,6 +494,7 @@ fn resolve_group(
                 gone: false,
                 claims,
                 model,
+                site: c.site.clone(),
                 alternatives: losers.clone(),
             });
         }
@@ -523,6 +536,8 @@ fn resolve_group(
         same: all_same.into_iter().collect(),
         gone: is_gone,
         claims,
+        // It lies around the model it was made for.
+        site: if is_gone { None } else { primary.site.clone() },
         model: winner_model,
         alternatives,
     });
@@ -712,10 +727,10 @@ fn read_manifest(pkg_id: &str, folder: &Path) -> Result<(PackageMeta, BTreeMap<S
 
 fn read_candidates(
     pkg_idx: usize,
-    pkg_id: &str,
-    folder: &Path,
+    input: &PackageInput,
     sources: &BTreeMap<String, SourceMeta>,
 ) -> Result<Vec<Candidate>, String> {
+    let (pkg_id, folder) = (input.id.as_str(), input.folder.as_path());
     let file = File::open(folder.join("features.jsonl")).map_err(|e| format!("{pkg_id}/features.jsonl: {e}"))?;
     let mut out = Vec::new();
     for line in BufReader::new(file).lines() {
@@ -801,6 +816,11 @@ fn read_candidates(
             same,
             claims,
             model,
+            site: v.get("site").filter(|_| input.ours).map(|site| ResolvedSite {
+                package: pkg_id.to_owned(),
+                package_folder: folder.to_path_buf(),
+                value: site.clone(),
+            }),
         });
     }
     Ok(out)

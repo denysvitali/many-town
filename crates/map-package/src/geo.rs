@@ -1,7 +1,26 @@
 //! Places on Earth and metres around them, on the WGS84 ellipsoid.
+use std::f64::consts::PI;
+
 const A: f64 = 6_378_137.0;
 const F: f64 = 1.0 / 298.257_223_563;
 const E2: f64 = F * (2.0 - F);
+
+/// The compiler's unit of work is a tile of this level.
+pub const UNIT_Z: u8 = 14;
+
+/// Column and row of the unit at a place.
+pub fn unit(lat: f64, lon: f64) -> [u32; 2] {
+    let n = f64::from(1u32 << UNIT_Z);
+    let y = lat.clamp(-85.05, 85.05).to_radians().tan().asinh() / PI;
+    [(lon + 180.0) / 360.0 * n, (1.0 - y) / 2.0 * n].map(|v| v.floor().clamp(0.0, n - 1.0) as u32)
+}
+
+/// The units that a box touches, given as west, south, east and north: first
+/// column and row, last column and row.
+pub fn unit_range([west, south, east, north]: [f64; 4]) -> [u32; 4] {
+    let ([x0, y0], [x1, y1]) = (unit(north, west), unit(south, east));
+    [x0, y0, x1, y1]
+}
 
 /// Degrees and metres to earth-centred metres.
 pub fn ecef(lat: f64, lon: f64, h: f64) -> [f64; 3] {

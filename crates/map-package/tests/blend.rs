@@ -129,7 +129,7 @@ fn write_pkg(root: &Path, name: &str, credit: &str, features: &[Value], models: 
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, bytes).unwrap();
     }
-    PackageInput { id: name.to_owned(), folder: dir }
+    PackageInput { id: name.to_owned(), folder: dir, ours: true }
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
         "0123456789abcdef0123456789abcdef".to_owned(),
     )]);
     let plan_dir = tmp.path().join("world-plan");
-    let plan = plan_world(&baseline, &geofabrik, &md5s, &BTreeMap::new(), &plan_dir).unwrap();
+    let plan = plan_world(&baseline, &geofabrik, &md5s, &BTreeMap::new(), &[], &plan_dir).unwrap();
     assert_eq!(plan.regions.len(), 1);
     assert_eq!(plan.regions[0].id, "ch-zurich");
     assert_eq!(plan.landmarks, 3);
@@ -467,13 +467,13 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
     let with_bounds = |bounds: &str| {
         let decisions = BTreeMap::from([("bbox:ch-zurich".to_owned(), bounds.to_owned())]);
-        plan_world(&blended, &geofabrik, &md5s, &decisions, &out)
+        plan_world(&blended, &geofabrik, &md5s, &decisions, &[], &out)
     };
     // Bounds of our own replace the planned 3 × 3 tiles, but may not lose anything.
     assert_eq!(with_bounds("8.53, 47.37, 8.55, 47.38").unwrap().regions[0].units, 2);
     assert!(with_bounds("8.60, 47.37, 8.61, 47.38").unwrap_err().contains("leaves out \"ch/zh/zurich/bridge\""));
     assert!(with_bounds("47.37, 8.53, 47.38").is_err());
-    let plan = plan_world(&blended, &geofabrik, &md5s, &BTreeMap::new(), &out).unwrap();
+    let plan = plan_world(&blended, &geofabrik, &md5s, &BTreeMap::new(), &[], &out).unwrap();
     assert_eq!(plan.regions[0].units, 9);
     // One way for its footprint, and one that takes the place of the tracks.
     assert_eq!((plan.landmarks, plan.overlays), (1, 2));
@@ -503,7 +503,7 @@ fn a_building_in_several_ways_gets_one_footprint() {
         let out = tmp.path().join(format!("{name}-plan"));
         let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
         let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
-        let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &out).unwrap();
+        let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &[], &out).unwrap();
         (plan.overlays, fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap())
     };
     // The outline and the tower make way for one footprint.

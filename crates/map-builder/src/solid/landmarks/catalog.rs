@@ -11,10 +11,23 @@ use std::sync::{LazyLock, OnceLock};
 
 include!(concat!(env!("OUT_DIR"), "/fsdviz.landmarks.rs"));
 
-static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
-    let root = PathBuf::from("assets/landmarks");
-    if root.is_dir() { root } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(root) }
+/// Where `many-town plan` puts what the packages bring.
+#[cfg(not(test))]
+static ROOT: LazyLock<PathBuf> = LazyLock::new(|| PathBuf::from("assets/landmarks"));
+
+/// The tests go through all sites of a catalogue, which can also be a planned one.
+#[cfg(test)]
+static ROOT: LazyLock<PathBuf> = LazyLock::new(|| match std::env::var_os("MAP_LANDMARKS") {
+    Some(planned) => planned.into(),
+    None => Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/landmarks"),
 });
+
+/// A region built without them would replace every landmark by a plain house.
+pub fn present() -> Result<(), String> {
+    let file = ROOT.join("catalog.textproto");
+    if file.is_file() { return Ok(()); }
+    Err(format!("{} is missing. `many-town plan` writes it (docs/maps.md)", file.display()))
+}
 
 fn read(file: &str) -> String {
     assert!(!file.is_empty() && Path::new(file).components().all(|p| matches!(p, Component::Normal(_))), "invalid asset path {file}");
@@ -163,9 +176,8 @@ impl Poi {
 
 pub static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
     let file = "catalog.textproto";
-    if !ROOT.join(file).is_file() {
-        return Library { sites: Vec::new(), credits: Vec::new() };
-    }
+    // Only the made-up town does without.
+    if present().is_err() { return Library { sites: Vec::new(), credits: Vec::new() }; }
     let catalog: Catalog = parse("Catalog", file, &read(file));
     let mut ids = std::collections::BTreeSet::new();
     let sites = catalog.poi.into_iter().map(|poi| {

@@ -1,5 +1,5 @@
 use crate::geo::{area, bounds, inside, Plane};
-use crate::{glb, rules::*};
+use crate::{glb, rules::*, site};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -319,13 +319,47 @@ impl Check<'_> {
         if f["kind"] == "building" && same.flatten().is_none_or(|s| s.is_empty()) {
             self.warn(format!("{at}: no ID in \"same\", so it is matched by its outline alone"));
         }
+        if let Some(site) = f.get("site") {
+            self.site(&at, site);
+        }
         let height = self.claims(&at, f);
         match f.get("model") {
             Some(model) => self.model(&at, model, &plane, ring.as_deref(), height),
-            None if f["claims"].as_array().is_none_or(|c| c.is_empty()) => {
+            None if f["claims"].as_array().is_none_or(|c| c.is_empty()) && f.get("site").is_none() => {
                 self.error(format!("{at}: says nothing: no claims and no model"));
             }
             None => {}
+        }
+    }
+
+    fn site(&mut self, at: &str, site: &Value) {
+        let files = match site::check(site) {
+            Ok(files) => files,
+            Err(e) => return self.error(format!("{at}: {e}")),
+        };
+        for file in files {
+            // Read each just once, however often it is placed.
+            if self.shown.contains(&file) {
+                continue;
+            }
+            let Some(&size) = self.files.get(&file).filter(|_| is_model_name(&file)) else {
+                self.error(format!("{at}: \"site\": {file} is not in the package"));
+                continue;
+            };
+            self.shown.insert(file.clone());
+            let bytes = if size > MAX_MODEL {
+                Err("over 20 MB".into())
+            } else {
+                fs::read(self.folder.join(&file)).map_err(|e| e.to_string())
+            };
+            let shape = bytes.and_then(|bytes| glb::read(&bytes, MAX_TRIANGLES));
+            match shape {
+                Ok(shape) => {
+                    self.report.summary.models += 1;
+                    self.report.summary.triangles += shape.triangles.len();
+                }
+                Err(e) => self.error(format!("{file}: {e}")),
+            }
         }
     }
 

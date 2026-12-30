@@ -183,7 +183,10 @@ struct RegionFile {
     /// Whose rules hold across the Swiss border.
     #[serde(default)]
     neighbour: Option<String>,
-    /// Into how many jobs CI cuts it (scripts/maps-plan.mjs).
+    /// Whether it stands on the published map (`many-town plan`).
+    #[serde(default, rename = "publish")]
+    _publish: bool,
+    /// Into how many jobs CI cuts it (scripts/maps-plan.mjs and `many-town plan`).
     #[serde(default, rename = "parts")]
     _parts: u32,
 }

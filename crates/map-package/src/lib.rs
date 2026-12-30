@@ -12,8 +12,10 @@ pub mod compile;
 pub mod geo;
 pub mod glb;
 pub mod pbf;
+pub mod regions;
 pub mod render;
 pub mod rules;
+pub mod site;
 pub mod towns;
 
 pub use check::{check, Report, Summary};

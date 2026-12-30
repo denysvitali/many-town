@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by maps.yml beside the map-builder binary. Only the channel and the Pages copy
+# Run by world.yml beside the map-builder binary. Only the channel and the Pages copy
 # move. An inventory named by the channel lets the next build retrieve both
 # snapshots without also downloading abandoned uploads.
 set -euo pipefail
@@ -14,7 +14,7 @@ inventory() {
 
 restore() {
   if ! gh release view maps >/dev/null 2>&1; then
-    gh release create maps --prerelease --title "Map snapshots" --notes "Built by maps.yml. See docs/maps.md."
+    gh release create maps --prerelease --title "Map snapshots" --notes "Built by world.yml. See docs/build.md."
     return
   fi
   mkdir before

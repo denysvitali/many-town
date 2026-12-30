@@ -28,9 +28,18 @@ jobs:
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt -p map-package -p map-page -p site -- --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: node --test worker/worker.test.mjs
+
+  lint:
+    if: *wanted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *mise
+      - *cache
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   site:
     if: *wanted
@@ -55,7 +64,7 @@ jobs:
 
   deploy:
     if: github.event_name != 'pull_request'
-    needs: [test, site]
+    needs: [test, lint, site]
     # Lets a running deployment finish.
     concurrency: pages
     runs-on: ubuntu-24.04

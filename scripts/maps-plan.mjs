@@ -94,6 +94,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     : event === "schedule" ? { regions: ["ch-lugano"] }
     : event === "push" && ref === "refs/heads/main" ? { messages: payload.commits.map((c) => c.message) } : {};
   const result = buildPlan(wish);
+  // It has no packages, and without them every landmark would become a plain house.
+  if (result.publish && result.jobs.length) throw Error("world.yml publishes regions: set publish = true in the region's file");
   console.log(result);
   appendFileSync(output, `jobs=${JSON.stringify(result.jobs)}\nhighways=${JSON.stringify(result.highways)}\nplazas=${JSON.stringify(result.plazas)}\ndrop=${result.drop.join(" ")}\npublish=${result.publish}\nrollback=${result.rollback}\nextracts=${result.extracts.join(";")}\nkey=${result.key}\n`);
 }

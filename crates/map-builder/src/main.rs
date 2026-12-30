@@ -2,6 +2,7 @@
 mod archive;
 mod compare;
 mod compile;
+mod diff;
 mod drape;
 mod headroom;
 mod remote;
@@ -27,6 +28,8 @@ map-builder fixture                      build the synthetic town
 map-builder validate                     check every object of a channel
 map-builder compare REGION LAT,LON,M... --to DIR   audit paint against cached orthophotos
 map-builder inspect [Z/X/Y]              list what a channel holds
+map-builder diff STORE                   what changed since that store, tile by
+                                         tile. The order of triangles doesn't count
 map-builder merge STORE...               take over the regions of other stores
 map-builder point SNAPSHOT               move the channel, also back
 map-builder prune KEEP                   drop all but the latest snapshots
@@ -125,6 +128,7 @@ fn run() -> Result<()> {
         "highways" => compile::highways::check(&regions(rest)?, &o.cache, o.jobs, o.to.as_ref().map(|s| s.root.as_path()))?,
         "highway-seams" => compile::highways::parts::check(rest)?,
         "build" => {
+            solid::landmarks::present()?;
             let job = compile::Job { store: &o.store, memory: o.cache.join("built"), threads: o.jobs };
             let mut sources = BTreeMap::new();
             let listed = regions(rest)?.iter().map(|r| job.region(r, &o.cache, &mut sources)).collect::<Result<_>>()?;
@@ -155,6 +159,7 @@ fn run() -> Result<()> {
             if !report.problems.is_empty() { return Err(format!("{} problems", report.problems.len()).into()); }
         }
         "inspect" => inspect(&o, rest.first())?,
+        "diff" => diff::run(&Store::new(rest.first().ok_or("since which store?")?), &o.store, &o.channel, o.jobs)?,
         "merge" => {
             let others: Vec<Store> = rest.iter().map(Store::new).collect();
             let id = o.store.merge(&o.channel, &others, &o.drop)?;

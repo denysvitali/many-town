@@ -204,6 +204,8 @@ jobs:
           restore-keys: maps-${{ matrix.region }}-
       - run: |
           chmod +x map-builder
+          # Only a check, so without the landmarks of the packages.
+          mkdir -p assets/landmarks && touch assets/landmarks/catalog.textproto
           # What it got so far stays, so another try only does the rest.
           for pause in 60 300 0; do
             # Road surveys and aerial photos are required. Other layers can warn.

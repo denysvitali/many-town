@@ -10,7 +10,7 @@ mod catalog;
 mod obj;
 mod ground;
 mod pools;
-pub use catalog::digest;
+pub use catalog::{digest, present};
 pub use ground::{Grounds, Pitches};
 pub use pools::Pools;
 

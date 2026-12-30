@@ -2,11 +2,13 @@
 //! a landmark catalogue (`assets/landmarks/catalog.textproto` + `*.obj`),
 //! and companion `.osm.pbf` claim/footprint overlays for `map-builder`.
 
-use crate::blend::{BlendResult, ModelBase, ResolvedFeature, ResolvedModel};
-use crate::geo::{inside, Plane};
+use crate::blend::{BlendResult, ModelBase, ResolvedFeature, ResolvedModel, ResolvedSite};
+use crate::geo::{inside, unit, Plane, UNIT_Z};
 use crate::glb;
 use crate::pbf::{encode_osm_pbf, md5_hex, PbfNode, PbfWay};
+use crate::regions::Standing;
 use crate::rules::MAX_TRIANGLES;
+use crate::site;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
@@ -14,8 +16,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-const UNIT_Z: u8 = 14;
-const MAX_LAT_RAD: f64 = 1.484_422_229_745_332;
 /// Maximum z14 units per CI shard before cutting a region into `REGION@I/N` jobs.
 const UNITS_PER_JOB: usize = 8;
 
@@ -89,18 +89,29 @@ pub fn plan_world(
     geofabrik_index: &Value,
     osm_md5s: &BTreeMap<String, String>,
     decisions: &BTreeMap<String, String>,
+    standing: &[Standing],
     out_dir: &Path,
 ) -> Result<WorldPlan, String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let extracts = parse_geofabrik_index(geofabrik_index);
 
     // 1. Group active features into geographic town clusters on the z14 grid.
-    let mut clusters = build_clusters(&blended.features, &extracts)?;
+    let mut clusters = build_clusters(&blended.features, &extracts, standing)?;
     for (key, value) in decisions {
         if let Some(id) = key.strip_prefix("bbox:") {
             let cluster = clusters.iter_mut().find(|c| c.id == id);
             let cluster = cluster.ok_or_else(|| format!("decisions.toml: \"{key}\": there is no such region"))?;
             set_bounds(cluster, value, &blended.features).map_err(|e| format!("decisions.toml: \"{key}\": {e}"))?;
+        }
+    }
+
+    // No tile may come from two regions: the map would be refused at the very end.
+    for c in &clusters {
+        if let Some(s) = standing.iter().find(|s| s.id != c.id && s.overlaps(c.tiles)) {
+            return Err(format!(
+                "{} shares tiles with {}. Set its bounds with \"bbox:{}\" in decisions.toml",
+                c.id, s.id, c.id
+            ));
         }
     }
 
@@ -134,11 +145,11 @@ pub fn plan_world(
     let mut used_osm_ids: BTreeSet<String> = BTreeSet::new();
 
     for cluster in clusters {
-        let osm_md5 = osm_md5s
-            .get(&cluster.pbf_url)
-            .cloned()
-            .ok_or_else(|| format!("missing MD5 checksum for Geofabrik extract {}", cluster.pbf_url))?;
-        unique_extracts.insert(cluster.pbf_url.clone(), osm_md5.clone());
+        for url in &cluster.pbf_urls {
+            let md5 = osm_md5s.get(url).ok_or_else(|| format!("missing MD5 checksum for Geofabrik extract {url}"))?;
+            unique_extracts.insert(url.clone(), md5.clone());
+        }
+        let osm_md5 = unique_extracts[&cluster.pbf_urls[0]].clone();
 
         let mut pbf_nodes: Vec<PbfNode> = Vec::new();
         let mut pbf_ways: Vec<PbfWay> = Vec::new();
@@ -168,12 +179,7 @@ pub fn plan_world(
             if let Some(model) = &feat.model {
                 let slug = format!("{}-{}", total_landmarks + 1, sanitize_slug(&feat.id));
                 let rel_obj = format!("{}/{slug}.obj", cluster.id);
-                let obj_text = glb_to_fsdviz_obj(model)?;
-                let obj_path = landmarks_dir.join(&rel_obj);
-                if let Some(p) = obj_path.parent() {
-                    fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
-                }
-                fs::write(&obj_path, obj_text).map_err(|e| format!("{}: {e}", obj_path.display()))?;
+                store(&landmarks_dir, &rel_obj, &glb_to_obj(&model.package_folder, &model.file, model.heading)?)?;
 
                 let credit_id = sanitize_slug(&model.package);
                 let name = feat.claims.get("name").and_then(|c| c.value.as_str()).unwrap_or(&feat.id);
@@ -200,10 +206,13 @@ pub fn plan_world(
                     .collect();
                 let rels: Vec<u64> = osm_relations_of(&feat.same)
                     .into_iter()
-                    .filter(|r| !used_osm_ids.contains(&format!("rel/{r}")))
+                    .filter(|r| !used_osm_ids.contains(&format!("relation/{r}")))
                     .collect();
 
-                // Ground-based models in fsdviz require a single-way `building=yes` with `min_height == 0`.
+                // Its supports stand on the ground and the mapped roof stays one: open below.
+                let canopy = feat.site.as_ref().is_some_and(|s| s.value.get("canopy").is_some());
+
+                // Ground-based models require a single-way `building=yes` with `min_height == 0`.
                 // Also, unlinked models (without OSM ways/relations) need a synthetic `building=yes` footprint,
                 // and so do bridges and the like: their ways are tracks or streets, not buildings.
                 // A building that OSM has in several ways may have parts, which hide its outline. fsdviz
@@ -246,7 +255,7 @@ pub fn plan_world(
                     );
                     ways.push(wid as u64);
                     total_overlays += 1;
-                } else if matches!(model.base, ModelBase::Ground) && ways.len() == 1 {
+                } else if matches!(model.base, ModelBase::Ground) && ways.len() == 1 && !canopy {
                     // Ensure single-way ground-relative building (including `building=roof` canopies)
                     // has `min_height == 0` so `ground_height` places it reliably on the terrain.
                     if let Some(ring) = &feat.outline {
@@ -266,7 +275,7 @@ pub fn plan_world(
                     used_osm_ids.insert(format!("way/{w}"));
                 }
                 for &r in &rels {
-                    used_osm_ids.insert(format!("rel/{r}"));
+                    used_osm_ids.insert(format!("relation/{r}"));
                 }
 
                 let mut poi_head = format!("poi {{\n  name: {name:?} lat: {:.7} lon: {:.7}", model.at[0], model.at[1]);
@@ -279,12 +288,56 @@ pub fn plan_world(
                     let _ = write!(poi_head, " way: [{list}]");
                 }
                 let anchor = match &model.base {
+                    _ if canopy => String::new(),
                     ModelBase::SeaLevel { height, .. } => format!("altitude: {height:.3}"),
                     ModelBase::Ground => format!("ground_height: {:.3}", model.max_y.clamp(0.2, 250.0)),
                 };
+                let (more, layout) = match &feat.site {
+                    Some(s) => {
+                        let mut rest = s.value.clone();
+                        rest.as_object_mut().and_then(|r| r.remove("layout"));
+                        (site_text(s, &rest, &landmarks_dir)?, site_layout(s, &landmarks_dir)?)
+                    }
+                    None => Default::default(),
+                };
                 let _ = writeln!(
                     catalog,
-                    "{poi_head}\n  building {{ obj: {rel_obj:?} {anchor} credit: {credit_id:?} }}\n}}\n"
+                    "{poi_head}\n  building {{ obj: {rel_obj:?} {anchor} credit: {credit_id:?} {more}}}\n{layout}}}\n"
+                );
+                total_landmarks += 1;
+                continue;
+            }
+
+            // A place without a model of its own: a pool, a pitch, grounds or a promenade.
+            if let Some((s, kind)) = feat.site.as_ref().and_then(|s| Some((s, site::kind(&s.value)?))) {
+                let ids: Vec<String> = [("way", osm_ways_of(&feat.same)), ("relation", osm_relations_of(&feat.same))]
+                    .iter()
+                    .flat_map(|(key, ids)| ids.iter().map(move |id| format!("{key}: {id}")))
+                    .collect();
+                let fresh = !ids.is_empty() && ids.iter().all(|id| !used_osm_ids.contains(&id.replace(": ", "/")));
+                if !fresh {
+                    return Err(format!("\"{}\": a site needs OpenStreetMap IDs that nothing else uses", feat.id));
+                }
+                used_osm_ids.extend(ids.iter().map(|id| id.replace(": ", "/")));
+                let name = feat.claims.get("name").and_then(|c| c.value.as_str()).unwrap_or(&feat.id);
+                let mut body = s.value[kind].clone();
+                // Beams and nets of a pool or pitch have a file of their own.
+                let shape = match body.as_object_mut().and_then(|b| b.remove("shape")) {
+                    Some(shape) => {
+                        let file = format!("{}/{}.textproto", cluster.id, sanitize_slug(&feat.id));
+                        store(&landmarks_dir, &file, &site_text(s, &shape, &landmarks_dir)?)?;
+                        format!("shape: {file:?} ")
+                    }
+                    None => String::new(),
+                };
+                let _ = writeln!(
+                    catalog,
+                    "poi {{\n  name: {name:?} lat: {:.7} lon: {:.7} {}\n  {kind} {{ {}{shape}}}\n{}}}\n",
+                    feat.at[0],
+                    feat.at[1],
+                    ids.join(" "),
+                    site_text(s, &body, &landmarks_dir)?,
+                    site_layout(s, &landmarks_dir)?
                 );
                 total_landmarks += 1;
                 continue;
@@ -315,7 +368,11 @@ pub fn plan_world(
         let overlay_md5 = md5_hex(&overlay_bytes);
         fs::write(osm_dir.join(&overlay_name), &overlay_bytes).map_err(|e| format!("osm/{overlay_name}: {e}"))?;
 
-        let region_toml = render_region_toml(&cluster, &osm_md5, &overlay_name, &overlay_md5);
+        let overlay_url = format!("https://many.town/overlays/{overlay_name}");
+        let region_toml = match cluster.standing {
+            Some(s) => s.text(osm_md5s, (&overlay_url, &overlay_md5))?,
+            None => render_region_toml(&cluster, &osm_md5, &overlay_url, &overlay_md5),
+        };
         let cc_lower = cluster.country.to_ascii_lowercase();
         let region_path = out_dir.join("regions").join(&cc_lower).join(format!("{}.toml", cluster.place_slug));
         if let Some(p) = region_path.parent() {
@@ -323,7 +380,7 @@ pub fn plan_world(
         }
         fs::write(&region_path, region_toml).map_err(|e| format!("{}: {e}", region_path.display()))?;
 
-        let parts = cluster.unit_count.div_ceil(UNITS_PER_JOB).max(1);
+        let parts = cluster.standing.map_or(cluster.unit_count.div_ceil(UNITS_PER_JOB).max(1), |s| s.parts);
         if parts == 1 {
             jobs.push(cluster.id.clone());
         } else {
@@ -340,7 +397,7 @@ pub fn plan_world(
             start: cluster.start,
             units: cluster.unit_count,
             parts,
-            osm_url: cluster.pbf_url,
+            osm_url: cluster.pbf_urls[0].clone(),
             osm_md5,
             overlay_file: overlay_name,
             overlay_md5,
@@ -369,28 +426,40 @@ pub fn plan_world(
 }
 
 /// The Geofabrik extracts [`plan_world`] will need, so that their checksums can be fetched first.
-pub fn needed_extracts(blended: &BlendResult, geofabrik_index: &Value) -> Result<Vec<String>, String> {
+pub fn needed_extracts(
+    blended: &BlendResult,
+    geofabrik_index: &Value,
+    standing: &[Standing],
+) -> Result<Vec<String>, String> {
     let extracts = parse_geofabrik_index(geofabrik_index);
-    let urls: BTreeSet<String> = build_clusters(&blended.features, &extracts)?.into_iter().map(|c| c.pbf_url).collect();
+    let urls: BTreeSet<String> =
+        build_clusters(&blended.features, &extracts, standing)?.into_iter().flat_map(|c| c.pbf_urls).collect();
     Ok(urls.into_iter().collect())
 }
 
-struct Cluster {
+struct Cluster<'a> {
+    /// A region from our own files, which the features only add to.
+    standing: Option<&'a Standing>,
     id: String,
     place_slug: String,
     display_name: String,
     country: String,
-    pbf_url: String,
+    pbf_urls: Vec<String>,
+    /// West, north, east and south.
+    tiles: [u32; 4],
     bbox: [f64; 4],
     start: [f64; 3],
     unit_count: usize,
     feature_indices: Vec<usize>,
 }
 
-fn build_clusters(features: &[ResolvedFeature], extracts: &[GeoExtract]) -> Result<Vec<Cluster>, String> {
-    if features.is_empty() {
-        return Ok(Vec::new());
-    }
+fn build_clusters<'a>(
+    features: &[ResolvedFeature],
+    extracts: &[GeoExtract],
+    standing: &'a [Standing],
+) -> Result<Vec<Cluster<'a>>, String> {
+    // Those stand also without a package.
+    let mut clusters: Vec<Cluster> = standing.iter().map(Cluster::standing).collect();
 
     struct Item {
         fi: usize,
@@ -403,10 +472,17 @@ fn build_clusters(features: &[ResolvedFeature], extracts: &[GeoExtract]) -> Resu
 
     let mut items = Vec::with_capacity(features.len());
     for (fi, f) in features.iter().enumerate() {
-        let tile = z14_tile(f.at[0], f.at[1]);
+        let tile = unit(f.at[0], f.at[1]);
         let matched = best_extract(f.at[0], f.at[1], extracts)
             .ok_or_else(|| format!("feature \"{}\" at {:?}: no Geofabrik extract covers this point", f.id, f.at))?;
         let country = matched.iso2.clone().or_else(|| country_from_id(&f.id)).unwrap_or_else(|| "XX".into());
+        // Only at home: the compiler leaves out what lies across the border.
+        if let Some(home) =
+            clusters.iter_mut().find(|c| c.country == country && c.standing.is_some_and(|s| s.holds(f.at)))
+        {
+            home.feature_indices.push(fi);
+            continue;
+        }
         let (hint_slug, hint_name) = place_hint_from_id(&f.id, &matched.name);
         items.push(Item { fi, tile, country, pbf_url: matched.pbf_url.clone(), hint_slug, hint_name });
     }
@@ -441,8 +517,7 @@ fn build_clusters(features: &[ResolvedFeature], extracts: &[GeoExtract]) -> Resu
         groups.entry(r).or_default().push(i);
     }
 
-    let mut used_ids = BTreeSet::new();
-    let mut clusters = Vec::new();
+    let mut used_ids: BTreeSet<String> = standing.iter().map(|s| s.id.clone()).collect();
 
     for member_is in groups.into_values() {
         let country = items[member_is[0]].country.clone();
@@ -488,11 +563,13 @@ fn build_clusters(features: &[ResolvedFeature], extracts: &[GeoExtract]) -> Resu
         let start_at = features[start_fi].at;
 
         clusters.push(Cluster {
+            standing: None,
+            tiles: [min_x, min_y, max_x, max_y],
             id: candidate_id,
             place_slug: final_slug,
             display_name: title_case(base_name),
             country,
-            pbf_url: pbf_url.to_owned(),
+            pbf_urls: vec![pbf_url.to_owned()],
             bbox,
             start: [round6(start_at[0]), round6(start_at[1]), 60.0],
             unit_count,
@@ -504,9 +581,33 @@ fn build_clusters(features: &[ResolvedFeature], extracts: &[GeoExtract]) -> Resu
     Ok(clusters)
 }
 
+impl<'a> Cluster<'a> {
+    fn standing(s: &'a Standing) -> Self {
+        let [west, north, east, south] = s.tiles;
+        let (bbox, unit_count) = tile_bounds([west, north], [east, south]);
+        let (country, place) = s.id.split_once('-').unwrap_or(("xx", &s.id));
+        Self {
+            standing: Some(s),
+            tiles: s.tiles,
+            id: s.id.clone(),
+            place_slug: place.to_owned(),
+            display_name: title_case(&place.replace('-', " ")),
+            country: country.to_ascii_uppercase(),
+            pbf_urls: s.extracts(),
+            bbox,
+            start: [0.0; 3],
+            unit_count,
+            feature_indices: Vec::new(),
+        }
+    }
+}
+
 /// Replaces the planned bounds with `"west, south, east, north"`, rounded out to whole z14 tiles.
 /// For a region whose border would otherwise cut through something that must stay in one piece.
-fn set_bounds(cluster: &mut Cluster, value: &str, features: &[ResolvedFeature]) -> Result<(), String> {
+fn set_bounds(cluster: &mut Cluster<'_>, value: &str, features: &[ResolvedFeature]) -> Result<(), String> {
+    if cluster.standing.is_some() {
+        return Err("has a file of its own under regions/, change it there".into());
+    }
     let edges: Vec<f64> = value.split(',').filter_map(|v| v.trim().parse().ok()).collect();
     let [west, south, east, north] = edges[..] else {
         return Err("should be \"west, south, east, north\" in degrees".into());
@@ -514,13 +615,14 @@ fn set_bounds(cluster: &mut Cluster, value: &str, features: &[ResolvedFeature]) 
     if !(-180.0..east).contains(&west) || !(-85.0..north).contains(&south) || east >= 180.0 || north >= 85.0 {
         return Err("should be \"west, south, east, north\" in degrees, in this order".into());
     }
-    let ([min_x, min_y], [max_x, max_y]) = (z14_tile(north, west), z14_tile(south, east));
+    let ([min_x, min_y], [max_x, max_y]) = (unit(north, west), unit(south, east));
     for &i in &cluster.feature_indices {
-        let [x, y] = z14_tile(features[i].at[0], features[i].at[1]);
+        let [x, y] = unit(features[i].at[0], features[i].at[1]);
         if !(min_x..=max_x).contains(&x) || !(min_y..=max_y).contains(&y) {
             return Err(format!("leaves out \"{}\"", features[i].id));
         }
     }
+    cluster.tiles = [min_x, min_y, max_x, max_y];
     (cluster.bbox, cluster.unit_count) = tile_bounds([min_x, min_y], [max_x, max_y]);
     Ok(())
 }
@@ -534,7 +636,7 @@ fn tile_bounds([min_x, min_y]: [u32; 2], [max_x, max_y]: [u32; 2]) -> ([f64; 4],
     ([round6(west), round6(south), round6(east), round6(north)], units)
 }
 
-fn render_region_toml(c: &Cluster, osm_md5: &str, overlay_name: &str, overlay_md5: &str) -> String {
+fn render_region_toml(c: &Cluster<'_>, osm_md5: &str, overlay_url: &str, overlay_md5: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "id = {:?}", c.id);
     let _ = writeln!(out, "name = {:?}", c.display_name);
@@ -565,8 +667,7 @@ fn render_region_toml(c: &Cluster, osm_md5: &str, overlay_name: &str, overlay_md
         let _ = writeln!(out, "scan = [\"swisssurface3d\"]");
     }
 
-    let _ = writeln!(out, "\n[[osm]]\nurl = {:?}\nmd5 = {osm_md5:?}", c.pbf_url);
-    let overlay_url = format!("https://many.town/overlays/{overlay_name}");
+    let _ = writeln!(out, "\n[[osm]]\nurl = {:?}\nmd5 = {osm_md5:?}", c.pbf_urls[0]);
     let _ = writeln!(out, "\n[[osm]]\nurl = {overlay_url:?}\nmd5 = {overlay_md5:?}");
     out
 }
@@ -679,24 +780,46 @@ fn claims_to_osm_tags(feat: &ResolvedFeature) -> Vec<(String, String)> {
     }
 }
 
-/// Converts a verified GLB model (`X` east, `Y` up, `Z` south) into `fsdviz`'s
-/// Wavefront OBJ subset (`x` east, `y` north, `z` up, `usemtl <finish>_<rrggbb>`).
-pub fn glb_to_fsdviz_obj(model: &ResolvedModel) -> Result<String, String> {
-    let path = model.package_folder.join(&model.file);
+fn store(root: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = root.join(file);
+    let folder = path.parent().unwrap_or(root);
+    fs::create_dir_all(folder).and_then(|()| fs::write(&path, text)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Part of a site for the catalogue. Models that several sites share are stored once.
+fn site_text(s: &ResolvedSite, part: &Value, landmarks: &Path) -> Result<String, String> {
+    site::text(part, &mut |glb| {
+        let obj = format!("{}/{}.obj", sanitize_slug(&s.package), sanitize_slug(glb.trim_end_matches(".glb")));
+        if !landmarks.join(&obj).is_file() {
+            store(landmarks, &obj, &glb_to_obj(&s.package_folder, glb, 0.0)?)?;
+        }
+        Ok(obj)
+    })
+}
+
+fn site_layout(s: &ResolvedSite, landmarks: &Path) -> Result<String, String> {
+    match s.value.get("layout") {
+        Some(layout) => Ok(format!("  inline {{ {}}}\n", site_text(s, layout, landmarks)?)),
+        None => Ok(String::new()),
+    }
+}
+
+/// Converts a verified GLB model (`X` east, `Y` up, `Z` south) into the
+/// compiler's Wavefront subset (`x` east, `y` north, `z` up, `usemtl <finish>_<rrggbb>`).
+pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, String> {
+    let path = folder.join(file);
     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let shape = glb::read(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (sin, cos) = heading.to_radians().sin_cos();
 
-    let (sin, cos) = model.heading.to_radians().sin_cos();
-    let mut out = String::new();
-    let _ = writeln!(out, "# Converted by many-town from {}:{}", model.package, model.file);
-
-    // Group triangles by target `usemtl <finish>_<rrggbb>` to keep the OBJ compact.
-    let mut by_mtl: BTreeMap<String, Vec<[[f64; 3]; 3]>> = BTreeMap::new();
+    // Grouped by `usemtl` to keep the file compact, what only shows from close by last.
+    // Triangles that share corners stay together, or a smooth surface would get edges.
+    type Patches = Vec<Vec<[[f64; 3]; 3]>>;
+    let mut groups: BTreeMap<(bool, String), Patches> = BTreeMap::new();
+    let all_detail = shape.paints.iter().all(|p| p.detail);
     for (tri, paint) in shape.triangles.iter().zip(&shape.paints) {
         let mat_name = shape.material_names.get(paint.material).map_or("plaster", String::as_str);
-        let finish = map_material_to_finish(mat_name);
-        let hex = linear_rgb_to_srgb_hex(paint.color);
-        let mtl_key = format!("{finish}_{hex}");
+        let mtl = format!("{}_{}", map_material_to_finish(mat_name), linear_rgb_to_srgb_hex(paint.color));
         let enu = tri.map(|[x, y, z]| [x * cos - z * sin, -x * sin - z * cos, y]);
         // Skip degenerate triangles that collapse after f32 rounding
         let u = [enu[1][0] - enu[0][0], enu[1][1] - enu[0][1], enu[1][2] - enu[0][2]];
@@ -707,48 +830,48 @@ pub fn glb_to_fsdviz_obj(model: &ResolvedModel) -> Result<String, String> {
         if nx * nx + ny * ny + nz * nz <= 1e-12 {
             continue;
         }
-        by_mtl.entry(mtl_key).or_default().push(enu);
+        let patches = groups.entry((paint.detail && !all_detail, mtl)).or_default();
+        match patches.last_mut().filter(|_| paint.joined) {
+            Some(patch) => patch.push(enu),
+            None => patches.push(vec![enu]),
+        }
     }
 
-    let mut vert_map: BTreeMap<[i64; 3], usize> = BTreeMap::new();
-    let mut verts: Vec<[f64; 3]> = Vec::new();
-    let mut groups: Vec<(String, Vec<[usize; 3]>)> = Vec::new();
-
-    for (mtl, tris) in by_mtl {
-        let mut faces = Vec::with_capacity(tris.len());
-        for tri in tris {
-            let mut idx = [0usize; 3];
-            for (k, p) in tri.into_iter().enumerate() {
-                let key = [
-                    (p[0] * 10_000.0).round() as i64,
-                    (p[1] * 10_000.0).round() as i64,
-                    (p[2] * 10_000.0).round() as i64,
-                ];
-                let vi = *vert_map.entry(key).or_insert_with(|| {
-                    verts.push(p);
-                    verts.len()
+    let mut known: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+    let (mut places, mut faces) = (String::new(), String::new());
+    let mut close = false;
+    for ((detail, mtl), patches) in groups {
+        if detail && !close {
+            faces.push_str("g detail\n");
+            close = true;
+        }
+        let _ = writeln!(faces, "usemtl {mtl}");
+        let mut smooth = false;
+        for patch in patches {
+            // Each statement starts a new patch.
+            if patch.len() > 1 || smooth {
+                smooth = patch.len() > 1;
+                faces.push_str(if smooth { "s 1\n" } else { "s off\n" });
+            }
+            for tri in patch {
+                let [a, b, c] = tri.map(|p| {
+                    let next = known.len() + 1;
+                    *known.entry(p.map(|v| (v * 10_000.0).round() as i64)).or_insert_with(|| {
+                        let _ = writeln!(places, "v {:.4} {:.4} {:.4}", p[0], p[1], p[2]);
+                        next
+                    })
                 });
-                idx[k] = vi;
+                if a != b && b != c && a != c {
+                    let _ = writeln!(faces, "f {a} {b} {c}");
+                }
             }
-            if idx[0] != idx[1] && idx[1] != idx[2] && idx[0] != idx[2] {
-                faces.push(idx);
-            }
         }
-        if !faces.is_empty() {
-            groups.push((mtl, faces));
+        // A smooth patch would go on into the next material's.
+        if smooth {
+            faces.push_str("s off\n");
         }
     }
-
-    for [x, y, z] in verts {
-        let _ = writeln!(out, "v {x:.4} {y:.4} {z:.4}");
-    }
-    for (mtl, faces) in groups {
-        let _ = writeln!(out, "usemtl {mtl}");
-        for [a, b, c] in faces {
-            let _ = writeln!(out, "f {a} {b} {c}");
-        }
-    }
-    Ok(out)
+    Ok(format!("# Converted by many-town from {file}\n{places}{faces}"))
 }
 
 fn map_material_to_finish(name: &str) -> &'static str {
@@ -939,15 +1062,6 @@ fn osm_relations_of(same: &[String]) -> Vec<u64> {
 
 fn osm_nodes_of(same: &[String]) -> Vec<u64> {
     same.iter().filter_map(|s| s.strip_prefix("osm:node/")?.parse().ok()).collect()
-}
-
-fn z14_tile(lat_deg: f64, lon_deg: f64) -> [u32; 2] {
-    let n = f64::from(1u32 << UNIT_Z);
-    let lat = lat_deg.to_radians().clamp(-MAX_LAT_RAD, MAX_LAT_RAD);
-    let lon = lon_deg.to_radians();
-    let x = ((lon + PI) / TAU * n).floor().clamp(0.0, n - 1.0) as u32;
-    let y = ((1.0 - lat.tan().asinh() / PI) / 2.0 * n).floor().clamp(0.0, n - 1.0) as u32;
-    [x, y]
 }
 
 fn z14_unmercator(x: f64, y: f64) -> (f64, f64) {

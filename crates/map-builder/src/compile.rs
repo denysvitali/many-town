@@ -39,7 +39,7 @@ fn compiler() -> Result<[u8; 32]> {
 }
 
 /// Works through a list on several threads. Results keep its order.
-fn spread<T: Sync, R: Send>(threads: usize, items: &[T], work: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
+pub fn spread<T: Sync, R: Send>(threads: usize, items: &[T], work: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
     let next = AtomicUsize::new(0);
     let run = || -> Result<Vec<(usize, R)>> {
         let mut done = vec![];

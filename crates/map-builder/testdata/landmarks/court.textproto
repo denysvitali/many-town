@@ -1,0 +1,3 @@
+coating { rgb: 0xf0e0d0 rect { length: 23.77 width: 0.05 } }
+coating { rgb: 0xa06020 rect { length: 34 width: 17 } }
+net { pitch: 0.045 rgb: 0x222222 knot { y: -6 top: 1 } knot { y: 6 top: 1 } }

@@ -114,7 +114,7 @@ fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, pain
     notes.retain(|n| n.at.abs().max_element() <= frame.side / 2.);
     let edge = Shape::from(Polygon::rectangle([P::splat(-frame.side / 2. - 60.), P::splat(frame.side / 2. + 60.)]));
     let water = water.into_iter().map(|(s, h)| (s.and(&edge), h)).filter(|w| !w.0.is_empty()).collect();
-    let mut environment = Environment { buildings, props: crowd.all, barriers, platforms, wires: overhead, land: layers, water, notes };
+    let mut environment = Environment { buildings, props: crowd.all, barriers, platforms, wires: overhead, land: layers, water, shoreline: shore.and(&edge), notes };
     // Aerial colour sees the deck, so guessed paving says nothing about
     // the ground below it. Keep nearby props until even the crowns of
     // trees across the edge have been checked against the piers.

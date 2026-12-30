@@ -101,6 +101,21 @@ pub fn town() -> Inputs {
     }
 }
 
+/// An 80 m wide channel crossing many terrain height bands obliquely.
+pub fn sloping_river() -> Inputs {
+    let mut inputs = town();
+    let t = &mut inputs.terrain;
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        let x = t.origin.x + (i % t.columns) as f64 * t.step;
+        *h = (400. + x * 0.017) as f32;
+    }
+    let channel = Polygon::quad([P::new(-440., -93.), P::new(360., 7.), P::new(360., 87.), P::new(-440., -13.)]);
+    let mut river = Town { features: vec![], next: 0 };
+    river.add(Kind::OsmWay, "natural=water water=river", Geometry::Area(channel));
+    inputs.features = river.features;
+    inputs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

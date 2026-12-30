@@ -340,15 +340,7 @@ fn raising_a_bank_preserves_the_grade_at_the_bridge() {
 
 #[test]
 fn the_bank_of_a_sloping_river_ignores_internal_height_steps() {
-    let mut inputs = fixture::town();
-    inputs.features.clear();
-    let t = &mut inputs.terrain;
-    for (i, h) in t.heights.iter_mut().enumerate() {
-        let x = t.origin.x + (i % t.columns) as f64 * t.step;
-        *h = (400. + x * 0.017) as f32;
-    }
-    let channel = Polygon::quad([P::new(-440., -93.), P::new(360., 7.), P::new(360., 87.), P::new(-440., -13.)]);
-    add(&mut inputs, 1, &[("natural", "water"), ("water", "river")], Geometry::Area(channel));
+    let inputs = fixture::sloping_river();
     let (levels, shore) = land::water(&inputs, &Ground::new(&inputs.frame, &inputs.terrain), &Lagoon::new(&inputs));
     assert!(levels.len() > 20);
     let banks = Segments::of(&inputs.frame, &shore);

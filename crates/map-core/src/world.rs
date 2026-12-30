@@ -494,6 +494,9 @@ pub struct Environment {
     pub land: Vec<(Material, Shape)>,
     /// Each body with the height of its surface, metres above sea level.
     pub water: Vec<(Shape, f64)>,
+    /// Water footprint before division into height bands. Rounding the
+    /// bands separately can leave hairline cracks that look like banks.
+    pub shoreline: Shape,
     pub notes: Vec<Note>,
 }
 

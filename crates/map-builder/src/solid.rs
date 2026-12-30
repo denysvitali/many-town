@@ -700,21 +700,22 @@ fn coping(out: &mut Builder, local: &Local, [a, b]: [P; 2], away: P, foot: [f64;
 }
 
 /// Banks around water, seen from it, and the steps between a river's levels.
-pub fn shore(meshes: &mut Meshes, local: &Local, surface: &Surface, wet: &[(Shape, f64, bool)], water: &[(Shape, f64)], bank: &dyn Fn(P) -> f64) {
-    let water: Vec<_> = water.iter().filter(|w| geom::overlaps(w.0.bounds(), local.rim)).collect();
+pub fn shore(meshes: &mut Meshes, local: &Local, surface: &Surface, wet: &[(Shape, f64, bool)], water: &[(Shape, f64)],
+    bank: &dyn Fn(P) -> f64, mut ramp: impl FnMut(&mut Builder, [P; 2], [f64; 2])) {
+    // The neighbouring level can start just outside the tile after
+    // clipping rounds its edge. Include the full reach of the probe.
+    const PROBE: f64 = 0.05;
+    let bounds = [local.rim[0] - PROBE, local.rim[1] + PROBE];
+    let water: Vec<_> = water.iter().filter(|w| geom::overlaps(w.0.bounds(), bounds)).collect();
     for (shape, level, pool) in wet {
         for ring in shape.0.iter().flat_map(|p| &p.rings) {
             for k in 0..ring.len() {
                 let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
-                let beyond = (a + b) / 2. - (b - a).normalize_or_zero().perp() * 0.05;
+                let beyond = (a + b) / 2. - (b - a).normalize_or_zero().perp() * PROBE;
                 if let Some((_, other)) = water.iter().find(|w| w.1 != *level && w.0.contains(beyond)) {
                     // Downhill under the lower one. A step would throw a shadow.
-                    let away = -(b - a).normalize_or_zero().perp() * (level - other) * 10.;
                     if other < level {
-                        let [p, q, r, s] = [local.at(a, *level), local.at(a + away, *other), local.at(b + away, *other), local.at(b, *level)];
-                        let out = mesh(meshes, Material::Water);
-                        out.face([p, q, r], 0);
-                        out.face([p, r, s], 0);
+                        ramp(mesh(meshes, Material::Water), [a, b], [*level, *other]);
                     }
                     continue;
                 }
@@ -1155,6 +1156,25 @@ mod tests {
         shrubs.clear();
         barrier(&mut m, &local, &surface, &b, &[], &mut shrubs);
         assert!(shrubs.is_empty());
+    }
+
+    #[test]
+    fn a_river_step_reaches_the_lower_tile_across_rounding() {
+        let town = map_core::fixture::town();
+        let ground = Ground::new(&town.frame, &town.terrain);
+        let surface = Surface { ground: &ground, stride: 1 };
+        let bounds = [P::ZERO, P::splat(100.)];
+        let local = Local { tile: town.frame.tile, bounds, rim: bounds, base: 400., grain: [1.; 2] };
+        let lower = Polygon::rectangle([P::new(0., 100.0001), P::new(100., 200.)]);
+        let water = [(local.shape(), 400.), (lower.into(), 399.7)];
+        let mut meshes = Meshes::new();
+        let mut joined = false;
+        shore(&mut meshes, &local, &surface, &[(local.shape(), 400., false)], &water, &|_| 401., |_, edge, levels| {
+            assert!(edge.iter().all(|p| p.y == 100.));
+            assert_eq!(levels, [400., 399.7]);
+            joined = true;
+        });
+        assert!(joined);
     }
 
     #[test]

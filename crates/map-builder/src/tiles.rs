@@ -293,7 +293,7 @@ impl<'a> World<'a> {
         let approaches = Rows::new(&Shape::union(roads.decks.iter()
             .flat_map(|d| solid::paved_ends(d, ground, &roads.asphalt))
             .map(|(p, _)| Polygon::rectangle([p - reach, p + reach]))));
-        let banks = Banks { approaches, shore: shore::Banks::surveyed(inputs, roads, &environment.water), bridges: abutments };
+        let banks = Banks { approaches, shore: shore::Banks::surveyed(inputs, roads, environment), bridges: abutments };
         let landings = solid::Landing::collect(&around, &surface, |b| !landmarks.replaces(b));
         let canals = canals::Canals::new(inputs, environment, ground, &banks.shore.outline, &around.lagoon);
         Self { canals, inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), around, landings, spans: solid::Span::collect(environment) }
@@ -588,7 +588,9 @@ impl<'a> World<'a> {
             spread(meshes, local, surface, &mut rest, *material, *raise, shape, &height, Some(&self.banks));
         }
         spread(meshes, local, surface, &mut rest, Material::Land, 0., &local.shape(), &height, Some(&self.banks));
-        solid::shore(meshes, local, surface, &wet, &self.environment.water, &|p| self.banks.shore.profile(p, height(p)).0);
+        solid::shore(meshes, local, surface, &wet, &self.environment.water,
+            &|p| self.banks.shore.profile(p, height(p)).0,
+            |out, edge, levels| self.banks.shore.ramp(out, local, edge, levels));
         let cuts: Vec<_> = cover.cuts.iter().map(|c| &self.ground.cuts[c.0].rows).collect();
         if close { self.kerb(meshes, local, surface, &layers[WALKS].2, |p| !cuts.iter().any(|c| c.contains(p)), &height); }
     }
@@ -647,9 +649,16 @@ impl<'a> World<'a> {
         let rim = Shape::from(Polygon::rectangle([lo - SEAM, hi + SEAM])).minus(&Polygon::rectangle([lo + SEAM, hi - SEAM]).into());
         let out = mesh(meshes, Material::Water);
         for (index, (shape, level)) in self.environment.water.iter().enumerate() {
-            for piece in &shape.and(&rim).0 {
+            let strip = shape.and(&rim);
+            if strip.is_empty() { continue; }
+            let tint = self.pools.tint(index);
+            if tint == 0 {
+                self.banks.shore.surface(out, local, &strip, strip.bounds(), |_| level - 0.01);
+                continue;
+            }
+            for piece in &strip.0 {
                 let (points, faces) = piece.triangulate();
-                for f in faces { out.tinted_fan(true, &f.map(|i| points[i as usize]), |p| local.at(p, level - 0.01), self.pools.tint(index)); }
+                for f in faces { out.tinted_fan(true, &f.map(|i| points[i as usize]), |p| local.at(p, level - 0.01), tint); }
             }
         }
     }
@@ -2006,6 +2015,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sloping_river_keeps_the_same_shallows_across_height_steps() {
+        let town = map_core::fixture::sloping_river();
+        let (roads, mut ground) = map_roads::build(&town);
+        let markings = map_markings::build(&town, &roads);
+        let mut environment = map_environment::build(&town, &roads, &mut ground);
+        let world = World::new(&town, &roads, &ground, &markings, &mut environment);
+        let (lat, lon) = town.frame.unproject(P::new(120., 17.));
+        let id = TileId::containing(lat.to_radians(), lon.to_radians(), 16);
+        let [lo, hi] = town.frame.bounds(id);
+        let scale = (hi.x - lo.x) / map_format::RENDER_EXTENT;
+        let tile = world.detail(id);
+        let water = tile.meshes.iter().find(|m| m.kind() == Material::Water).unwrap().decode().unwrap();
+        // Measure against the surveyed banks, including vertices on the
+        // sloping joins and the strip under the tile edge.
+        let Geometry::Area(channel) = &town.features[0].geometry else { unreachable!() };
+        let banks = Rows::new(&channel.clone().into());
+        let mut ramps = 0;
+        for face in water.indices.chunks_exact(3) {
+            let tri = [0, 1, 2].map(|i| water.vertices[face[i] as usize]);
+            let ramp = tri.iter().any(|v| v.at[2] != tri[0].at[2]);
+            for v in tri {
+                let x = lo.x + f64::from(v.at[0]) * scale;
+                let y = hi.y - f64::from(v.at[1]) * scale;
+                let p = P::new(x, y);
+                let distance = banks.edges([p - 25., p + 25.]).map(|edge| map_core::geom::project(&edge, p).1).fold(25., f64::min);
+                let expected = (100. - 4. * distance).clamp(0., 100.);
+                assert!((f64::from(v.uv[0]) - expected).abs() < 1., "at {x},{y} ramp={ramp}: {v:?} expected {expected}");
+                ramps += usize::from(ramp && expected > 50.);
+            }
+        }
+        assert!(ramps > 0);
     }
 
     #[test]

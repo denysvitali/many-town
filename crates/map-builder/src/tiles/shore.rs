@@ -2,7 +2,7 @@
 //! so carry proximity to a bank, not a depth. Start with the whole outline
 //! before clipping by roads, water levels or tile edges.
 use crate::drape::{Builder, Local};
-use map_core::{geom::{overlaps, project, Rows}, Geometry, Inputs, Polygon, Roads, Shape, P};
+use map_core::{geom::{overlaps, project, Rows}, Environment, Geometry, Inputs, Polygon, Roads, Shape, P};
 use map_format::mesh::Vertex;
 
 /// Within the 60 m of water retained beyond the unit.
@@ -26,17 +26,16 @@ fn nearest(edges: &Rows, p: P, radius: f64) -> f64 {
 }
 
 impl Banks {
-    pub fn surveyed(inputs: &Inputs, roads: &Roads, water: &[(Shape, f64)]) -> Self {
+    pub fn surveyed(inputs: &Inputs, roads: &Roads, environment: &Environment) -> Self {
         let sand = Shape::union(inputs.features.iter().filter_map(|f| match &f.geometry {
             Geometry::Area(a) if f.is("natural", "beach") && f.tag("surface").is_none_or(|s| s == "sand") => Some(a.clone()),
             _ => None,
         }));
         let sand = if sand.is_empty() { sand } else { sand.minus(&roads.asphalt).minus(&roads.sidewalk) };
-        Self::new(water, &sand)
+        Self::new(&environment.shoreline, &environment.water, &sand)
     }
 
-    fn new(water: &[(Shape, f64)], sand: &Shape) -> Self {
-        let lakes = Shape::union(water.iter().flat_map(|w| w.0.0.iter().cloned()));
+    fn new(lakes: &Shape, water: &[(Shape, f64)], sand: &Shape) -> Self {
         let mut beaches = vec![];
         for site in &sand.0 {
             let [a, b] = site.bounds();
@@ -49,7 +48,7 @@ impl Banks {
                 beaches.push(Beach { bounds, outer, wet: Rows::new(&wet), level: *level });
             }
         }
-        Self { outline: Rows::new(&lakes), beaches }
+        Self { outline: Rows::new(lakes), beaches }
     }
 
     /// Stop the vertical terrain seam at each bank. Interpolating from
@@ -92,13 +91,27 @@ impl Banks {
     /// bank split on a grid shared by overview and detail so that the
     /// colour interpolates across both. Keep pool water on its own tint.
     pub fn draw(&self, out: &mut Builder, local: &Local, water: &Shape, level: f64) {
+        self.surface(out, local, water, local.rim, |_| level);
+    }
+
+    /// Join neighbouring river levels at a 1:10 slope. A single edge can
+    /// span both banks, so sample the interior just like the level water.
+    pub fn ramp(&self, out: &mut Builder, local: &Local, [a, b]: [P; 2], [high, low]: [f64; 2]) {
+        let downhill = -(b - a).normalize_or_zero().perp();
+        let away = downhill * (10. * (high - low));
+        let strip = Polygon::quad([a, a + away, b + away, b]);
+        let bounds = strip.bounds();
+        self.surface(out, local, &strip.into(), bounds, |p| (high - (p - a).dot(downhill) * 0.1).clamp(low, high));
+    }
+
+    pub(super) fn surface(&self, out: &mut Builder, local: &Local, water: &Shape, bounds: [P; 2], level: impl Fn(P) -> f64) {
         let mut draw = |tri: [P; 3]| {
             out.mapped_fan(true, &tri, |p| Vertex {
-                at: local.at(p, level),
+                at: local.at(p, level(p)),
                 uv: [self.proximity(p), 0],
             }, 0);
         };
-        self.split(water, local.rim, &mut draw);
+        self.split(water, bounds, &mut draw);
     }
 
     fn split(&self, water: &Shape, [lo, hi]: [P; 2], draw: &mut impl FnMut([P; 3])) {
@@ -133,7 +146,7 @@ mod tests {
     fn only_a_low_beach_meets_the_water_without_a_wall() {
         let lake = Polygon::rectangle([P::splat(-100.), P::new(100., 0.)]);
         let beach = Polygon::rectangle([P::new(-10., 0.), P::splat(10.)]);
-        let banks = Banks::new(&[(lake.into(), 273.)], &beach.into());
+        let banks = Banks::new(&lake.clone().into(), &[(lake.into(), 273.)], &beach.into());
         assert_eq!(banks.profile(P::ZERO, 273.5), (273., 100));
         assert_eq!(banks.profile(P::new(0., 3.), 273.5), (273.25, 50));
         for p in [P::new(10., 0.), P::new(0., 8.), P::new(25., 0.)] {
@@ -145,7 +158,7 @@ mod tests {
     #[test]
     fn a_narrow_canal_cuts_the_tile_skirt_at_both_quays() {
         let canal = Polygon::rectangle([P::new(-2., -12.), P::new(3., 12.)]);
-        let banks = Banks::new(&[(canal.into(), 0.)], &Shape::default());
+        let banks = Banks::new(&canal.into(), &[], &Shape::default());
         for sign in [1., -1.] {
             let ends = [P::X * (-10. * sign), P::X * (10. * sign)];
             let mut edge = ends.to_vec();
@@ -157,19 +170,20 @@ mod tests {
     }
 
     #[test]
-    fn water_changes_level_without_creating_a_bank() {
-        let a = Polygon::rectangle([P::splat(-100.), P::new(0., 100.)]);
-        let b = Polygon::rectangle([P::new(0., -100.), P::splat(100.)]);
-        let banks = Banks::new(&[(a.into(), 273.), (b.into(), 273.1)], &Shape::default());
+    fn a_step_between_banks_stays_deep_in_the_middle() {
+        let river = Polygon::rectangle([P::splat(-100.), P::splat(100.)]);
+        let banks = Banks::new(&river.into(), &[], &Shape::default());
         assert_eq!(banks.proximity(P::ZERO), 0);
         assert_eq!(banks.proximity(P::new(0., 87.5)), 50);
-        let bounds = [P::ZERO, P::splat(100.)];
+        let bounds = [P::splat(-100.), P::splat(100.)];
         let local = Local { tile: TileId { z: 16, x: 1, y: 1 }, bounds, rim: bounds, base: 273., grain: [1.; 2] };
         let mut out = Builder::default();
-        banks.draw(&mut out, &local, &local.shape(), 273.);
+        banks.ramp(&mut out, &local, [P::new(0., -100.), P::new(0., 100.)], [273.3, 273.]);
         let mesh = out.finish().encode(Material::Water).decode().unwrap();
         assert!(mesh.vertices.iter().any(|v| v.uv[0] == 100));
         assert!(mesh.vertices.iter().any(|v| (1..100).contains(&v.uv[0])));
-        assert!(mesh.vertices.iter().any(|v| v.at[0] == 0 && v.uv[0] == 0));
+        for h in [0, 300] {
+            assert!(mesh.vertices.iter().any(|v| v.at[2] == h && v.uv[0] == 0));
+        }
     }
 }

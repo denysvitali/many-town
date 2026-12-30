@@ -213,9 +213,9 @@ body:not(.exploring) #message { display:none; }
   .modes svg { display:block; width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
   #more { display:grid; }
   #more[aria-expanded=true] { background:#ffffff26; }
-  #go { display:none; top:auto; right:auto; bottom:106px; left:50%; width:min(420px,100vw - 20px); max-height:calc(100% - 120px); overflow:auto; transform:translateX(-50%); grid-template-columns:1fr 1fr; gap:8px; padding:12px; border-radius:18px; background:#101b28f5; }
+  #go { display:none; top:auto; right:auto; bottom:106px; left:50%; width:min(420px,100vw - 20px); max-height:calc(100% - 120px); overflow:auto; transform:translateX(-50%); grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; padding:12px; border-radius:18px; background:#101b28f5; }
   .more #go { display:grid; }
-  #go :is(select,input,button) { width:100%; max-width:none; min-height:48px; font-size:16px; }
+  #go :is(select,input,button) { min-width:0; width:100%; max-width:none; min-height:48px; font-size:16px; }
   #go #copy { grid-column:1/-1; }
   #go .touch { display:grid; grid-column:1/-1; grid-template-columns:auto 1fr; gap:4px 14px; margin:6px 2px 0; font-size:14px; }
   #go dt { margin:0; color:#9ad4ff; font-weight:500; }
@@ -232,5 +232,8 @@ body:not(.exploring) #message { display:none; }
   .modes { bottom:24px; }
   .modes button { min-height:44px; }
   #go { bottom:86px; max-height:calc(100% - 96px); }
+  #stick { bottom:96px; }
+}
+@media (pointer:coarse) and (max-height:500px) and (min-width:720px) {
   #stick { bottom:40px; }
 }

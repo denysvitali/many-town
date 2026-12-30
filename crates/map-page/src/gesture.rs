@@ -6,13 +6,19 @@ pub type Point = [f64; 2];
 #[derive(Clone, Copy)]
 struct Pair {
     middle: Point,
+    heights: Point,
     spread: f64,
     angle: f64,
 }
 
 fn pair([a, b]: [Point; 2]) -> Pair {
     let [dx, dy] = [a[0] - b[0], a[1] - b[1]];
-    Pair { middle: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], spread: dx.hypot(dy).max(24.0), angle: dy.atan2(dx) }
+    Pair {
+        heights: [a[1], b[1]],
+        middle: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+        spread: dx.hypot(dy),
+        angle: dy.atan2(dx),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -48,17 +54,28 @@ impl Gesture {
     pub fn step(&mut self, points: [Point; 2]) -> Option<Change> {
         let (from, to) = (self.last, pair(points));
         let [dx, dy] = [to.middle[0] - from.middle[0], to.middle[1] - from.middle[1]];
-        let turn = (to.angle - from.angle + PI).rem_euclid(TAU) - PI;
+        // The angle is unreliable when fingertips meet or cross.
+        let turn =
+            if from.spread.min(to.spread) < 24.0 { 0.0 } else { (to.angle - from.angle + PI).rem_euclid(TAU) - PI };
         // Two fingers that slide up or down together tilt, and stay at it.
         let mode = match self.mode {
             Some(mode) => mode,
             None => {
+                // Pointer events arrive separately. Give the trailing finger time
+                // to catch up before treating a vertical move as a twist or pinch.
+                let [a, b] = [0, 1].map(|i| to.heights[i] - from.heights[i]);
+                let vertical = dy.abs() > 1.5 * dx.abs();
                 let stretch = (to.spread - from.spread).abs();
-                if stretch < 5.0 && turn.abs() < 0.07 && dx.abs() < 8.0 && dy.abs() < 8.0 {
+                let together = (a - b).abs() < dy.abs();
+                let waiting = vertical && a * b >= 0.0 && dy.abs() < 12.0 && stretch <= 2.0 * dy.abs();
+                let small = stretch < 6.0 && turn.abs() < 0.08 && dx.abs() < 8.0 && dy.abs() < 8.0;
+                if vertical && together && dy.abs() >= 8.0 && stretch < dy.abs() {
+                    *self.mode.insert(Mode::Tilt)
+                } else if waiting || small {
                     return None;
+                } else {
+                    *self.mode.insert(Mode::Pinch)
                 }
-                let other = dx.abs().max(stretch).max(turn.abs() * from.spread);
-                *self.mode.insert(if dy.abs() > 2.0 * other { Mode::Tilt } else { Mode::Pinch })
             }
         };
         self.last = to;
@@ -72,7 +89,12 @@ impl Gesture {
             self.twist -= self.twist.signum() * 0.14;
         }
         let turn = if self.turning { std::mem::take(&mut self.twist) } else { 0.0 };
-        Some(Change::Pinch { from: from.middle, to: to.middle, spread: to.spread / from.spread, turn })
+        Some(Change::Pinch {
+            from: from.middle,
+            to: to.middle,
+            spread: to.spread.max(24.0) / from.spread.max(24.0),
+            turn,
+        })
     }
 }
 
@@ -98,6 +120,29 @@ mod tests {
         assert_eq!(g.step([[100.0, 120.0], [200.0, 120.0]]), Some(Change::Tilt(20.0)));
         // Even if they spread later.
         assert_eq!(g.step([[80.0, 125.0], [220.0, 125.0]]), Some(Change::Tilt(5.0)));
+    }
+
+    #[test]
+    fn a_slide_can_start_one_finger_at_a_time() {
+        let mut g = Gesture::new([[0.0, 0.0], [100.0, 0.0]]);
+        assert_eq!(g.step([[0.0, 14.0], [100.0, 0.0]]), None);
+        assert_eq!(g.step([[0.0, 18.0], [100.0, 10.0]]), Some(Change::Tilt(14.0)));
+    }
+
+    #[test]
+    fn a_vertical_pinch_is_not_a_tilt() {
+        let mut g = Gesture::new([[0.0, 0.0], [0.0, 100.0]]);
+        assert_eq!(g.step([[0.0, -10.0], [0.0, 100.0]]), None);
+        let Some(Change::Pinch { spread, .. }) = g.step([[0.0, -10.0], [0.0, 110.0]]) else { panic!() };
+        assert_eq!(spread, 1.2);
+    }
+
+    #[test]
+    fn closing_a_pinch_does_not_flip_the_map() {
+        let mut g = Gesture::new([[0.0, 0.0], [100.0, 0.0]]);
+        g.step([[45.0, 0.0], [55.0, 0.0]]);
+        let Some(Change::Pinch { spread, turn, .. }) = g.step([[55.0, 0.0], [45.0, 0.0]]) else { panic!() };
+        assert_eq!((spread, turn), (1.0, 0.0));
     }
 
     #[test]

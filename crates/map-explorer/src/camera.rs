@@ -270,7 +270,11 @@ impl Camera {
     }
 
     fn forward(&self) -> DVec3 {
-        let ((sh, ch), (sp, cp)) = (self.heading.sin_cos(), self.pitch.sin_cos());
+        self.forward_at(self.pitch)
+    }
+
+    fn forward_at(&self, pitch: f64) -> DVec3 {
+        let ((sh, ch), (sp, cp)) = (self.heading.sin_cos(), pitch.sin_cos());
         DVec3::new(sh * cp, sp, -ch * cp)
     }
 
@@ -308,10 +312,14 @@ impl Camera {
     }
 
     /// East, up and south through a point of the picture.
-    fn aim(&self, [x, y]: [f64; 2]) -> DVec3 {
+    fn aim(&self, at: [f64; 2]) -> DVec3 {
+        self.aim_at(at, self.pitch)
+    }
+
+    fn aim_at(&self, [x, y]: [f64; 2], pitch: f64) -> DVec3 {
         let tall = (self.fov() / 2.).tan();
         let wide = tall * f64::from(self.size[0]) / f64::from(self.size[1].max(1));
-        let (forward, right) = (self.forward(), DVec3::new(self.heading.cos(), 0., self.heading.sin()));
+        let (forward, right) = (self.forward_at(pitch), DVec3::new(self.heading.cos(), 0., self.heading.sin()));
         (forward + right * (x * wide) + right.cross(forward) * (y * tall)).normalize()
     }
 
@@ -515,8 +523,13 @@ impl Camera {
     /// Pans and twists by a share, about what lies there at the ground's level.
     fn shift(&mut self, from: [f64; 2], to: [f64; 2], twist: f64, share: f64) {
         let tall = self.height - self.floor;
+        // Near the horizon a tiny drag can cross kilometres, then reverse
+        // in the sky. Project both ends with the same minimum downward angle.
+        let scale = (self.fov() / 2.).tan();
+        let top = (from[1].max(to[1]) * scale).atan();
+        let pitch = self.pitch.min(-0.30 - top);
         let below = |c: &Self, at| {
-            let d = c.aim(at);
+            let d = c.aim_at(at, pitch);
             [d.x, d.z].map(|v| v / (-d.y).max(LEVEL) * tall)
         };
         let (a, b) = (below(self, from), below(self, to));
@@ -1101,6 +1114,20 @@ mod tests {
             let [x, y] = c.to(held.0, held.1);
             let [u, v] = c.to(now.0, now.1);
             assert!((x - u).hypot(y - v) < 0.5 + over * 0.2, "{over} m: {x} {y}, {u} {v}");
+        }
+    }
+
+    #[test]
+    fn dragging_down_near_or_above_the_horizon_still_moves_forward() {
+        for pitch in [-0.4, 0., 0.5] {
+            let mut c = free(above(0.45, 0.55, 60.));
+            c.floor = c.height - 60.;
+            c.size = [390, 844];
+            c.pitch = pitch;
+            let start = c.clone();
+            c.shift([0., 0.7], [0., 0.6], 0., 1.);
+            let [east, south] = start.to(c.lat, c.lon);
+            assert!(east > 0. && east < 60. && south.abs() < 1e-5, "{pitch}: {east}, {south}");
         }
     }
 

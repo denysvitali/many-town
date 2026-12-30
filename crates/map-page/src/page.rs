@@ -130,12 +130,14 @@ struct Page {
     gesture: Option<Gesture>,
     moved: bool,
     drag: Option<Point>,
+    dragging: bool,
     touch: bool,
     pan: bool,
     /// The second tap still lies on the map and zooms about where it is.
     zoom: Option<Point>,
     /// Right and ahead, as the joystick is held.
     stick: Point,
+    thumb: Option<i32>,
     /// Where and when a finger went down, and the tap before.
     pressed: Option<(Point, f64)>,
     tapped: Option<(Point, f64)>,
@@ -237,6 +239,21 @@ impl Page {
         );
     }
 
+    fn hold(&mut self, view: &View, to: Point) {
+        let far = to[0].hypot(to[1]).max(1.0);
+        let [x, y] = to.map(|v| (v / far * 32.0).round());
+        let knob: HtmlElement = find("knob");
+        knob.style().set_property("transform", &format!("translate({x}px,{y}px)")).ok();
+        self.stick = stick(to);
+        self.steer(view);
+    }
+
+    fn stop_walking(&mut self, view: &View) {
+        if self.thumb.take().is_some() {
+            self.hold(view, [0.0; 2]);
+        }
+    }
+
     fn ride(&mut self, view: &View) {
         let status = view.status();
         self.riding = false;
@@ -267,6 +284,7 @@ impl Page {
         // The same for the whole drag, even across sloping ground.
         self.pan = right || (touch && !view.status().riding() && view.whereabouts()[2] >= STREET);
         self.drag = Some(from);
+        self.dragging = false;
         self.touch = touch;
     }
 
@@ -388,7 +406,11 @@ impl Page {
             line += &format!(" · loading {} of {}", s.loaded(), s.needed());
         }
         let class = body().class_list();
-        class.toggle_with_force("low", at[2] < STREET && !s.riding()).expect("a class");
+        let low = at[2] < STREET && !s.riding();
+        if !low {
+            self.stop_walking(view);
+        }
+        class.toggle_with_force("low", low).expect("a class");
         class.toggle_with_force("busy", s.shown() && s.loading() && s.needed() > s.loaded()).expect("a class");
         if s.shown() && s.needed() > 0 {
             progress(f64::from(s.loaded()) / f64::from(s.needed()));
@@ -639,10 +661,12 @@ pub async fn start(class: Class, assets: String, maps: String, link: String) -> 
         gesture: None,
         moved: false,
         drag: None,
+        dragging: false,
         touch: false,
         pan: false,
         zoom: None,
         stick: [0.0; 2],
+        thumb: None,
         pressed: None,
         tapped: None,
         pace: Pace::default(),
@@ -700,9 +724,10 @@ fn pointers() {
             finger.1 = to;
             if let Some(from) = p.drag {
                 // A resting thumb shouldn't nudge the map.
-                if p.pressed.is_some() && p.touch && (to[0] - from[0]).hypot(to[1] - from[1]) < 5.0 {
+                if !p.dragging && p.touch && (to[0] - from[0]).hypot(to[1] - from[1]) < 6.0 {
                     return;
                 }
+                p.dragging = true;
                 p.pressed = None;
             }
             p.moved = true;
@@ -735,33 +760,34 @@ fn pointers() {
 
 fn joystick() {
     let pad: HtmlElement = find("stick");
-    let knob: HtmlElement = pad.first_element_child().and_then(|k| k.dyn_into().ok()).expect("a knob");
-    let hold = move |to: Point| {
-        let far = to[0].hypot(to[1]).max(1.0);
-        let [x, y] = to.map(|v| (v / far * 40.0).round());
-        knob.style().set_property("transform", &format!("translate({x}px,{y}px)")).ok();
-        with(|p, view| {
-            p.riding = false;
-            p.stick = stick(to);
-            p.steer(view);
-        });
-    };
     for kind in ["pointerdown", "pointermove"] {
-        let (pad, hold) = (pad.clone(), hold.clone());
+        let pad = pad.clone();
         on(&pad.clone(), kind, move |e: PointerEvent| {
-            if e.type_() == "pointerdown" {
-                pad.set_pointer_capture(e.pointer_id()).ok();
-            } else if !pad.has_pointer_capture(e.pointer_id()) {
-                return;
-            }
-            let r = pad.get_bounding_client_rect();
-            let radius = r.width() / 2.0;
-            let [x, y] = place(&e);
-            hold([(x - r.left() - radius) / radius, (y - r.top() - radius) / radius]);
+            with(|p, view| {
+                let id = e.pointer_id();
+                if kind == "pointerdown" && p.thumb.is_none() && pad.set_pointer_capture(id).is_ok() {
+                    p.thumb = Some(id);
+                    p.riding = false;
+                }
+                if p.thumb != Some(id) {
+                    return;
+                }
+                let r = pad.get_bounding_client_rect();
+                let radius = r.width() / 2.0;
+                let [x, y] = place(&e);
+                p.hold(view, [(x - r.left() - radius) / radius, (y - r.top() - radius) / radius]);
+            });
         });
     }
-    // Hiding it ends the capture too.
-    on(&pad, "lostpointercapture", move |_: PointerEvent| hold([0.0; 2]));
+    for kind in ["pointerup", "pointercancel", "lostpointercapture"] {
+        on(&pad, kind, |e: PointerEvent| {
+            with(|p, view| {
+                if p.thumb == Some(e.pointer_id()) {
+                    p.stop_walking(view);
+                }
+            });
+        });
+    }
 }
 
 fn keys() {
@@ -810,6 +836,17 @@ fn keys() {
     on(&window(), "blur", |_: Event| {
         with(|p, view| {
             p.held.clear();
+            p.stop_walking(view);
+            p.tapped = None;
+            if !p.fingers.is_empty() {
+                p.fingers.clear();
+                p.gesture = None;
+                p.drag = None;
+                p.pressed = None;
+                p.moved = false;
+                view.grab();
+                view.release();
+            }
             p.steer(view);
         });
     });
@@ -817,6 +854,9 @@ fn keys() {
 
 /// Opens or closes the sheet of a phone.
 fn more(open: bool) {
+    if open {
+        with(|p, view| p.stop_walking(view));
+    }
     body().class_list().toggle_with_force("more", open).expect("a class");
     find::<Element>("more").set_attribute("aria-expanded", &open.to_string()).expect("a state");
 }

@@ -38,17 +38,28 @@ header nav :is(a,button):hover { text-decoration:underline; }
 section { padding:56px 0; }
 main { position:relative; z-index:1; pointer-events:none; }
 main > * > * { pointer-events:auto; }
-/* The satellite layer and the pin coordinates use the same 2:1 projection. */
+/* The flat overview remains available until the globe is ready. */
 #world { background:#0c1929; color:white; padding:110px max(5vw,(100vw - 1240px)/2) 42px; pointer-events:auto; }
 #world h1 { max-width:none; font-size:clamp(36px,4.2vw,58px); margin-bottom:14px; }
 #world > p { color:#c9d6e7; }
 .atlas { display:grid; grid-template-columns:minmax(0,1fr) minmax(285px,26%); gap:18px; margin-top:28px; }
-.earth { aspect-ratio:2; width:100%; position:relative; align-self:center; overflow:hidden; border-radius:14px; }
-#projection { position:absolute; inset:0; }
-#projection.zoom { width:500%; height:500%; left:clamp(-400%,50% - 5 * var(--x),0%); top:clamp(-400%,50% - 5 * var(--y),0%); }
-.dot,.zoom .pin { display:none; }
-.zoom .dot { display:block; position:absolute; transform:translate(-50%,-50%); border-radius:50%; width:12px; height:12px; background:#63f4cb; border:2px solid #08263b; }
-.zoom .dot:hover { background:white; z-index:1; }
+.earth { aspect-ratio:1.77; width:100%; position:relative; align-self:center; background:#050d1b; overflow:hidden; border-radius:14px; }
+#projection { position:absolute; width:100%; top:50%; transform:translateY(-50%); }
+#globe,.globe-tools,.ready #projection { display:none; }
+.ready #globe { display:block; width:100%; height:100%; cursor:grab; touch-action:none; outline-offset:-4px; }
+.ready #globe:active { cursor:grabbing; }
+.ready .globe-tools { display:flex; flex-direction:column; gap:5px; position:absolute; right:14px; bottom:14px; }
+.globe-tools button { display:grid; place-items:center; font-size:25px; font-weight:500; width:42px; height:42px; background:#0c1c32da; border:1px solid #ffffff48; padding:2px 0 0; }
+.globe-tools svg { width:22px; fill:none; stroke:currentColor; stroke-width:1.6; }
+.globe-tools button:hover { background:#244466; }
+#markers { display:none; }
+.ready #markers { display:block; }
+.ready .pin,.ready #selection { top:0; left:0; }
+.pin.single { width:24px; height:24px; padding:0; border:4px solid #10233d; box-shadow:0 0 0 2px #fff,0 2px 8px #0009; }
+.pin.single:is(:hover,:focus-visible) { z-index:1; }
+.pin.single:is(:hover,:focus-visible)::after { content:attr(aria-label); position:absolute; top:28px; left:50%; transform:translateX(-50%); width:max-content; padding:7px 10px 5px; border-radius:7px; font-size:15px; background:#0c1929; color:white; pointer-events:none; }
+.ready #selection { background:#ff9850; }
+.earth { user-select:none; }
 #satellite { display:block; width:100%; border:none; padding:0; background:#1c396f; cursor:crosshair; }
 #satellite:focus-visible { outline-offset:-4px; }
 #satellite img { display:block; width:100%; height:auto; }
@@ -71,13 +82,15 @@ main > * > * { pointer-events:auto; }
 .add-city { padding:9px 0 6px; border-radius:8px; background:#fff; color:#0b4c9c; text-align:center; font-weight:700; text-decoration:none; }
 .add-city:hover,#reset:hover { text-decoration:underline; }
 .key { flex-wrap:wrap; margin-top:14px; font-size:16px; }
-#world:has(.zoom) .key span:first-child,#world:not(:has(.zoom)) .key span:nth-child(2) { display:none; }
+#world:not(:has(.ready)) .key span { display:none; }
 .key span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:9px; background:#63f4cb; }
 .key a,.picker-head a,#message a { color:inherit; pointer-events:auto; }
 @media (max-width:850px) {
   #world { padding:98px 20px 28px; }
   .atlas { grid-template-columns:1fr; gap:14px; margin-top:18px; }
   .directory { height:335px; padding:14px; }
+  .earth { aspect-ratio:1.2; max-height:450px; }
+  .ready .globe-tools { right:7px; bottom:7px; }
   .pin { width:34px; height:34px; font-size:16px; }
 }
 .sheet { background:var(--ground); pointer-events:auto; }

@@ -41,8 +41,6 @@ pub fn overview(snapshot: &Snapshot, places: &[Place]) -> (String, String) {
             groups.len() - 1
         });
         groups[group].2 += 1;
-        let (x, y) = position(lat, lon);
-        writeln!(pins, r##"<a class="dot" style="left:{x:.4}%;top:{y:.4}%" href="#{lat},{lon}" title="{}" aria-hidden="true" tabindex="-1"></a>"##,escape(name)).unwrap();
         writeln!(
             links,
             r##"<a data-group="{group}" data-towns="{}" href="#{lat},{lon}">{} <small>{}</small></a>"##,

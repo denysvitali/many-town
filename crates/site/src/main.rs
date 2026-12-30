@@ -36,12 +36,13 @@ fn main() -> Result<()> {
 
     let pictures = root.join("assets/landscape");
     let binary = bind(&compile(&root, "map-page")?, "page", &assets)?;
+    bind(&compile(&root, "globe")?, "globe", &assets)?;
     bind(&compile(&root, "object-page")?, "objects", &assets)?;
     for picture in ["leaves", "bark", "ground", "facades", "lawn", "hills", "relief", "shops"] {
         let name = format!("{picture}.webp");
         fs::copy(pictures.join(&name), assets.join(&name))?;
     }
-    for name in ["decoder.js", "map.js", "index.css", "zurich.webp", "earth.jpg"] {
+    for name in ["decoder.js", "map.js", "index.css", "zurich.webp", "earth.jpg", "earth-detail.jpg"] {
         fs::copy(pages.join(name), assets.join(name))?;
     }
     fs::create_dir(assets.join("scenes"))?;

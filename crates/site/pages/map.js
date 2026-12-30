@@ -79,7 +79,11 @@ else if (state.contains("town")) explore();
 // The overview works before loading the 3D viewer.
 if (find("world")) {
   const search = find("region-search"), list = find("regions"), reset = find("reset");
-  const projection = find("projection");
+  if (!state.contains("exploring")) {
+    Promise.all([import(folder + "globe.js"), find("earth-image").decode()])
+      .then(async ([globe]) => { await globe.default(); globe.start(); })
+      .catch(error => console.warn("Using the flat world map", error));
+  }
   const selection = find("selection"), missing = find("missing");
   const fold = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   function filter(group) {
@@ -90,9 +94,7 @@ if (find("world")) {
     }
     list.scrollTop = 0;
     list.hidden = !list.querySelector("a:not([hidden])");
-    if (group == null) projection.classList.remove("zoom");
     reset.hidden = !query && group == null;
-    reset.textContent = projection.classList.contains("zoom") ? "World" : "Show all";
     missing.hidden = !list.hidden;
     missing.textContent = group === "" ? "No 3D region marked here yet." : "No matching region. Is your city missing?";
   }
@@ -100,9 +102,6 @@ if (find("world")) {
   reset.onclick = () => { search.value = ""; filter(); };
   for (const pin of document.querySelectorAll(".pin")) pin.onclick = () => {
     search.value = "";
-    projection.style.setProperty("--x", pin.style.left);
-    projection.style.setProperty("--y", pin.style.top);
-    projection.classList.add("zoom");
     filter(pin.dataset.group);
     list.querySelector("a:not([hidden])").focus();
   };
@@ -110,7 +109,7 @@ if (find("world")) {
     search.value = "";
     filter("");
     if (event.detail) {
-      const rect = projection.parentElement.getBoundingClientRect();
+      const rect = find("earth").getBoundingClientRect();
       selection.style.left = (event.clientX - rect.left) / rect.width * 100 + "%";
       selection.style.top = (event.clientY - rect.top) / rect.height * 100 + "%";
       selection.hidden = false;

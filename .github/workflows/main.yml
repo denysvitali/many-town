@@ -27,7 +27,7 @@ jobs:
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p map-export -p map-package -p map-page -p object-page -p site -- --check
+      - run: cargo fmt -p map-export -p map-package -p globe -p map-page -p object-page -p site -- --check
       - run: bash .github/world-sources.test.sh
       - run: bash scripts/maps-release.test.sh
       - run: cargo test --locked --workspace
@@ -52,7 +52,7 @@ jobs:
       - *mise
       - *cache
       - run: cargo run --locked -p site
-      - run: cargo clippy --locked --release -p map-page -p object-page --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked --release -p globe -p map-page -p object-page --target wasm32-unknown-unknown -- -D warnings
       - run: cargo clippy --locked -p map-explorer --lib --target wasm32-unknown-unknown --features inspector -- -D warnings
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

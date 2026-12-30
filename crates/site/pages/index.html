@@ -25,10 +25,18 @@
   <h1>The real world in 3D, open to every game.</h1>
   <p>Choose a region to explore in 3D. Everywhere else is satellite imagery only.</p>
   <div class="atlas">
-    <div class="earth">
+    <div class="earth" id="earth">
+      <canvas id="globe" tabindex="0" aria-label="Earth. Drag or use arrow keys to rotate. Use plus and minus to zoom, Home to reset."></canvas>
+      <div id="markers"></div>
+      <div class="globe-tools">
+        <button id="closer" aria-label="Zoom in" title="Zoom in">+</button>
+        <button id="farther" aria-label="Zoom out" title="Zoom out">−</button>
+        <button id="home" aria-label="Reset globe" title="Reset globe"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg></button>
+      </div>
+      <img id="detail" data-src="{{assets}}earth-detail.jpg" hidden alt="">
       <div id="projection">
         <button id="satellite" aria-label="Choose an unmarked area">
-          <img src="{{assets}}earth.jpg" width="2048" height="1024" alt="Satellite view of the world">
+          <img id="earth-image" src="{{assets}}earth.jpg" width="2048" height="1024" alt="Satellite view of the world">
         </button>
         {{pins}}
       </div>
@@ -43,7 +51,7 @@
     </div>
   </div>
   <div class="key">
-    <span>Select a number to see nearby regions</span><span>Select a dot to open a 3D region</span>
+    <span>Drag to spin · Scroll or pinch to zoom · Select a marker to explore</span>
     <small>Satellite imagery by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></small>
   </div>
 </section>

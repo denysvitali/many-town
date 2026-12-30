@@ -99,10 +99,11 @@ fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, pain
     fixtures::pits(&site, &Segments::of(frame, &strips), &mut crowd);
     fixtures::streets(&site, &mut crowd);
     forecourt::build(&site, &crowd, &barriers, &mut platforms);
-    // Whatever waits on a platform stands on top of it.
-    for p in crowd.all.iter_mut().filter(|p| p.foot.is_none()) {
-        p.foot = raised.iter().find(|r| map_core::geom::overlaps(r.polygon.bounds(), [p.at; 2]) && r.polygon.contains(p.at)).map(|r| r.top);
-    }
+    // Whatever waits on a platform stands on top of it. The railing of a wall
+    // at its foot would run across it.
+    let on = |p: &map_core::Prop| raised.iter().find(|r| map_core::geom::overlaps(r.polygon.bounds(), [p.at; 2]) && r.polygon.contains(p.at)).map(|r| r.top);
+    crowd.all.retain(|p| p.model != map_core::Model::Railing || on(p).is_none());
+    for p in crowd.all.iter_mut().filter(|p| p.foot.is_none()) { p.foot = on(p); }
     platforms.extend(raised);
     let half = P::splat(site.half);
     let background = land::unmapped(&site);

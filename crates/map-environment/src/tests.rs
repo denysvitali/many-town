@@ -790,7 +790,11 @@ fn a_railway_without_room_for_a_street_below_is_left_out_and_reported() {
 #[test]
 fn a_platform_stands_above_the_rails_and_clear_of_the_trains() {
     let mut inputs = station(0.);
-    // A bus stop on the street, and one at a tram, stay as they are.
+    // A wall with a railing runs onto its end, and somebody sits on it.
+    add(&mut inputs, 202, &[("barrier", "railing")], Geometry::Line(vec![(201, P::new(-70., 5.)), (202, P::new(-40., 5.))]));
+    inputs.features.push(Feature { id: Id::new(Kind::OsmNode, 1), source: 0, evidence: Evidence::Mapped, tags: [("amenity".into(), "bench".into())].into(), geometry: Geometry::Point(P::new(-30., 5.5)) });
+    inputs.features.sort_by_key(|f| f.id);
+    // A bus stop on the street stays as it is.
     add(&mut inputs, 201, &[("public_transport", "platform"), ("highway", "platform")], area(9., -60., 2., 15.));
     let (_, env) = build_town(&inputs, 0.);
     let of = |id| env.platforms.iter().filter(move |p| p.id == Id::new(Kind::OsmWay, id)).collect::<Vec<_>>();
@@ -800,10 +804,38 @@ fn a_platform_stands_above_the_rails_and_clear_of_the_trains() {
         assert!((p.top - 406.55).abs() < 0.1, "{}", p.top);
         assert!(p.polygon.rings[0].iter().all(|q| q.y > 3.55), "too close to the track");
         // Down to the ground, but not onto the street.
-        assert!(p.bottom > 405. || p.polygon.bounds()[0].x.abs() > 9., "{}", p.bottom);
+        let [lo, hi] = p.polygon.bounds();
+        assert!(p.bottom > 405. || lo.x > 3.4 || hi.x < -3.4, "{} from {lo} to {hi}", p.bottom);
     }
+    let on = |x: f64| env.props.iter().filter(move |p| (p.at.x - x).abs() < 4. && (3.5..7.).contains(&p.at.y)).collect::<Vec<_>>();
+    assert!(on(-66.).iter().any(|p| p.model == Model::Railing) && !on(-50.).iter().any(|p| p.model == Model::Railing));
+    assert!(on(-30.).iter().any(|p| p.model == Model::Bench && p.foot.is_some_and(|h| (h - 406.55).abs() < 0.1)));
     let area: f64 = raised.iter().map(|p| p.polygon.area()).sum();
     assert!((area - 90. * 3.4).abs() < 12., "{area}");
+}
+
+#[test]
+fn tracks_and_platforms_stay_out_of_a_tunnel_below_them() {
+    let mut inputs = station(0.);
+    // The street is a tunnel below the railway. The survey shows the cut it was built in.
+    inputs.features.retain(|f| f.tag("highway").is_none() && f.tag("bridge").is_none());
+    add(&mut inputs, 403, &[("railway", "rail")], Geometry::Line(vec![(405, P::new(-90., -2.)), (406, P::new(90., -2.))]));
+    let heights = &mut inputs.terrain.heights;
+    let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
+    heights.iter_mut().filter(|h| **h == low).for_each(|h| *h = 403.);
+    let line = vec![P::new(0., -14.), P::new(0., 14.)];
+    let outline = stroke(&line, 9., Cap::Butt);
+    let deck = map_core::Deck { structure: Structure::Tunnel, layer: -1, heights: vec![400.; 2], asphalt: outline.clone(), outline, line, roads: vec![], bore: map_core::Bore::STREET };
+    let roads = Roads { decks: vec![deck], ..Default::default() };
+    let mut ground = Ground::new(&inputs.frame, &inputs.terrain);
+    let env = compile(&inputs, &roads, &mut ground, 0., &[], &[]);
+    let tunnel = &roads.decks[0];
+    let crossing: Vec<_> = env.platforms.iter().filter(|p| !Shape::from(p.polygon.clone()).and(&tunnel.outline).is_empty()).collect();
+    assert!(crossing.iter().any(|p| p.material == Material::Concrete), "the platform goes on above it");
+    for p in crossing {
+        let middle = p.polygon.centroid();
+        assert!(p.bottom > tunnel.height(middle) + tunnel.bore.low, "{:?} from {} in a tunnel at {}", p.material, p.bottom, tunnel.height(middle));
+    }
 }
 
 #[test]

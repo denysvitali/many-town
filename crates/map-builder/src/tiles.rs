@@ -347,7 +347,7 @@ impl<'a> World<'a> {
         for b in &self.barriers.plain { solid::barrier(&mut meshes, &local, &surface, b, &roofs, &mut shrubs); }
         self.barriers.screens(&mut meshes, &local, &surface);
         for p in &self.environment.platforms {
-            if map_core::geom::overlaps(p.polygon.bounds(), local.bounds) { solid::platform(&mut meshes, &local, p); }
+            if map_core::geom::overlaps(p.polygon.bounds(), local.bounds) { solid::platform(&mut meshes, &local, Some(self.ground), p); }
         }
         for w in &self.environment.wires {
             if !map_core::geom::overlaps(map_core::geom::bounds(&w.line), local.bounds) { continue; }
@@ -399,7 +399,7 @@ impl<'a> World<'a> {
             self.shelters.draw(&mut meshes, &local);
             self.barriers.screens(&mut meshes, &local, &surface);
             for p in self.environment.platforms.iter().filter(|p| p.polygon.area() > SPECK && map_core::geom::overlaps(p.polygon.bounds(), local.rim)) {
-                solid::platform(&mut meshes, &local, &map_core::Platform { piles: None, ..p.clone() });
+                solid::platform(&mut meshes, &local, None, &map_core::Platform { piles: None, ..p.clone() });
             }
         }
         for deck in self.roads.decks.iter().filter(|d| d.structure == Structure::Bridge) {

@@ -4,7 +4,7 @@ use crate::land::{is_track, rails};
 use crate::tags::{hidden, length, one_of, yes};
 use crate::Site;
 use map_core::geom::{self, stroke, Cap};
-use map_core::{Feature, Geometry, Material, Note, Platform, Polygon, Shape, Structure, MARGIN, P};
+use map_core::{Bore, Deck, Feature, Geometry, Material, Note, Platform, Polygon, Shape, Structure, MARGIN, P};
 use std::collections::BTreeMap;
 
 /// From the top of the ballast to the underside, with less where a street
@@ -201,6 +201,16 @@ pub fn bridges(site: &Site, out: &mut Vec<Platform>, notes: &mut Vec<Note>) {
     }
 }
 
+/// Tunnels whose roof can show, or lie close below the ground.
+fn roofs<'a>(site: &Site<'a>) -> Vec<&'a Deck> {
+    site.roads.decks.iter().filter(|d| d.structure == Structure::Tunnel).collect()
+}
+
+/// The top of a tunnel's roof at a place.
+fn roof(site: &Site, deck: &Deck, p: P) -> f64 {
+    deck.ceiling(p, site.ground.at(p)) + Bore::COVER
+}
+
 /// The ground has one height every 7 m or so. Beside a street in a cut that
 /// isn't enough for a narrow embankment, whose tracks would run through a dip.
 /// There a bed carries them at the surveyed height.
@@ -208,6 +218,7 @@ pub fn beds(site: &Site, out: &mut Vec<Platform>) {
     const APART: f64 = 2.;
     let mut taken = Shape::union(out.iter().filter(|p| p.material == Material::Ballast).map(|p| p.polygon.clone()));
     let mut parts = vec![];
+    let tunnels = roofs(site);
     for f in site.inputs.features.iter().filter(|f| on_rails(f) && is_track(f)) {
         let Some(nodes) = line_of(f) else { continue };
         let line: Vec<P> = nodes.iter().map(|n| n.1).collect();
@@ -215,7 +226,14 @@ pub fn beds(site: &Site, out: &mut Vec<Platform>) {
         let n = (geom::length(&line) / m / APART).ceil().max(1.) as usize;
         let at = |k: usize| geom::at(&line, geom::length(&line) * k as f64 / n as f64).map_or(line[0], |a| a.0);
         // Neither on a street nor far outside.
-        let free = |p: P| p.abs().max_element() < site.half + 20. && !site.asphalt.within(p, TROUGH / 2.) && !site.wet.contains(p);
+        let free = |p: P| p.abs().max_element() < site.half + 20. && !site.asphalt.within(p, TROUGH / 2.) && !site.wet.contains(p)
+            // Above a tunnel the survey can still show the cut it was built in.
+            && !tunnels.iter().any(|d| {
+                let reach = P::splat(TROUGH / 2. * m);
+                let [lo, hi] = d.outline.bounds();
+                geom::overlaps([lo - reach, hi + reach], [p; 2]) && terrain(site, p).min(site.ground.at(p)) - 1. < roof(site, d, p)
+                    && (d.outline.contains(p) || d.outline.0.iter().flat_map(|o| &o.rings).any(|r| (0..r.len()).any(|i| geom::project(&[r[i], r[(i + 1) % r.len()]], p).1 < reach.x)))
+            });
         let level = |k: usize| {
             let near = [k.saturating_sub(1), k, (k + 1).min(n)].map(|k| terrain(site, at(k)));
             near.iter().sum::<f64>() / 3. + 0.04
@@ -262,6 +280,7 @@ pub fn platforms(site: &Site, spans: &[Platform]) -> Vec<Platform> {
     let over = |p: P| decks.iter().find(|d| d.polygon.contains(p)).map(|d| d.top);
     let mut out = vec![];
     let mut taken = Shape::default();
+    let tunnels = roofs(site);
     for f in &site.inputs.features {
         if !(f.is("railway", "platform") || f.is("public_transport", "platform")) || hidden(f) || yes(f, "covered") && f.tag("layer").is_some_and(|l| l.starts_with('-')) { continue; }
         let metre = |p: P| site.inputs.frame.metre(p);
@@ -303,13 +322,34 @@ pub fn platforms(site: &Site, spans: &[Platform]) -> Vec<Platform> {
         let shape = whole.minus(&clear).minus(&taken);
         taken = taken.or(&shape);
         let line = [centre - along * half.x, centre + along * half.x];
-        for part in pieces(&shape, &line, slope * 2. * half.x) {
+        let slab = BOARDING + 0.3;
+        // Over a street or a tunnel it is a slab, if there is room for one.
+        let area = shape.bounds();
+        let streets = Shape::union(site.roads.asphalt.0.iter().filter(|p| geom::overlaps(p.bounds(), area)).cloned()).and(&shape);
+        let mut shape = shape.minus(&streets);
+        for part in pieces(&streets, &line, slope * 2. * half.x) {
             for polygon in part.0.into_iter().filter(|p| p.area() > 0.5) {
-                let top = level + slope * (polygon.centroid() - centre).dot(along);
+                let middle = polygon.centroid();
+                let top = level + slope * (middle - centre).dot(along);
+                if top - slab < site.ground.floor(middle) + ROOM { continue; }
+                out.push(Platform { id: f.id, material: Material::Concrete, rgb: 0, polygon, top, bottom: top - slab, piles: None });
+            }
+        }
+        let mut parts = vec![];
+        for d in tunnels.iter().filter(|d| geom::overlaps(d.outline.bounds(), area)) {
+            let above = shape.and(&d.outline);
+            shape = shape.minus(&d.outline);
+            parts.push((above, Some(*d)));
+        }
+        parts.push((shape, None));
+        for (part, tunnel) in parts.iter().flat_map(|(s, d)| pieces(s, &line, slope * 2. * half.x).into_iter().map(move |p| (p, d))) {
+            for polygon in part.0.into_iter().filter(|p| p.area() > 0.5) {
+                let middle = polygon.centroid();
+                let top = level + slope * (middle - centre).dot(along);
                 let foot = polygon.rings[0].iter().map(|&p| site.ground.at(p)).fold(f64::INFINITY, f64::min);
-                // Over a street a slab, on the ground down to it.
-                let hangs = over(polygon.centroid()).is_some() || yes(f, "bridge") && top - foot > 2.;
-                let bottom = if hangs { top - BOARDING - 0.3 } else { (foot - 0.2).max(top - 3.) };
+                let hangs = over(middle).is_some() || yes(f, "bridge") && top - foot > 2.;
+                let bottom = if hangs { top - slab } else { (foot - 0.2).max(top - 3.) };
+                let bottom = tunnel.map_or(bottom, |d| bottom.max(roof(site, d, middle)));
                 if top - bottom < 0.1 { continue; }
                 out.push(Platform { id: f.id, material: Material::Concrete, rgb: 0, polygon, top, bottom, piles: None });
             }

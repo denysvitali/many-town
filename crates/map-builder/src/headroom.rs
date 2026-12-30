@@ -14,6 +14,10 @@ const STEP: f64 = 2.;
 const FEWEST: usize = 3;
 /// Ground this far above a road lies on it, metres.
 const ABOVE: f64 = 0.5;
+/// Ballast with an underside so far below it, and at least so much room under
+/// that, is a railway bridge above the road.
+const DEPTH: f64 = 1.5;
+const ROOM: f64 = 2.2;
 /// Where the ceiling of a tunnel can be.
 const CEILING: [f64; 2] = [1.9, 9.];
 /// Where a wall across a road is looked for, metres above it.
@@ -92,8 +96,9 @@ fn runs(marks: &[bool]) -> Vec<[usize; 2]> {
 }
 
 pub fn check(roads: &Roads, terrain: &map_core::Ground, local: &Local, tile: &RenderTile) -> Vec<Note> {
-    let (ground, roof) = (Lid::new(tile, earth), Lid::new(tile, |m| matches!(m, Material::TunnelLining | Material::Concrete)));
+    let (ground, ballast, roof) = (Lid::new(tile, |m| earth(m) && m != Material::Ballast), Lid::new(tile, |m| m == Material::Ballast), Lid::new(tile, |m| matches!(m, Material::TunnelLining | Material::Concrete)));
     let walls = Lid::new(tile, |m| earth(m) || matches!(m, Material::TunnelLining | Material::Concrete | Material::Wall | Material::Metal));
+    let hangs = &|at: [i32; 3], up: f64| roof.over(at).any(|under| under >= ROOM && (up - DEPTH..up).contains(&under));
     let inside = |p: P| local.owns(p);
     // Of the frame, which is near enough to tell what is upright.
     let metre = (local.bounds[1].x - local.bounds[0].x) / RENDER_EXTENT;
@@ -115,7 +120,8 @@ pub fn check(roads: &Roads, terrain: &map_core::Ground, local: &Local, tile: &Re
                     !roof.over(local.at(q, h)).any(|up| (CEILING[0]..CEILING[1]).contains(&up))
                 })
             } else {
-                let up = across.iter().filter(|q| inside(**q)).flat_map(|&q| ground.over(local.at(q, h))).fold(0., f64::max);
+                let up = across.iter().filter(|q| inside(**q)).map(|&q| local.at(q, h))
+                    .flat_map(|at| ground.over(at).chain(ballast.over(at).filter(move |&up| up > ABOVE && !hangs(at, up)))).fold(0., f64::max);
                 worst.insert(k, up);
                 up > ABOVE
             }
@@ -436,6 +442,25 @@ mod tests {
         };
         assert!(check(&roads, &terrain, &local, &wall(405.)).is_empty());
         assert!(!check(&roads, &terrain, &local, &wall(400.)).is_empty());
+    }
+
+    #[test]
+    fn ballast_above_a_road_needs_an_underside_and_room_below_it() {
+        let inputs = place(|_| 400., &[("highway=primary", &[[4., 32.], [60., 32.]])]);
+        let (roads, terrain) = map_roads::build(&inputs);
+        let bounds = [P::ZERO, P::splat(64.)];
+        let local = Local { tile: inputs.frame.tile, bounds, rim: bounds, base: 400., grain: [1.; 2] };
+        let bridge = |bottom: f64, under: bool| {
+            let mut meshes = crate::solid::Meshes::new();
+            let span = map_core::Platform { id: Id(1), material: Material::Ballast, rgb: 0, polygon: map_core::Polygon::rectangle([P::new(20., 10.), P::new(40., 50.)]), top: bottom + 0.8, bottom, piles: None };
+            crate::solid::platform(&mut meshes, &local, under.then_some(&terrain), &span);
+            RenderTile { meshes: meshes.into_iter().map(|(m, b)| b.finish().encode(Material::try_from(m).unwrap())).collect(), ..Default::default() }
+        };
+        assert!(check(&roads, &terrain, &local, &bridge(404.5, true)).is_empty());
+        // Without the underside it is a bank, and one too low is in the way.
+        for tile in [bridge(404.5, false), bridge(401.5, true), bridge(399.8, true)] {
+            assert!(check(&roads, &terrain, &local, &tile).iter().any(|n| n.text.contains("ground up to")));
+        }
     }
 
     const ROOF: [Material; 2] = [Material::TunnelLining, Material::Concrete];

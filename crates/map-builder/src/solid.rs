@@ -380,15 +380,22 @@ pub fn wire(meshes: &mut Meshes, local: &Local, w: &Wire, foot: impl Fn(P) -> f6
 }
 
 /// Cut at the tile's edge.
-pub fn platform(meshes: &mut Meshes, local: &Local, p: &Platform) {
-    let out = mesh(meshes, p.material);
+/// Where it hangs above the `ground`, if that is given, a railway's ballast
+/// lies in a trough of concrete, and everything has an underside.
+pub fn platform(meshes: &mut Meshes, local: &Local, ground: Option<&map_core::Ground>, p: &Platform) {
+    let hangs = ground.is_some_and(|g| hangs(g, p));
+    let side = if hangs { Material::Concrete } else { p.material };
     for part in &Shape::from(p.polygon.clone()).and(&local.shape()).0 {
         let (points, faces) = part.triangulate();
+        let out = mesh(meshes, p.material);
         out.edge();
         // A long, thin triangle along a curved span can flip when snapped
         // to tile coordinates. Apply the same winding check as road decks.
-        for f in faces {
-            out.tinted_fan(true, &f.map(|i| points[i as usize]), |q| local.at(q, p.top), p.rgb);
+        for f in &faces { out.tinted_fan(true, &f.map(|i| points[i as usize]), |q| local.at(q, p.top), p.rgb); }
+        let out = mesh(meshes, side);
+        if hangs {
+            out.edge();
+            for f in &faces { out.tinted_fan(false, &f.map(|i| points[i as usize]), |q| local.at(q, p.bottom), p.rgb); }
         }
         for ring in &part.rings {
             for i in 0..ring.len() {
@@ -399,6 +406,7 @@ pub fn platform(meshes: &mut Meshes, local: &Local, p: &Platform) {
             }
         }
     }
+    let out = mesh(meshes, p.material);
     let Some(foot) = p.piles else { return };
     for ring in &p.polygon.rings {
         let mut left = 0.;
@@ -421,6 +429,19 @@ pub fn platform(meshes: &mut Meshes, local: &Local, p: &Platform) {
             left -= n;
         }
     }
+}
+
+/// Whether somebody can look at the underside of a slab.
+fn hangs(ground: &map_core::Ground, p: &Platform) -> bool {
+    /// Metres between two places that are looked at along its edge.
+    const APART: f64 = 3.;
+    let free = |q: P| p.bottom > ground.floor(q) + 1.;
+    p.piles.is_none() && matches!(p.material, Material::Ballast | Material::Concrete) && p.top - p.bottom > 0.4
+        && (free(p.polygon.centroid()) || p.polygon.rings.iter().any(|ring| (0..ring.len()).any(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let n = (a.distance(b) / APART).ceil().max(1.) as usize;
+            (0..n).any(|k| free(a.lerp(b, k as f64 / n as f64)))
+        })))
 }
 
 /// Two long sides and the top.
@@ -1117,7 +1138,7 @@ mod tests {
         // The first triangle turns clockwise after rounding to whole units.
         for y in [110.6, 108.] {
             let polygon = Polygon::new(vec![vec![P::splat(100.), P::new(110.4, y), P::new(119.6, 121.4)]]);
-            platform(&mut meshes, &local, &Platform { id: Id(1), material: Material::Ballast, rgb: 0, polygon, top: 2., bottom: 1., piles: None });
+            platform(&mut meshes, &local, None, &Platform { id: Id(1), material: Material::Ballast, rgb: 0, polygon, top: 2., bottom: 1., piles: None });
         }
         let t = meshes.into_values().next().unwrap().finish();
         let tops = t.indices.chunks_exact(3).filter(|f| f.iter().all(|&i| t.vertices[i as usize].at[2] == 2000));
@@ -1133,7 +1154,7 @@ mod tests {
         for tile in frame.tile.descendants(16) {
             let local = Local { tile, bounds: frame.bounds(tile), rim: frame.bounds(tile), base: 0., grain: [1.; 2] };
             let mut meshes = Meshes::new();
-            platform(&mut meshes, &local, &pier);
+            platform(&mut meshes, &local, None, &pier);
             for t in meshes.into_values().map(Builder::finish) {
                 // Only a pile's corner may stand over the edge.
                 assert!(t.vertices.iter().all(|v| v.at[..2].iter().all(|c| (-60..=65536 + 60).contains(c))), "{tile}");

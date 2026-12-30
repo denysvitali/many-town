@@ -1,4 +1,4 @@
-//! Look for isolated peaks in sidewalks and paved squares.
+//! Look for isolated peaks and steep slopes in sidewalks and paved squares.
 //! Use the finished mesh so this works on published maps, including partial pulls.
 use crate::{current, store::Result, Options};
 use map_core::P;
@@ -6,6 +6,12 @@ use map_format::geo::ecef;
 use map_format::proto::{Material, RenderTile};
 use map_format::{TileId, LEVELS, RENDER_EXTENT, SHARD};
 use std::collections::{BTreeMap, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Peaks,
+    Slopes,
+}
 
 #[derive(Debug)]
 struct Peak {
@@ -20,7 +26,11 @@ impl Peak {
     }
 }
 
-fn peaks(tile: &RenderTile, metres: f64) -> Result<Vec<Peak>> {
+fn scan(tile: &RenderTile, metres: f64, mode: Scan) -> Result<Vec<Peak>> {
+    let min_drop = match mode {
+        Scan::Peaks => 1.5,
+        Scan::Slopes => 1.,
+    };
     // Key by position, including height. Mesh runs can duplicate a vertex,
     // and a bridge can pass directly over another piece of paving.
     let mut sides = BTreeMap::<_, Vec<(P, i32)>>::new();
@@ -39,10 +49,10 @@ fn peaks(tile: &RenderTile, metres: f64) -> Result<Vec<Peak>> {
                     std::mem::swap(&mut i, &mut j);
                 }
                 let drop = f64::from(v[i][2].abs_diff(v[j][2])) / 1000.;
-                if drop > 0.1 {
+                if mode == Scan::Peaks && drop > 0.1 {
                     higher.insert(v[j]);
                 }
-                if drop < 1.5 {
+                if drop < min_drop {
                     continue;
                 }
                 let side = xy[j] - xy[i];
@@ -59,10 +69,15 @@ fn peaks(tile: &RenderTile, metres: f64) -> Result<Vec<Peak>> {
             continue;
         }
         let [x, y, high] = peak;
-        // Two steep descents at least 120 degrees apart, returning
-        // to roughly the same level. Score by the lesser of the drops.
         let mut low = high;
         for (i, &(a, h)) in falls.iter().enumerate() {
+            // A ramp can climb all the way to a wall without a local peak.
+            if mode == Scan::Slopes {
+                low = low.min(h);
+                continue;
+            }
+            // Two steep descents at least 120 degrees apart, returning
+            // to roughly the same level. Score by the lesser of the drops.
             for &(b, k) in &falls[..i] {
                 if a.dot(b) <= -0.5 && h.abs_diff(k) <= 750 {
                     low = low.min(h.max(k));
@@ -76,7 +91,12 @@ fn peaks(tile: &RenderTile, metres: f64) -> Result<Vec<Peak>> {
     Ok(found)
 }
 
-pub(super) fn run(o: &Options) -> Result<()> {
+pub(super) fn run(o: &Options, args: &[String]) -> Result<()> {
+    let mode = match args {
+        [] => Scan::Peaks,
+        [arg] if arg == "slopes" => Scan::Slopes,
+        _ => return Err("usage: map-builder paving [slopes]".into()),
+    };
     let touches = |id| o.areas.is_empty() || o.areas.iter().any(|a| a.touches(id));
     let mut snapshot = current(o)?;
     snapshot.shards.retain(|s| touches(TileId { z: SHARD, x: s.x, y: s.y }));
@@ -91,7 +111,7 @@ pub(super) fn run(o: &Options) -> Result<()> {
             return Err(format!("wrong render tile for {id}").into());
         }
         count += 1;
-        for peak in peaks(&tile, id.metres())? {
+        for peak in scan(&tile, id.metres(), mode)? {
             let [u, v] = peak.at.map(|x| f64::from(x) / RENDER_EXTENT);
             let (lat, lon) = id.at(u, v);
             let low = f64::from(tile.base_cm) / 100. + f64::from(peak.low) / 1000.;
@@ -102,7 +122,7 @@ pub(super) fn run(o: &Options) -> Result<()> {
         return Err("no detail tiles in this area".into());
     }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // Report the strongest peak within ten metres, including across tile edges.
+    // Report the strongest finding within ten metres, including across tile edges.
     let mut shown = vec![];
     for (rise, lat, lon, low, id) in hits {
         let p = ecef(lat, lon, 0.);
@@ -146,15 +166,35 @@ mod tests {
     #[test]
     fn sharp_peak_with_two_low_sides() {
         let metres = RENDER_EXTENT / 100.;
-        let scan = |left, right| peaks(&ridge(left, right, Material::Paving), metres).unwrap();
-        let result = scan(100, 200);
+        let peaks = |left, right| scan(&ridge(left, right, Material::Paving), metres, Scan::Peaks).unwrap();
+        let result = peaks(100, 200);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].at, [600, 100]);
         assert_eq!(result[0].rise(), 3.8);
         for (a, b) in [(4000, 4000), (3880, 3880), (0, 4000), (0, 1200), (2000, 2000)] {
-            assert!(scan(a, b).is_empty());
+            assert!(peaks(a, b).is_empty());
         }
-        assert!(peaks(&ridge(0, 0, Material::Concrete), metres).unwrap().is_empty());
-        assert!(peaks(&ridge(0, 0, Material::Paving), metres / 100.).unwrap().is_empty());
+        assert!(scan(&ridge(0, 0, Material::Concrete), metres, Scan::Peaks).unwrap().is_empty());
+        assert!(scan(&ridge(0, 0, Material::Paving), metres / 100., Scan::Peaks).unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_sided_slope() {
+        let metres = RENDER_EXTENT / 100.;
+        let mut tile = ridge(4000, 2800, Material::Paving);
+        let slopes = |tile: &RenderTile, scale| scan(tile, scale, Scan::Slopes).unwrap();
+        assert!(scan(&tile, metres / 2., Scan::Peaks).unwrap().is_empty());
+        let result = slopes(&tile, metres / 2.);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].at, [600, 100]);
+        assert_eq!(result[0].rise(), 1.2);
+        assert!(slopes(&tile, metres).is_empty()); // 20% grade
+        assert!(slopes(&tile, metres / 100.).is_empty()); // tiny edge
+        assert!(slopes(&ridge(4000, 2800, Material::Concrete), metres / 2.).is_empty());
+
+        let mut face = tile.meshes[1].decode().unwrap();
+        face.indices.reverse();
+        tile.meshes[1] = face.encode(Material::Paving);
+        assert!(slopes(&tile, metres / 2.).is_empty()); // underside
     }
 }

@@ -28,7 +28,7 @@ map-builder highway-seams FILE...        check joins across all parts of each co
 map-builder fixture                      build the synthetic town
 map-builder validate                     check every object of a channel
 map-builder compare REGION LAT,LON,M... --to DIR   audit paint against cached orthophotos
-map-builder paving                       find sharp peaks in pavement meshes
+map-builder paving [slopes]              find pavement peaks or steep slopes
 map-builder inspect [Z/X/Y]              list what a channel holds
 map-builder diff STORE                   what changed since that store, tile by
                                          tile. The order of triangles doesn't count
@@ -160,7 +160,7 @@ fn run() -> Result<()> {
             report.print();
             if !report.problems.is_empty() { return Err(format!("{} problems", report.problems.len()).into()); }
         }
-        "paving" => paving::run(&o)?,
+        "paving" => paving::run(&o, rest)?,
         "inspect" => inspect(&o, rest.first())?,
         "diff" => diff::run(&Store::new(rest.first().ok_or("since which store?")?), &o.store, &o.channel, o.jobs)?,
         "merge" => {

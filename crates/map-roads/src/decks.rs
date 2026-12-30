@@ -85,7 +85,18 @@ fn street_strip(road: &Road, start: f64, end: f64) -> Option<[P; 4]> {
 
 fn bridge_areas(inputs: &Inputs) -> Vec<&Polygon> {
     inputs.features.iter().filter(|f| f.is("man_made", "bridge")).filter_map(|f| {
-        if let Geometry::Area(p) = &f.geometry { Some(p) } else { None }
+        let Geometry::Area(p) = &f.geometry else { return None };
+        // On a shared viaduct an entire fork of the survey may belong to
+        // trains. Keep the road's own cross-section through the fork.
+        if f.is("bridge", "viaduct") && inputs.features.iter().any(|rail| {
+            if !rail.is("railway", "rail") || rail.tag("bridge").is_none_or(|v| v == "no") { return false; }
+            if matches!((rail.tag("layer"), f.tag("layer")), (Some(a), Some(b)) if a != b) { return false; }
+            let Geometry::Line(nodes) = &rail.geometry else { return false };
+            let line: Vec<_> = nodes.iter().map(|n| n.1).collect();
+            geom::overlaps(p.bounds(), geom::bounds(&line)) &&
+                Shape::from(p.clone()).clip(&line, true).iter().any(|l| geom::length(l) > 30.)
+        }) { return None; }
+        Some(p)
     }).collect()
 }
 
@@ -1525,6 +1536,20 @@ mod tests {
             let x = t.origin.x + (i % t.columns) as f64 * t.step;
             *z = height(x) as f32;
         }
+    }
+
+    #[test]
+    fn a_shared_viaduct_leaves_the_railway_arm_to_the_tracks() {
+        let mut inputs = roads(&[
+            ("highway=primary bridge=yes layer=1", &[[-190, 0], [190, 0]]),
+            ("railway=rail bridge=yes layer=1", &[[-190, 12], [190, 25]]),
+            ("man_made=bridge bridge=viaduct layer=1", &[[-190, -8], [190, 28]]),
+        ]);
+        inputs.features[2].geometry = Geometry::Area(Polygon::rectangle([P::new(-190., -8.), P::new(190., 28.)]));
+        let (network, _) = crate::build(&inputs);
+        let [d] = network.decks.as_slice() else { panic!("expected a single road deck") };
+        assert!(d.outline.contains(P::new(50., 0.)));
+        assert!(!d.outline.contains(P::new(50., 21.)));
     }
 
     #[test]

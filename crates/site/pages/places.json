@@ -85,13 +85,18 @@
     "id": "venezia",
     "name": "Venezia",
     "country": "IT",
-    "about": "Venice in 3D. Explore the arcades of Piazza San Marco, the domes of the basilica and the Doge’s Palace on the lagoon.",
+    "about": "Venice in 3D. Follow the Grand Canal under the Rialto Bridge and explore Piazza San Marco and the Doge’s Palace on the lagoon.",
     "start": "#45.4339025,12.3375715,39,66.8,1.1",
     "scenes": [
       {
         "id": "piazza-san-marco",
         "name": "Piazza San Marco",
         "link": "#45.4339025,12.3375715,39,66.8,1.1"
+      },
+      {
+        "id": "ponte-di-rialto",
+        "name": "Ponte di Rialto",
+        "link": "#45.437713,12.33554,5.7,39.2,1.2"
       },
       {
         "id": "palazzo-ducale",

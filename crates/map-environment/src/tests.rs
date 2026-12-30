@@ -1295,3 +1295,27 @@ fn a_single_covered_toll_node_serves_a_bank_of_lanes() {
         assert!(env.platforms.iter().all(|p| lane.and(&Shape::from(p.polygon.clone())).is_empty()));
     }
 }
+
+#[test]
+fn a_long_viaduct_carries_the_tracks_across_water_without_paving_the_road() {
+    let mut inputs = fixture::town();
+    inputs.terrain.heights.fill(400.);
+    inputs.features.clear();
+    add(&mut inputs, 1, &[("natural", "water"), ("water", "lake")], area(-165., -70., 330., 140.));
+    add(&mut inputs, 2, &[("man_made", "bridge"), ("bridge", "viaduct"), ("layer", "1")], area(-195., -8., 390., 28.));
+    let line = |id, y| Geometry::Line(vec![(id, P::new(-195., y)), (id + 1, P::new(195., y))]);
+    let tags = [("railway", "rail"), ("bridge", "yes"), ("layer", "1")];
+    add(&mut inputs, 3, &[("highway", "trunk"), ("bridge", "yes")], line(1, 0.));
+    add(&mut inputs, 4, &tags, line(3, 12.));
+    add(&mut inputs, 5, &tags, line(5, 60.));
+    add(&mut inputs, 6, &tags, Geometry::Line(vec![(4, P::new(195., 12.)), (7, P::new(235., 20.))]));
+    let (_, env) = build_town(&inputs, 0.);
+    let on = |material, p| env.platforms.iter().any(|s| s.material == material && s.polygon.contains(p));
+    for x in [-180., 0., 180.] {
+        assert!(on(Material::Ballast, P::new(x, 12.)));
+        assert!(on(Material::Rail, P::new(x, 12.7175)));
+        assert!(!on(Material::Ballast, P::new(x, 0.)));
+        assert!(!on(Material::Ballast, P::new(x, 60.)));
+    }
+    assert!(on(Material::Ballast, P::new(215., 16.)));
+}

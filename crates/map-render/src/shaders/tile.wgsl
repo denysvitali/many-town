@@ -819,7 +819,7 @@ fn ground_albedo(in: TileOut, foot: f32) -> vec3f {
         }
         case ROCK: { return tint(in, rock(in.site, foot)); }
         case GRAVEL: { return tint(in, vec3f(0.355, 0.325, 0.28)) * (1.0 + 0.15 * patches(p, 3.0, foot) + 0.6 * speckle(p, 0.022, foot)); }
-        case BALLAST: { return vec3f(0.215, 0.195, 0.175) * (1.0 + 0.2 * patches(p, 2.2, foot) + 0.95 * speckle(p, 0.045, foot)); }
+        case BALLAST: { return tint(in, vec3f(0.215, 0.195, 0.175)) * (1.0 + 0.2 * patches(p, 2.2, foot) + 0.95 * speckle(p, 0.045, foot)); }
         case PITCH: {
             if (in.kind.y != 0u) {
                 // Loose grains over a compacted surface, darker in streaks

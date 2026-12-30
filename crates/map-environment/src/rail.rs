@@ -5,7 +5,7 @@ use crate::tags::{hidden, length, one_of, yes};
 use crate::Site;
 use map_core::geom::{self, stroke, Cap};
 use map_core::{Bore, Deck, Feature, Geometry, Material, Note, Platform, Polygon, Shape, Structure, MARGIN, P};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// From the top of the ballast to the underside, with less where a street
 /// below needs the room, and the least that a street must have.
@@ -161,9 +161,95 @@ fn pieces(shape: &Shape, line: &[P], rise: f64) -> Vec<Shape> {
     }).collect()
 }
 
+/// A long viaduct across open water can fork into separate road and
+/// railway approaches. Follow the tracks even across switches, where a
+/// bank-to-bank profile is unknowable. Keep the deck level above the water.
+fn viaducts(site: &Site, out: &mut Vec<Platform>) -> BTreeSet<map_core::Id> {
+    let mut used = BTreeSet::new();
+    for f in site.inputs.features.iter().filter(|f| f.is("man_made", "bridge") && f.is("bridge", "viaduct") && !hidden(f)) {
+        let Geometry::Area(area) = &f.geometry else { continue };
+        let [lo, hi] = area.bounds();
+        if (hi - lo).length() < MARGIN { continue; }
+        let span = Shape::from(area.clone());
+        let mut ways = vec![];
+        for way in site.inputs.features.iter().filter(|w| on_rails(w) && yes(w, "bridge") && !hidden(w) && !used.contains(&w.id)) {
+            if matches!((way.tag("layer"), f.tag("layer")), (Some(a), Some(b)) if a != b) { continue; }
+            let Some(nodes) = line_of(way) else { continue };
+            let line: Vec<_> = nodes.iter().map(|n| n.1).collect();
+            if !geom::overlaps(geom::bounds(&line), [lo - 100., hi + 100.]) { continue; }
+            ways.push((way, line));
+        }
+        if ways.is_empty() { continue; }
+        // The surveyed outline can end before the last points on the bank.
+        let approach = span.buffer(100.);
+        ways.retain(|(_, line)| {
+            let len = geom::length(line);
+            len > 0. && approach.clip(line, true).iter().map(|l| geom::length(l)).sum::<f64>() > 0.95 * len
+        });
+        // Follow only tracks connected to the surveyed deck. A nearby
+        // independent bridge can fall entirely inside the approach buffer.
+        let mut connected = BTreeSet::new();
+        let ends = |way| {
+            let nodes = line_of(way).unwrap();
+            [nodes[0].0, nodes[nodes.len() - 1].0]
+        };
+        for (way, line) in &ways {
+            if !span.clip(line, true).is_empty() { connected.extend(ends(way)); }
+        }
+        loop {
+            let n = connected.len();
+            for (way, _) in &ways {
+                let ids = ends(way);
+                if ids.iter().any(|id| connected.contains(id)) { connected.extend(ids); }
+            }
+            if connected.len() == n { break; }
+        }
+        ways.retain(|(way, _)| connected.contains(&ends(way)[0]));
+        if ways.is_empty() { continue; }
+        let beds = ways.iter().flat_map(|(_, line)| stroke(line, TROUGH * site.inputs.frame.metre(line[0]), Cap::Butt).0);
+        let mut deck = Shape::union(beds).close(8.);
+        if deck.is_empty() { continue; }
+        for road in &site.roads.decks {
+            if road.structure == Structure::Bridge && geom::overlaps(deck.bounds(), road.outline.bounds()) {
+                deck = deck.minus(&road.outline);
+            }
+        }
+        let wet = deck.and(&span);
+        let Some((area, water)) = site.water.iter().map(|(shape, level)| {
+            (shape.and(&wet).area(), *level)
+        }).max_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+        if area < TROUGH * 50. { continue; }
+        // Approximate clearance on low causeways. Leave high bridges
+        // with known land elevations to the bank-based profile below.
+        if ways.iter().flat_map(|(_, line)| [line[0], line[line.len() - 1]]).any(|p| {
+            site.inputs.terrain.at(p).is_some_and(|h| h > water + 8.)
+        }) { continue; }
+        let top = water + 3.;
+        for polygon in &deck.0 {
+            out.push(Platform { id: f.id, material: Material::Ballast, rgb: 0, polygon: polygon.clone(), top, bottom: top - DEPTH[0], piles: None });
+        }
+        // Darker beds beneath each pair of rails, merged at switches.
+        let beds = ways.iter().flat_map(|(_, line)| stroke(line, 2.65 * site.inputs.frame.metre(line[0]), Cap::Butt).0);
+        for polygon in Shape::union(beds).and(&deck).0 {
+            out.push(Platform { id: f.id, material: Material::Ballast, rgb: 0x655951, polygon, top: top + 0.03, bottom: top, piles: None });
+        }
+        for (way, line) in ways {
+            used.insert(way.id);
+            for rail in rails(way, &line) {
+                for polygon in rail.and(&deck).0 {
+                    out.push(Platform { id: way.id, material: Material::Rail, rgb: 0, polygon, top: top + 0.08, bottom: top, piles: None });
+                }
+            }
+        }
+    }
+    used
+}
+
 /// Spans that no other stage has drawn, `out` holding those over water.
 pub fn bridges(site: &Site, out: &mut Vec<Platform>, notes: &mut Vec<Note>) {
+    let used = viaducts(site, out);
     let mut left: Vec<_> = tracks(site).into_iter().filter(|t| {
+        if t.ways.iter().any(|(way, _)| used.contains(&way.id)) { return false; }
         let Some((middle, along)) = geom::at(&t.line, geom::length(&t.line) / 2.) else { return false };
         !out.iter().any(|p| p.material == Material::Ballast && p.polygon.contains(middle))
             // A road bridge that also carries rails.

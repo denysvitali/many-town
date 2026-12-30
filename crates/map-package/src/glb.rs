@@ -159,7 +159,13 @@ impl<'a> Reader<'a> {
             Ok::<_, String>(out)
         };
         let mat = part.get("material").and_then(index).and_then(|i| self.json["materials"].get(i));
-        let name = mat.and_then(|m| m["name"].as_str()).unwrap_or_default().to_owned();
+        let name = mat.and_then(|m| m["name"].as_str()).unwrap_or_default();
+        // Some models name the wood finish wood.rrggbb. Resolve it here so
+        // validation and export see the same shared timber variant.
+        let name = match name.strip_prefix("wood.") {
+            Some(rgb) if rgb.len() == 6 && rgb.bytes().all(|b| b.is_ascii_hexdigit()) => format!("timber.wood_{rgb}"),
+            _ => name.to_owned(),
+        };
         let mat_idx = match self.shape.material_names.iter().position(|n| n == &name) {
             Some(idx) => idx,
             None => {

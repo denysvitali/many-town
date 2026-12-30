@@ -240,6 +240,27 @@ fn refuses_wrong_places_and_sizes() {
 }
 
 #[test]
+fn imports_colour_named_wood_as_the_shared_timber_finish() {
+    let model = |name: &str| {
+        block([40.0, 10.0, 12.0, 0.0], |j| {
+            j["materials"][0] =
+                json!({"name": name, "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.25, 0.0, 1.0]}});
+        })
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut package = Package::new();
+    package.model.1 = model("wood.5b3628");
+    package.write(folder.path());
+    let report = check(folder.path());
+    assert!(report.errors.is_empty(), "{report:#?}");
+    let obj = map_package::compile::glb_to_obj(folder.path(), "models/hall.glb", 0.0).unwrap();
+    assert!(obj.contains("usemtl wood_bc8900"), "{obj}");
+    for name in ["wood.nothex", "woodland.5b3628", "wood.1234567"] {
+        refuses("not shared ones", |p| p.model.1 = model(name));
+    }
+}
+
+#[test]
 fn refuses_unknown_words() {
     refuses("not shared ones", |p| {
         p.model.1 = block([40.0, 10.0, 12.0, 0.0], |j| j["materials"][0]["name"] = "Material.001".into())

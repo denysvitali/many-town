@@ -3,7 +3,7 @@
 // the skater, board, dynamic street-following rings, contact shadow and particles
 // in Three.js locked 1:1 to the exact same WGS84 camera pose and projection.
 import * as THREE from "three";
-import { LIGHTING_PRESETS } from "../../sdk/three/materials.js";
+import { LIGHTS } from "../../sdk/three/materials.js";
 import { SkateAudio } from "./audio.js";
 import { cameraEuler, createPose, deltaGeo, distanceM, headingTo, stepGeo, wrapAngleDeg } from "./geo.js";
 
@@ -85,15 +85,19 @@ scene.add(sunLight, hemiLight, fillLight);
 const TIME_MODES = ["day", "sunset", "night"];
 const TIME_LABELS = { day: ["☀️", " Day"], sunset: ["🌅", " Sunset"], night: ["🌙", " Night"] };
 let timeIdx = 0;
+let explorer = null;
 
 function syncLighting(presetName) {
-  const p = LIGHTING_PRESETS[presetName] || LIGHTING_PRESETS.day;
-  sunLight.color.setRGB(p.sun.color[0], p.sun.color[1], p.sun.color[2]);
-  sunLight.intensity = p.sun.intensity * 1.1;
-  sunLight.position.set(p.sun.direction[0] * 40, p.sun.direction[1] * 40, p.sun.direction[2] * 40);
-  hemiLight.color.setRGB(p.hemisphere.skyColor[0], p.hemisphere.skyColor[1], p.hemisphere.skyColor[2]);
-  hemiLight.groundColor.setRGB(p.hemisphere.groundColor[0], p.hemisphere.groundColor[1], p.hemisphere.groundColor[2]);
-  hemiLight.intensity = p.hemisphere.intensity * 1.2;
+  const p = LIGHTS[presetName] || LIGHTS.day;
+  const maxSun = Math.max(p.sun[0], p.sun[1], p.sun[2], 0.01);
+  sunLight.color.setRGB(p.sun[0] / maxSun, p.sun[1] / maxSun, p.sun[2] / maxSun);
+  sunLight.intensity = maxSun * 1.45;
+  sunLight.position.set(p.toward[0] * 40, p.toward[1] * 40, p.toward[2] * 40);
+  const maxSky = Math.max(p.sky[0], p.sky[1], p.sky[2], 0.01);
+  hemiLight.color.setRGB(p.sky[0] / maxSky, p.sky[1] / maxSky, p.sky[2] / maxSky);
+  hemiLight.groundColor.setRGB(p.ground[0] / maxSky, p.ground[1] / maxSky, p.ground[2] / maxSky);
+  hemiLight.intensity = maxSky * 2.2;
+  renderer.toneMappingExposure = p.exposure;
   const [icon, txt] = TIME_LABELS[presetName];
   ui.btnTime.innerHTML = `${icon}<span class="txt">${txt}</span>`;
   if (explorer) explorer.setLight(presetName);
@@ -351,7 +355,6 @@ function ensureRingsAhead() {
 // ---------------------------------------------------------------------------
 // Game & physics state (pure WGS84 + local ENU velocity)
 // ---------------------------------------------------------------------------
-let explorer = null;
 let activeSpot = SPOTS[0];
 let mode = "timed"; // "timed" | "free"
 let phase = "loading"; // "loading" | "ready" | "playing" | "finished"
@@ -1317,15 +1320,16 @@ async function boot() {
   const assets = document.body.dataset.assets && !document.body.dataset.assets.includes("{{")
     ? document.body.dataset.assets
     : "../";
+  const assetsUrl = new URL(assets, location.href).href;
 
   try {
     ui.status.innerHTML = "Loading the <strong>many.town</strong> 3D engine &amp; landscape textures…";
     ui.loadFill.style.width = "18%";
 
     const [mod, ...pics] = await Promise.all([
-      import(assets + "page.js"),
+      import(assetsUrl + "page.js"),
       ...PICTURES.map((name) =>
-        fetch(`${assets}${name}.webp`).then((r) => {
+        fetch(`${assetsUrl}${name}.webp`).then((r) => {
           if (!r.ok) throw new Error(`${r.url}: ${r.status}`);
           return r.arrayBuffer();
         }).then((buf) => new Uint8Array(buf)),
@@ -1333,11 +1337,11 @@ async function boot() {
     ]);
 
     ui.loadFill.style.width = "48%";
-    await mod.default(assets + "page_bg.wasm");
+    await mod.default({ module_or_path: assetsUrl + "page_bg.wasm" });
     ui.loadFill.style.width = "64%";
 
     syncSize();
-    const worker = new Worker(assets + "decoder.js", { type: "module" });
+    const worker = new Worker(assetsUrl + "decoder.js", { type: "module" });
     const startLink = `#${activeSpot.lat},${activeSpot.lon},${activeSpot.height + 3},${activeSpot.heading},-12`;
     explorer = await mod.Explorer.open(ui.mapCanvas, mapsUrl, startLink, false, worker, pics);
     explorer.setFree(true);

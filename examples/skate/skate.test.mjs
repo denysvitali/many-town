@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import * as materials from "../../sdk/three/materials.js";
 import { cameraEuler, createPose, deltaGeo, distanceM, ecef, headingTo, stepGeo, wrapAngleDeg } from "./geo.js";
+
+test("game.js named imports exist in materials.js and geo.js", async () => {
+  const src = readFileSync(new URL("./game.js", import.meta.url), "utf8");
+  const geoMod = await import("./geo.js");
+  for (const [, names, modPath] of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*"([^"]+)"/g)) {
+    const mod = modPath.endsWith("materials.js") ? materials : modPath.endsWith("geo.js") ? geoMod : null;
+    if (!mod) continue;
+    for (const raw of names.split(",")) {
+      const name = raw.trim().split(/\s+as\s+/)[0];
+      if (name) assert(name in mod, `${name} missing from ${modPath}`);
+    }
+  }
+});
 
 test("createPose aligns east/up/south metres with map-render Pose", () => {
   const lat = 47.3702;

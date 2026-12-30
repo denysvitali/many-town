@@ -2,7 +2,7 @@ use map_package::blend::{blend, PackageInput};
 use map_package::compile::{needed_extracts, plan_world};
 use map_package::rules::MATERIALS;
 use map_package::towns::{discover, parse_decisions, unpack_tar_gz, Pin};
-use map_package::{check, render};
+use map_package::{catalogue, check, render};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,6 +32,9 @@ fn main() -> ExitCode {
         ["plan", packages_dir, geofabrik_json, md5s_json, "--decisions", decisions_toml, out_dir] => {
             run_plan(packages_dir, geofabrik_json, md5s_json, Some(decisions_toml), out_dir)
         }
+        ["catalogue", packages_dir, towns_json, decisions_toml, out_dir] => {
+            run_catalogue(packages_dir, towns_json, decisions_toml, out_dir)
+        }
         _ => {
             println!(
                 "many-town check [folder]              checks a package, offline\n\
@@ -40,7 +43,8 @@ fn main() -> ExitCode {
                  many-town towns [root]                discovers and checks towns/**/*.toml\n\
                  many-town unpack <tar.gz> <out>       unpacks a package archive safely\n\
                  many-town extracts <pkgs> <index.json>  lists the OSM extracts a plan needs\n\
-                 many-town plan <pkgs> <index.json> <md5.json> [--decisions <file>] <out>"
+                 many-town plan <pkgs> <index.json> <md5.json> [--decisions <file>] <out>\n\
+                 many-town catalogue <pkgs> <towns.json> <decisions> <out>  lists and draws the map's objects"
             );
             ExitCode::from(u8::from(!args.is_empty()))
         }
@@ -173,6 +177,32 @@ fn run_extracts(packages_dir: &str, geofabrik_json: &str) -> ExitCode {
     }
 }
 
+fn read_decisions(file: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    match file.filter(|path| Path::new(path).is_file()) {
+        Some(path) => parse_decisions(&fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+fn run_catalogue(packages_dir: &str, towns_json: &str, decisions_toml: &str, out_dir: &str) -> ExitCode {
+    let write = || {
+        let mut pkgs = Vec::new();
+        collect_package_dirs(Path::new(packages_dir), "", &mut pkgs)?;
+        let blended = blend(&pkgs, &read_decisions(Some(decisions_toml))?)?;
+        let towns = fs::read(towns_json).map_err(|e| e.to_string());
+        let towns = towns.and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
+        let towns = towns.map_err(|e| format!("{towns_json}: {e}"))?;
+        catalogue::write(&blended, &catalogue::origins(&towns)?, Path::new(out_dir))
+    };
+    match write() {
+        Ok(n) => {
+            println!("{n} objects in {}", clean(out_dir));
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
 fn run_plan(
     packages_dir: &str,
     geofabrik_json: &str,
@@ -184,14 +214,9 @@ fn run_plan(
     if let Err(e) = collect_package_dirs(Path::new(packages_dir), "", &mut pkgs) {
         return fail(&e);
     }
-    let decisions = match decisions_file {
-        Some(path) if Path::new(path).is_file() => {
-            match fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| parse_decisions(&s)) {
-                Ok(d) => d,
-                Err(e) => return fail(&e),
-            }
-        }
-        _ => BTreeMap::new(),
+    let decisions = match read_decisions(decisions_file) {
+        Ok(d) => d,
+        Err(e) => return fail(&e),
     };
     let geo_val: Value = match fs::read(geofabrik_json)
         .map_err(|e| e.to_string())

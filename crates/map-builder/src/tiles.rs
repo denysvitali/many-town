@@ -10,6 +10,7 @@ use map_roads::Galleries;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
+mod canals;
 mod shore;
 
 /// Paint above what it is on: enough to survive rounding to millimetres.
@@ -87,6 +88,7 @@ pub struct World<'a> {
     pub pitches: Pitches,
     pub grounds: Grounds,
     banks: Banks,
+    canals: canals::Canals,
 }
 
 /// Narrower than anyone plants: where a surveyed kerb and a road's assumed
@@ -293,7 +295,8 @@ impl<'a> World<'a> {
             .map(|(p, _)| Polygon::rectangle([p - reach, p + reach]))));
         let banks = Banks { approaches, shore: shore::Banks::surveyed(inputs, roads, &environment.water), bridges: abutments };
         let landings = solid::Landing::collect(&around, &surface, |b| !landmarks.replaces(b));
-        Self { inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), around, landings, spans: solid::Span::collect(environment) }
+        let canals = canals::Canals::new(inputs, environment, ground, &banks.shore.outline, &around.lagoon);
+        Self { canals, inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), around, landings, spans: solid::Span::collect(environment) }
     }
 
     fn local(&self, tile: TileId, surface: &Surface) -> Local {
@@ -345,6 +348,7 @@ impl<'a> World<'a> {
             }
         }
         self.pools.draw(&mut meshes, &local, self.environment);
+        self.canals.draw(&mut meshes, &local);
         self.landmarks.draw(&mut meshes, &local, &surface);
         for b in &self.environment.buildings {
             if local.owns(b.polygon.centroid()) && !self.landmarks.replaces(b) { solid::building(&mut meshes, &local, &surface, &self.around, b, 0); }
@@ -415,6 +419,7 @@ impl<'a> World<'a> {
             cells(&deck.outline.and(&local.shape()), local.bounds, surface.step(), &mut |piece| out.fan(true, piece, |p| local.at(p, height(p))));
         }
         self.pools.draw(&mut meshes, &local, self.environment);
+        self.canals.draw(&mut meshes, &local);
         self.landmarks.draw(&mut meshes, &local, &surface);
         let mut buildings: Vec<_> = self.environment.buildings.iter().filter(|b| b.polygon.area() > 25. && local.owns(b.polygon.centroid()) && !self.landmarks.replaces(b))
             .map(|b| (local.part(b.polygon.centroid()), b)).collect();
@@ -614,6 +619,7 @@ impl<'a> World<'a> {
             let (a, b) = (corners[i], corners[(i + 1) % 4]);
             let mut edge = crate::drape::stations(surface, a, b);
             self.shelters.split_skirt(surface, [a, b], &mut edge);
+            self.banks.shore.split_skirt([a, b], &mut edge);
             for w in edge.windows(2) {
                 let levels = [w[0], w[1], (w[0] + w[1]) / 2.].map(level);
                 // Water is as high at every level. From above, rounding would
@@ -2015,7 +2021,7 @@ mod tests {
         town.features.push(map_core::Feature { id, source: 0, evidence: Evidence::Mapped, tags, geometry: Geometry::Area(lake.clone()) });
         let (_, _, environment, tiles) = build(&town);
         assert!(environment.water.iter().any(|w| w.0.contains(lake.centroid())));
-        let inner = Shape::from(lake).buffer(-10.);
+        let inner = Shape::from(lake).buffer(-0.25);
         let mut water = 0;
         for (material, face) in tiles.iter().flat_map(|t| &t.1) {
             let middle = ((face[0] + face[1] + face[2]) / 3.).truncate();

@@ -13,6 +13,7 @@ pub mod gantries;
 mod garages;
 pub mod landmarks;
 mod lining;
+mod rooftops;
 mod screens;
 pub use abutments::{Abutments, BridgeBed};
 pub use gallery::{Gallery, Shelters};
@@ -106,6 +107,7 @@ impl Shopfront {
 
 /// What stands around a wall and decides on its windows.
 pub struct Around<'a> {
+    pub(crate) lagoon: map_environment::Lagoon,
     inputs: &'a Inputs,
     buildings: &'a [Building],
     /// By cells of [`CELL`] metres.
@@ -136,7 +138,7 @@ impl<'a> Around<'a> {
                 || f.tag("amenity").is_some_and(|a| matches!(a, "restaurant" | "cafe" | "bar" | "pub" | "fast_food" | "bank" | "pharmacy" | "ice_cream" | "post_office"));
             if open { shops.entry(cell(p)).or_default().push(p); }
         }
-        Self { inputs, buildings, near, shops, frontages: BTreeMap::new(), streets }
+        Self { lagoon: map_environment::Lagoon::new(inputs), inputs, buildings, near, shops, frontages: BTreeMap::new(), streets }
     }
 
     fn inside(&self, p: P, accept: impl Fn(&Building) -> bool) -> bool {
@@ -201,6 +203,18 @@ fn wall_heights(surface: &Surface, b: &Building, planes: &[Plane]) -> [f64; 3] {
 /// from afar: walls between neighbours aren't.
 pub fn building(meshes: &mut Meshes, local: &Local, surface: &Surface, around: &Around, b: &Building, part: u32) {
     if b.polygon.rings.first().is_none_or(|r| r.len() < 3) { return; }
+    let historic = b.roof == Roof::Hipped && matches!(b.front, map_core::Front::Palace | map_core::Front::Stucco)
+        && around.lagoon.near(b.polygon.centroid());
+    if historic && b.height_evidence == map_core::Evidence::Inferred && matches!(b.usage.as_str(), "yes" | "apartments" | "residential" | "house") {
+        if let Some(wings) = rooftops::wings(b) {
+            for wing in wings { shell(meshes, local, surface, around, &wing, part, true); }
+            return;
+        }
+    }
+    shell(meshes, local, surface, around, b, part, historic);
+}
+
+fn shell(meshes: &mut Meshes, local: &Local, surface: &Surface, around: &Around, b: &Building, part: u32, historic: bool) {
     let planes = planes(b);
     let [floor, foot, eaves] = wall_heights(surface, b, &planes);
     let top = |p: P| eaves + above_eaves(&planes, p);
@@ -284,6 +298,9 @@ pub fn building(meshes: &mut Meshes, local: &Local, surface: &Surface, around: &
         }
     }
 
+    if historic && part == 0 && planes.len() > 1 {
+        rooftops::chimneys(meshes, local, b, &top);
+    }
     let roof = mesh(meshes, if planes.len() > 1 { Material::RoofTile } else { Material::RoofFlat });
     roof.part(part);
     let near = b.polygon.centroid();
@@ -514,7 +531,7 @@ pub fn bank_limit(deck: &Deck, p: P) -> f64 {
     deck.height(p) - map_core::RAISED - 0.03
 }
 
-fn split(cuts: &mut Vec<P>, start: P, p: P) {
+pub(crate) fn split(cuts: &mut Vec<P>, start: P, p: P) {
     if cuts.iter().any(|q| q.distance(p) < 0.001) { return; }
     let i = cuts.partition_point(|q| q.distance_squared(start) < p.distance_squared(start));
     cuts.insert(i, p);

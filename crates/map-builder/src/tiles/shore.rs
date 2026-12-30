@@ -9,7 +9,7 @@ use map_format::mesh::Vertex;
 const REACH: f64 = 25.;
 
 pub struct Banks {
-    outline: Rows,
+    pub(super) outline: Rows,
     beaches: Vec<Beach>,
 }
 
@@ -50,6 +50,21 @@ impl Banks {
             }
         }
         Self { outline: Rows::new(&lakes), beaches }
+    }
+
+    /// Stop the vertical terrain seam at each bank. Interpolating from
+    /// a dry sample to a submerged one leaves a triangular fin in the water.
+    pub fn split_skirt(&self, [a, b]: [P; 2], points: &mut Vec<P>) {
+        let axis = usize::from(a.x != b.x);
+        let bounds = [a.min(b), a.max(b)];
+        for [p, q] in self.outline.edges(bounds) {
+            if p[axis] == q[axis] { continue; }
+            let hit = p.lerp(q, (a[axis] - p[axis]) / (q[axis] - p[axis]));
+            let along = 1 - axis;
+            if (bounds[0][along]..=bounds[1][along]).contains(&hit[along]) {
+                crate::solid::split(points, a, hit);
+            }
+        }
     }
 
     /// Taper a low beach down to the water. At the dry boundary, steep
@@ -125,6 +140,20 @@ mod tests {
             assert_eq!(banks.profile(p, 273.5), (273.5, 0));
         }
         assert_eq!(banks.profile(P::ZERO, 275.), (275., 0));
+    }
+
+    #[test]
+    fn a_narrow_canal_cuts_the_tile_skirt_at_both_quays() {
+        let canal = Polygon::rectangle([P::new(-2., -12.), P::new(3., 12.)]);
+        let banks = Banks::new(&[(canal.into(), 0.)], &Shape::default());
+        for sign in [1., -1.] {
+            let ends = [P::X * (-10. * sign), P::X * (10. * sign)];
+            let mut edge = ends.to_vec();
+            banks.split_skirt(ends, &mut edge);
+            assert_eq!(edge.len(), 4);
+            assert_eq!(edge[1].distance(edge[2]), 5.);
+            assert!(edge[1].distance(ends[0]) < edge[2].distance(ends[0]));
+        }
     }
 
     #[test]

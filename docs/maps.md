@@ -61,7 +61,11 @@ Where a region names a laser survey under `scan`, [scan.rs](../crates/map-ingest
 
 The same pass over [swissSURFACE3D](https://www.swisstopo.admin.ch/en/height-model-swisssurface3d) records the highest building return (class 6) above the local ground in each cell. [roofs.rs](../crates/map-ingest/src/scan/roofs.rs) fits flat, gabled and hipped roofs to existing outlines using the same oriented rectangle as the mesh builder. It requires returns over at least three quarters of the interior and rejects incomplete sheets, clipped heights and poor fits. `regions/<id>/roofs.tsv` locks the fit by footprint ID. Mapped heights and roof tags take precedence. The compiler discards a fit after splitting a building into parts or if the height disagrees with the known number of storeys. No point clouds ship to clients.
 
-[map-environment](../crates/map-environment/src/lib.rs) furnishes streets by rule, the same in every town:
+The builder sets tidal canals, lagoons, harbours and basins at mean sea level. In the Italian lagoon it also treats canals without tide tags within 160 m of a mapped tidal canal as tidal. This keeps the surface level when the terrain samples include tall quays and roofs.
+
+Near these canals, the builder favours traditional plaster façades, pitched tile roofs and paved *fondamente* where map details are missing. [Roof sections and chimney pots](../crates/map-builder/src/solid/rooftops.rs) only affect the rendered buildings. [Pedestrian arches](../crates/map-builder/src/tiles/canals.rs) join mapped stairs and landings across water. The arch profiles and moored launches are estimates.
+
+[map-environment](../crates/map-environment/src/lib.rs) furnishes streets using these rules.
 
 | What | Where |
 | --- | --- |

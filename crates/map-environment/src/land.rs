@@ -158,6 +158,13 @@ pub fn land(inputs: &Inputs, roads: &Roads) -> Land {
                     add(7, Material::Ballast, 0., f, stroke(&line, 4.4, Cap::Butt));
                     for rail in rails(f, &line) { add(8, Material::Rail, 0., f, rail); }
                 } else if let Some((material, width)) = path(f).filter(|_| !known.contains(&f.id)) {
+                    // Fondamente run flush with the quay. The usual narrow
+                    // footpath leaves strips of lawn against both walls.
+                    let width = if material == Material::Paving && f.tag("width").is_none()
+                        && f.is("highway", "footway") && inputs.country == map_core::Country::IT
+                        && f.tag("name").is_some_and(|n| n.starts_with("Fondament") || n.starts_with("Riva ")) {
+                        3.6
+                    } else { width };
                     add(6, material, 0., f, stroke(&line, width, Cap::Round));
                 } else if let Some(width) = stream(f) {
                     // Draped: a brook on a slope has no level.
@@ -303,22 +310,31 @@ pub fn water_area(f: &Feature, polygon: &Polygon) -> Option<bool> {
 /// Level surfaces and the original shoreline. Intersecting each height
 /// band separately can round a shared edge to opposite sides of a grid
 /// point. Joining them back up would turn those tiny cracks into banks.
-pub fn water(inputs: &Inputs, ground: &Ground) -> (Vec<(Shape, f64)>, Shape) {
+pub fn water(inputs: &Inputs, ground: &Ground, lagoon: &crate::Lagoon) -> (Vec<(Shape, f64)>, Shape) {
     let window = window(&inputs.frame);
     let height = |p: P| inputs.terrain.at(p).unwrap_or_else(|| ground.at(p));
     let mut lakes = vec![];
     let mut rivers = vec![];
+    let mut tidal = vec![];
     for f in &inputs.features {
         let Geometry::Area(polygon) = &f.geometry else { continue };
         let Some(still) = water_area(f, polygon) else { continue };
         let shape = Shape(vec![polygon.clone()]).and(&window);
         if shape.is_empty() { continue; }
+        // The DEM samples roofs and quays in narrow tidal canals. Stepping
+        // these like a downhill river puts ramps across the water surface.
+        let rio = f.tag("tidal").is_none() && f.is("water", "canal") && lagoon.near(polygon.centroid());
+        if rio || f.is("tidal", "yes") && one_of(f, "water", &["canal", "lagoon", "harbour", "basin"]) {
+            tidal.extend(shape.0);
+            continue;
+        }
         // A fountain's basin stands on the ground.
         if still { lakes.push((polygon, f.id, shape, if f.is("amenity", "fountain") { 0.38 } else { 0. })); } else { rivers.extend(shape.0); }
     }
     lakes.sort_by(|a, b| b.0.area().total_cmp(&a.0.area()).then(a.1.cmp(&b.1)));
     let mut out: Vec<(Shape, f64)> = vec![];
-    let mut taken = Shape::default();
+    let mut taken = Shape::union(tidal);
+    if !taken.is_empty() { out.push((taken.clone(), 0.)); }
     let squares = Lattice { frame: inputs.frame, n: SQUARES };
     for (whole, _, shape, raised) in lakes {
         let shape = shape.minus(&taken);

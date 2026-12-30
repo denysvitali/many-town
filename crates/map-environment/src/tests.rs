@@ -304,14 +304,14 @@ fn a_lake_is_as_high_in_the_next_unit() {
     };
     let home = inputs.frame;
     tilt(&mut inputs.terrain, &|p| p);
-    let (own, _) = land::water(&inputs, &Ground::new(&home, &inputs.terrain));
+    let (own, _) = land::water(&inputs, &Ground::new(&home, &inputs.terrain), &Lagoon::new(&inputs));
     let level = |water: &[(Shape, f64)], p: P| water.iter().find(|w| w.0.contains(p)).map(|w| w.1).unwrap();
     for (dx, dy, edge) in [(0, 1, P::new(0., -half)), (1, 0, P::new(half, 0.))] {
         let mut other = seen_from(&inputs, next(&home, dx, dy));
         let there = |p: P| { let (lat, lon) = home.unproject(p); other.frame.project(lat, lon) };
         let back = |p: P| { let (lat, lon) = next(&home, dx, dy).unproject(p); home.project(lat, lon) };
         tilt(&mut other.terrain, &back);
-        let (theirs, _) = land::water(&other, &Ground::new(&other.frame, &other.terrain));
+        let (theirs, _) = land::water(&other, &Ground::new(&other.frame, &other.terrain), &Lagoon::new(&other));
         for i in 0..160 {
             let along = -half + 7. + (2. * half - 14.) * f64::from(i) / 160.;
             let p = if dx == 0 { edge + P::new(along, 0.1) } else { edge + P::new(0.1, along) };
@@ -349,7 +349,7 @@ fn the_bank_of_a_sloping_river_ignores_internal_height_steps() {
     }
     let channel = Polygon::quad([P::new(-440., -93.), P::new(360., 7.), P::new(360., 87.), P::new(-440., -13.)]);
     add(&mut inputs, 1, &[("natural", "water"), ("water", "river")], Geometry::Area(channel));
-    let (levels, shore) = land::water(&inputs, &Ground::new(&inputs.frame, &inputs.terrain));
+    let (levels, shore) = land::water(&inputs, &Ground::new(&inputs.frame, &inputs.terrain), &Lagoon::new(&inputs));
     assert!(levels.len() > 20);
     let banks = Segments::of(&inputs.frame, &shore);
     for x in -400..320 {
@@ -1318,4 +1318,48 @@ fn a_long_viaduct_carries_the_tracks_across_water_without_paving_the_road() {
         assert!(!on(Material::Ballast, P::new(x, 60.)));
     }
     assert!(on(Material::Ballast, P::new(215., 16.)));
+}
+
+#[test]
+fn tidal_canals_stay_at_sea_level_even_when_the_terrain_samples_the_quay() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    inputs.terrain.heights.fill(2.4);
+    add(&mut inputs, 1, &[("natural", "water"), ("water", "canal"), ("tidal", "yes")], area(-80., -5., 160., 10.));
+    add(&mut inputs, 2, &[("natural", "water"), ("water", "canal")], area(-80., 50., 160., 10.));
+    let (water, _) = land::water(&inputs, &Ground::new(&inputs.frame, &inputs.terrain), &Lagoon::new(&inputs));
+    let at = |p| water.iter().find(|(w, _)| w.contains(p)).unwrap().1;
+    for x in [-77., 0., 77.] {
+        assert_eq!(at(P::new(x, 1.)), 0.);
+        assert!((at(P::new(x, 53.)) - 2.4).abs() < 0.01);
+    }
+    // An unlabelled rio is part of the lagoon too. Keep an explicit
+    // non-tidal tag on a separate impoundment.
+    inputs.country = map_core::Country::IT;
+    add(&mut inputs, 3, &[("natural", "water"), ("water", "canal"), ("tidal", "no")], area(-80., 100., 160., 10.));
+    let (water, _) = land::water(&inputs, &Ground::new(&inputs.frame, &inputs.terrain), &Lagoon::new(&inputs));
+    let at = |p| water.iter().find(|(w, _)| w.contains(p)).unwrap().1;
+    assert_eq!(at(P::new(0., 53.)), 0.);
+    assert!((at(P::new(0., 103.)) - 2.4).abs() < 0.01);
+}
+
+#[test]
+fn venetian_roofs_follow_the_survey_before_the_neighbourhood() {
+    use map_core::{Country, Front, Roof};
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    inputs.country = Country::IT;
+    add(&mut inputs, 5, &[("natural", "water"), ("water", "canal"), ("tidal", "yes")], area(-80., -25., 430., 10.));
+    for (i, extra) in [None, Some(("roof:shape", "flat")), Some(("start_date", "2000")), Some(("building:material", "glass"))].into_iter().enumerate() {
+        let mut tags = vec![("building", "apartments"), ("building:levels", "4")];
+        tags.extend(extra);
+        add(&mut inputs, i as u64 + 1, &tags, area(i as f64 * 80., 0., 70., 24.));
+    }
+    let (_, env) = build_town(&inputs, 0.);
+    let block = |x| env.buildings.iter().find(|b| b.polygon.contains(P::new(x, 5.))).unwrap();
+    assert_eq!(block(5.).roof, Roof::Hipped);
+    assert!(matches!(block(5.).front, Front::Palace | Front::Stucco));
+    assert_eq!(block(85.).roof, Roof::Flat);
+    assert_eq!(block(165.).roof, Roof::Flat);
+    assert_eq!(block(245.).front, Front::Glass);
 }

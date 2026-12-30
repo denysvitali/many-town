@@ -57,8 +57,9 @@ impl Volume {
     }
 }
 
-pub fn build(inputs: &Inputs, roads: &Roads, ground: &Ground, asphalt: &Segments, blocks: &Blocks, reach: f64, anchors: &[Id]) -> (Vec<Building>, Vec<Note>) {
+pub fn build(inputs: &Inputs, roads: &Roads, ground: &Ground, asphalt: &Segments, lagoon: &crate::Lagoon, reach: f64, anchors: &[Id]) -> (Vec<Building>, Vec<Note>) {
     let half = P::splat(inputs.frame.side / 2. + reach);
+    let blocks = &Blocks::new(&inputs.frame, &roads.asphalt);
     let mut volumes = volumes(inputs);
     register(inputs, &mut volumes);
     for v in &mut volumes { measured(v); }
@@ -79,7 +80,7 @@ pub fn build(inputs: &Inputs, roads: &Roads, ground: &Ground, asphalt: &Segments
             .filter(|h| h.2 == heights[i].2 && (area / 3.5..area * 3.5).contains(&h.1)).map(|h| h.0).collect();
         near.sort_by(f64::total_cmp);
         let near = (near.len() >= 3).then(|| near[near.len() / 2]);
-        let building = describe(inputs, v, near);
+        let building = describe(inputs, v, near, lagoon);
         // Even when a model owns the whole outline, walkers still use
         // these volumes. Cut the passages below it as for other buildings.
         if matches!(building.usage.as_str(), "parking" | "parking_garage") {
@@ -300,7 +301,7 @@ pub fn interior(polygon: &Polygon) -> P {
     cuts.chunks_exact(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))).map_or(middle, |c| P::new((c[0] + c[1]) / 2., middle.y))
 }
 
-fn describe(inputs: &Inputs, v: &Volume, near: Option<f64>) -> Building {
+fn describe(inputs: &Inputs, v: &Volume, near: Option<f64>, lagoon: &crate::Lagoon) -> Building {
     let usage = v.usage();
     let seed = hash(v.id.0, 1);
     let area = v.polygon.area();
@@ -349,6 +350,12 @@ fn describe(inputs: &Inputs, v: &Volume, near: Option<f64>) -> Building {
     let written = v.height();
     let tall = written.map_or_else(|| v.levels().map_or(0., |l| l * storey), |h| h - base);
     // Clay tiles need a slope.
+    // Long waterfront blocks and courtyard palazzi predate the modern
+    // slab buildings inferred elsewhere from a deep, irregular footprint.
+    let traditional = lagoon.near(at)
+        && v.tag("start_date").and_then(year).is_none_or(|y| y < 1945)
+        && !matches!(v.tag("building:material"), Some("glass" | "metal" | "concrete"))
+        && (is_dwelling(usage) || church || matches!(usage, "palace" | "civic" | "public" | "government" | "university" | "school" | "museum" | "kindergarten" | "retail" | "commercial" | "office" | "hospital"));
     let photo = inputs.photo.as_ref().and_then(|p| roof_in(p, &v.polygon));
     let tiled = photo.is_some_and(|c| { let [r, _, b] = channels(c); r > b * 1.35 });
     let roof = tagged.unwrap_or_else(|| match usage {
@@ -356,6 +363,8 @@ fn describe(inputs: &Inputs, v: &Volume, near: Option<f64>) -> Building {
         _ if church && boxy => Roof::Gabled,
         _ if church && compact => Roof::Hipped,
         "parking" | "parking_garage" => Roof::Flat,
+        _ if traditional && !small && base == 0. && v.under.is_none() && tall < 32. && area < 8500.
+            && !matches!(v.tag("roof:material"), Some("concrete" | "gravel" | "grass" | "glass" | "tar_paper")) => Roof::Hipped,
         _ if v.under.is_some() || canopy || small || tall > 19. || base > 0. => Roof::Flat,
         "barn" | "stable" | "farm_auxiliary" | "farm" if boxy && size.y <= 18. => Roof::Gabled,
         _ if tiled && compact && size.y <= 22. => if boxy && size.y <= 14. && chance(seed, 5) < 0.4 { Roof::Gabled } else { Roof::Hipped },
@@ -382,6 +391,7 @@ fn describe(inputs: &Inputs, v: &Volume, near: Option<f64>) -> Building {
         (_, _, Some(l)) => l * 2.6,
         _ if matches!(v.tag("roof:shape"), Some("onion" | "cone" | "conical")) => size.y * 1.3,
         _ if roof == Roof::Pyramidal && church => size.y * 1.1,
+        _ if traditional && !church && v.tag("roof:angle").is_none() => (size.y * 0.17).clamp(0.85, 3.35),
         _ => (size.y / 2. * pitch).clamp(0.8, if church { 9. } else { 6. }),
     };
     let (total, evidence) = match (v.under, written, v.levels()) {
@@ -404,10 +414,15 @@ fn describe(inputs: &Inputs, v: &Volume, near: Option<f64>) -> Building {
     let transmitter = matches!(v.tag("tower:type"), Some("communication" | "communications" | "radio" | "television"))
         || matches!(v.tag("man_made"), Some("mast" | "communications_tower"));
     let levels = if canopy || walls || transmitter { 0. } else { v.levels().unwrap_or_else(|| ((total - base - rise) / storey).round().max(1.)) };
-    let (wall_rgb, roof_rgb) = colours(v, usage, [south, sloped, church], country, photo, seed);
+    let (mut wall_rgb, roof_rgb) = colours(v, usage, [south, sloped, church], country, photo, seed);
+    if traditional && !church && v.tag("building:colour").is_none() && v.tag("building:material").is_none() {
+        const PLASTER: [u32; 12] = [0xd8a374, 0xe8c88d, 0xcb9076, 0xdbb494, 0xe5caa9, 0xc48067,
+            0xb6664c, 0xe3d4c0, 0xd9b481, 0xcd9778, 0xd8cbb5, 0xe7d9bf];
+        wall_rgb = PLASTER[(hash(seed, 10) % PLASTER.len() as u64) as usize];
+    }
     Building {
         id: v.id, polygon: v.polygon.clone(), height: total, min_height: base, levels: levels.round() as u32, roof: if rise < 0.3 { Roof::Flat } else { roof },
-        roof_height: if rise < 0.3 { 0. } else { rise }, wall_rgb, roof_rgb, front: front(v, usage, [south, rise >= 0.3, church], levels, seed), usage: usage.into(), height_evidence: evidence,
+        roof_height: if rise < 0.3 { 0. } else { rise }, wall_rgb, roof_rgb, front: front(v, usage, [south, traditional || rise >= 0.3, church], levels, seed), usage: usage.into(), height_evidence: evidence,
         levels_evidence: if v.levels().is_some() && levels > 0. { v.levels_evidence } else { Evidence::Inferred }, ground_use: String::new(),
         built: v.tag("start_date").map_or([0; 2], years),
     }
@@ -605,9 +620,9 @@ mod tests {
 
     fn run(features: Vec<Feature>, asphalt: Shape) -> Vec<Building> {
         let inputs = Inputs { features, ..fixture::town() };
-        let (edges, blocks) = (Segments::of(&inputs.frame, &asphalt), Blocks::new(&inputs.frame, &asphalt));
+        let edges = Segments::of(&inputs.frame, &asphalt);
         let ground = Ground::new(&inputs.frame, &inputs.terrain);
-        build(&inputs, &Roads { asphalt, ..Default::default() }, &ground, &edges, &blocks, 0., &[]).0
+        build(&inputs, &Roads { asphalt, ..Default::default() }, &ground, &edges, &crate::Lagoon::new(&inputs), 0., &[]).0
     }
 
     #[test]

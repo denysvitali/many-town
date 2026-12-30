@@ -26,11 +26,12 @@ mod tolls;
 mod wires;
 
 pub use gantries::{toll_gantries, TollGantry};
+pub use index::hash;
 pub use land::planted_median;
 pub use street::is_noise_screen;
 
 use crowd::Crowd;
-use index::{Blocks, Segments};
+use index::Segments;
 use map_core::{Environment, Frame, Ground, Id, Inputs, Paint, Polygon, Prop, Road, Roads, Shape, Structure, P};
 
 /// Between anything upright and the asphalt.
@@ -60,8 +61,9 @@ pub fn build_with_anchors(inputs: &Inputs, roads: &Roads, ground: &mut Ground, p
 fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, paint: &[Paint], anchors: &[Id]) -> Environment {
     let frame = &inputs.frame;
     let asphalt = Segments::of(frame, &roads.asphalt);
-    let (buildings, mut notes) = buildings::build(inputs, roads, ground, &asphalt, &Blocks::new(frame, &roads.asphalt), reach, anchors);
-    let (water, shore) = land::water(inputs, ground);
+    let lagoon = Lagoon::new(inputs);
+    let (buildings, mut notes) = buildings::build(inputs, roads, ground, &asphalt, &lagoon, reach, anchors);
+    let (water, shore) = land::water(inputs, ground, &lagoon);
     edges::banks(inputs, &shore, &asphalt, ground);
     let land = land::land(inputs, roads);
     let mut solids = Segments::new(frame);
@@ -74,7 +76,7 @@ fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, pain
         walks: Segments::of(frame, &roads.sidewalk),
         water: &water,
         buildings: &buildings,
-        inputs, roads, ground, asphalt, solids, land,
+        inputs, roads, ground, asphalt, solids, land, lagoon,
         roofs: buildings.iter().map(|b| if b.min_height > 0. { b.min_height } else { 0. }).collect(),
         half: frame.side / 2. + reach,
     };
@@ -169,6 +171,7 @@ struct Site<'a> {
     /// Centre lines of roads on the ground, by index.
     lines: Segments,
     land: land::Land,
+    lagoon: Lagoon,
     /// Props go this far from the unit's middle.
     half: f64,
 }
@@ -226,6 +229,29 @@ impl Site<'_> {
 
 fn prop(model: map_core::Model, at: P, yaw: f64, [height, width]: [f64; 2], evidence: map_core::Evidence) -> Prop {
     Prop { model, at, yaw, height, width, evidence, foot: None, crown: 0. }
+}
+
+/// The Italian lagoon's pedestrian neighbourhoods follow the mapped
+/// network of tidal canals. Stay inside the 250 m margin shared with the
+/// next unit so that the same building gets the same roof on both sides.
+pub struct Lagoon(Option<Segments>);
+
+impl Lagoon {
+    pub fn new(inputs: &Inputs) -> Self {
+        let mut banks = None;
+        if inputs.country == map_core::Country::IT {
+            for f in &inputs.features {
+                if !f.is("tidal", "yes") || !f.is("water", "canal") { continue; }
+                let map_core::Geometry::Area(area) = &f.geometry else { continue };
+                banks.get_or_insert_with(|| Segments::new(&inputs.frame)).area(&area.rings, 0);
+            }
+        }
+        Self(banks)
+    }
+
+    pub fn near(&self, p: P) -> bool {
+        self.0.as_ref().is_some_and(|banks| banks.nearest(p, 160.).is_some())
+    }
 }
 
 #[cfg(test)]

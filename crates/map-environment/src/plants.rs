@@ -307,7 +307,11 @@ fn fill(site: &Site, scan: &Scan, planted: impl Fn(P, f64) -> bool, taken: impl 
         // neighbouring units know.
         let far = site.lines.nearest(p, 200.).map_or(200., |(.., d)| d);
         let thin = if g.wood { 1. - 0.84 * ((far - 30.) / 110.).clamp(0., 1.) } else if far > 150. { 0.4 } else { 1. };
-        if chance(seed, 3) >= g.share * thin { continue; }
+        // The public gardens of pedestrian Venice have a mature canopy
+        // even deep inside the islands, far from motor roads.
+        let garden = found.iter().any(|&i| growths[i as usize].is("leisure", "park")) && site.lagoon.near(p);
+        let share = if garden { 0.67 } else { g.share * thin };
+        if chance(seed, 3) >= share { continue; }
         let shrub = chance(seed, 4) < g.shrubs;
         let conifer = chance(seed, 5) < g.conifers;
         let (model, height, ratio) = match (shrub, conifer) {
@@ -320,7 +324,7 @@ fn fill(site: &Site, scan: &Scan, planted: impl Fn(P, f64) -> bool, taken: impl 
         let width = height * ratio * if g.wood { 1. + 0.5 * (1. - thin) } else { 1. };
         let trunk = if shrub { width / 2. } else { 0.5 };
         if !site.free(p, trunk.max(1.2), trunk.max(1.), height) || site.solids.nearest(p, (width * 0.35).min(3.)).is_some() { continue; }
-        if planted(p, if g.wood { 3. } else { 9. }) || taken(p, 1.8) { continue; }
+        if planted(p, if g.wood || garden { 3. } else { 9. }) || taken(p, 1.8) { continue; }
         if routes.nearest(p, 4.5).is_some_and(|(_, i, d)| d < widths[i as usize] / 2. + 0.6) { continue; }
         // A photo may show that nothing green is there. Shadows and winter say
         // nothing.

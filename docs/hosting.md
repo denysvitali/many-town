@@ -56,7 +56,7 @@ It deletes nothing. Before removing old objects from a host remember that a runn
 
 GitHub Pages caps the site at 1 GB (and `maps-release.sh` caps `site.tar` at 700 MB). To host larger maps on S3, Cloudflare R2, or a CORS-enabled `.fsdmap` host:
 
-- Set repository variable `MAPS_URL` (wired to `VITE_MAPS_URL` in fsdviz's [site.yml](https://github.com/denysvitali/fsdviz/blob/main/.github/workflows/site.yml)) to the public map URL (either a loose store root or a `<channel>.fsdmap` URL). When `MAPS_URL` is set, the site uses it as the default store instead of `./maps/` (still overridable with `?maps=`) and skips bundling `site.tar` into Pages.
+- Any page can read `https://many.town/maps/`, the loose store of the latest map, as fsdviz does with `VITE_MAPS_URL` in its [site.yml](https://github.com/denysvitali/fsdviz/blob/main/.github/workflows/site.yml). Another host takes its place there, as a store root or a `<channel>.fsdmap`, and `?maps=` overrides it.
 - Optionally set secrets `MAPS_S3_BUCKET`, `AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` (and optional variable `MAPS_AWS_REGION`, default `auto`) so [maps.yml](../.github/workflows/maps.yml) uploads each published snapshot to object storage with `map-builder upload`.
 
 ### For web pages

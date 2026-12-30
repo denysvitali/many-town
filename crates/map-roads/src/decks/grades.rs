@@ -81,7 +81,8 @@ fn affects_highway(decks: &Decks, c: usize) -> bool {
     decks.chains[c].highway(decks.net) || decks.middle.contains(&c) || decks.passes[c].iter().any(|pass| {
         match decks.net.roads.get(pass.line) {
             Some(road) => matches!(tags::kind(&road.class), "motorway" | "trunk"),
-            None => decks.chains[pass.line - decks.net.roads.len()].highway(decks.net),
+            None => decks.chains[pass.line - decks.net.roads.len()].highway(decks.net)
+                || decks.sign(c) < 0. && decks.sign(pass.line - decks.net.roads.len()) < 0.,
         }
     })
 }
@@ -339,7 +340,11 @@ pub(super) fn crossings(
                 let surface = street(decks, ground, pass, sign);
                 surface + if sign < 0. { decks.bores[c].depth() } else { CLEAR }
             } else {
-                stacked(decks, common, c, pass, pass.line - decks.net.roads.len())
+                let other = pass.line - decks.net.roads.len();
+                let shared = stacked(decks, common, c, pass, other);
+                // The local upper road can run much deeper than its border
+                // profile. Leave room under both before fitting the lower bore.
+                if sign < 0. { shared.max(stacked(decks, local, c, pass, other)) } else { shared }
             };
             // Include both stations straddling each kerb. Leave a little
             // room for the crossfall between the sampled positions.
@@ -417,7 +422,8 @@ fn limiting_height(chain: &Chain, levels: &[f64], pass: &Pass, sign: f64) -> f64
 /// A short reach to a portal can put the grade limit in conflict
 /// with the clearance constraint. Use the solved heights to lower the
 /// surface road below a bridge or the approach to a lower tunnel.
-pub(super) fn corrections(decks: &Decks, ground: &Ground, levels: &[Vec<f64>], profile: &Profile, below: bool) -> BTreeMap<usize, f64> {
+pub(super) fn corrections(decks: &Decks, ground: &Ground, levels: &[Vec<f64>], profile: &mut Profile, groups: &[Group<'_>], below: bool) -> (BTreeMap<usize, f64>, bool) {
+    let mut portals = BTreeMap::new();
     let mut cuts = BTreeMap::new();
     for (c, chain) in decks.chains.iter().enumerate() {
         if !affects_highway(decks, c) { continue; }
@@ -457,6 +463,29 @@ pub(super) fn corrections(decks: &Decks, ground: &Ground, levels: &[Vec<f64>], p
                 if gap >= bore.low + Bore::COVER { continue; }
                 -surface - bore.depth() - 0.12
             };
+            // A short exit branching off a long tunnel can pin the main
+            // bore higher than the crossing allows. Follow the same grade
+            // constraints as the fit, including junctions and shared lanes.
+            if !below && highway && pass.line < decks.net.roads.len() {
+                for group in groups {
+                    let Some(line) = group.lines.iter().position(|l| l.index == c) else { continue };
+                    let mut reach = group.empty();
+                    reach[line][across(chain, pass.station, pass.half)].fill(0.);
+                    group.spread(&mut reach, 1.);
+                    for &(i, k) in &group.ends {
+                        let branch = &group.lines[i];
+                        if branch.bridge || !decks.chains[branch.index].highway(decks.net) || branch.index == c || reach[i][k] > GRADE * RISE { continue; }
+                        let arm = &decks.chains[branch.index];
+                        let node = if k == 0 { arm.from } else { arm.to };
+                        let Some(index) = profile.node(node) else { continue };
+                        let short = levels[branch.index][k] - goal - reach[i][k];
+                        if short <= 0.15 { continue; }
+                        let depth = profile.depth(index) + short.min(8.);
+                        let value = portals.entry(index).or_insert(0f64);
+                        *value = value.max(depth);
+                    }
+                }
+            }
             let grade = if highway { GRADE } else { 0.14 };
             let m = decks.net.frame.metre(pass.at);
             for (node, k) in [(chain.from, 0), (chain.to, chain.stations.len() - 1)] {
@@ -470,7 +499,8 @@ pub(super) fn corrections(decks: &Decks, ground: &Ground, levels: &[Vec<f64>], p
             }
         }
     }
-    cuts
+    for (&index, &depth) in &portals { profile.lower_portal(index, depth); }
+    (cuts, !portals.is_empty())
 }
 
 impl Group<'_> {
@@ -593,6 +623,24 @@ fn a_shallow_crossing_clears_the_high_kerb_between_stations() {
 }
 
 #[test]
+fn a_lower_bore_clears_the_deeper_local_tunnel() {
+    let inputs = super::tests::roads(&[
+        ("highway=motorway tunnel=yes layer=-2", &[[-180, 0], [180, 0]]),
+        ("highway=primary tunnel=yes layer=-1", &[[0, -150], [0, 150]]),
+    ]);
+    let net = crate::graph::build(&inputs);
+    let decks = Decks::new(&net, &inputs);
+    let ground = Ground::new(&inputs.frame, &inputs.terrain);
+    let mut common: Vec<_> = decks.chains.iter().map(|c| vec![390.; c.line.len()]).collect();
+    let mut local = common.clone();
+    let c = decks.passes.iter().position(|passes| !passes.is_empty()).unwrap();
+    local[1 - c].fill(370.);
+    crossings(&decks, &ground, &mut common, &mut local, &mut vec![vec![]; 2], true);
+    let k = decks.chains[c].sample(decks.passes[c][0].station);
+    assert!(local[c][k] <= 370. - decks.clearance(c));
+}
+
+#[test]
 fn the_street_under_a_middle_bridge_clears_the_whole_mapped_slab() {
     use map_core::{Cut, Geometry, Polygon};
     let mut inputs = super::tests::roads(&[
@@ -605,7 +653,7 @@ fn the_street_under_a_middle_bridge_clears_the_whole_mapped_slab() {
     let net = crate::graph::build(&inputs);
     let decks = Decks::new(&net, &inputs);
     let mut ground = Ground::new(&inputs.frame, &inputs.terrain);
-    let profile = Profile::new(&net, &inputs, &ground);
+    let mut profile = Profile::new(&net, &inputs, &ground);
     // The crest is beyond the tagged lane and the sidewalk, still
     // underneath the mapped bridge. Only the motorway sees both decks.
     ground.heights[Ground::NODES * Ground::NODES / 2 + 1] = 402.;
@@ -618,14 +666,14 @@ fn the_street_under_a_middle_bridge_clears_the_whole_mapped_slab() {
 
     // If the fixed approach keeps the middle deck at 403 m, the
     // street must supply the missing four metres instead.
-    let cuts = corrections(&decks, &ground, &levels, &profile, false);
+    let cuts = corrections(&decks, &ground, &levels, &mut profile, &[], false).0;
     assert_eq!(cuts.len(), 2);
     assert!(cuts.values().all(|d| (d - 4.).abs() < 1e-6));
-    assert!(corrections(&decks, &ground, &levels, &profile, true).is_empty());
+    assert!(corrections(&decks, &ground, &levels, &mut profile, &[], true).0.is_empty());
     // Only a separate cut can safely be deepened after the refit.
     let strip = Polygon::rectangle([P::new(-30., -5.), P::new(30., 5.)]);
     ground.cuts.push(Cut::new(0, strip.into(), Default::default()));
-    assert_eq!(corrections(&decks, &ground, &levels, &profile, true), cuts);
+    assert_eq!(corrections(&decks, &ground, &levels, &mut profile, &[], true).0, cuts);
 }
 
 #[test]
@@ -654,7 +702,7 @@ fn a_bridge_cut_starts_at_the_fitted_floor_only_between_the_abutments() {
         let heights = ground.heights.iter().enumerate().map(|(i, h)| (i, h - 4.)).collect();
         ground.heights.fill(bank);
         ground.cuts.push(Cut::new(0, strip.into(), heights));
-        let cuts = corrections(&decks, &ground, &levels, &profile, false);
+        let cuts = corrections(&decks, &ground, &levels, &mut profile, &[], false).0;
         assert_eq!(cuts.len(), 2);
         assert!(cuts.values().all(|z| (z - base - (CLEAR - 4.)).abs() < 1e-6));
     }

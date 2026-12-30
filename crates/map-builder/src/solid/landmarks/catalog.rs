@@ -186,7 +186,7 @@ pub static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
         let valid = match &poi.feature {
             Some(poi::Feature::Building(b)) => !b.obj.is_empty() && b.anchor.is_some_and(|a| match a {
                 building::Anchor::Altitude(h) => h.is_finite(),
-                building::Anchor::GroundHeight(h) => (0.1..=250.).contains(&h),
+                building::Anchor::GroundHeight(h) => (0.1..=1000.).contains(&h),
                 building::Anchor::Canopy(c) => c.height > c.clearance && c.clearance > 0. && c.min_area < c.max_area,
             })
                 && (b.credit.is_empty() || catalog.credit.iter().any(|c| c.id == b.credit)),

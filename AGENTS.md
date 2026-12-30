@@ -2,6 +2,8 @@
 
 One open 3D map, merged from projects that already exist and brought by their authors' own agents.
 
+Always report failures and partial releases. Include the affected regions, what shipped, and what remains unverified.
+
 - `PROMPT.md` — the product for contributing towns. `USE.md` — the product for bringing an area of the map into any 3D project (served at `/use.md`). Both work alone without a server; test changes with fresh agents on real projects. `PROMPT.md`'s JSON examples are a test.
 - `crates/map-export` — `many-town-export`: exports any area of a local or live HTTPS map store (our `maps` release unless told otherwise) to glTF 2.0 (`.glb`), OGC 3D Tiles 1.1 (`tileset.json` + `.glb` with ENU-to-ECEF transforms), and GeoParquet 1.1.0 (`roads`, `buildings`, `crossings`, `props`), always bundled with `credits.json` and `CREDITS.md`.
 - `sdk/three/` — zero-dependency Three.js material library & lighting presets (`materials.js`, tested by `materials.test.mjs`), calibrated to `crates/map-render`. `examples/skate/` — live Three.js street-skating demo streaming the real `many.town` map via `Explorer` (`setPose`, `groundAt`, `wallPush`, `visible`, `landAt`, `roadAhead`) synced 1:1 with Three.js (`geo.js`, tested by `skate.test.mjs`).

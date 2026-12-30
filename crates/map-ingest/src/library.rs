@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// Raise it when the same files give different inputs than before.
 const VERSION: u32 = 19;
 /// Raise it when an [`Extract`] holds something else than before.
-const EXTRACT: u32 = 8;
+const EXTRACT: u32 = 9;
 /// The coarsest tiles that viewers draw.
 const BACKDROP: u8 = 12;
 /// Downloads at a time.
@@ -141,7 +141,7 @@ fn photo_plan(region: &Region, items: &[Item]) -> Vec<photo::Targets> {
         let frame = Frame::new(u);
         let features: Vec<_> = items.iter().filter_map(|i| i.feature(&frame, 0, Evidence::Mapped)).collect();
         let wanted = photo::roads(&frame, &features, region.plaza_photo_bbox.as_ref());
-        (region.plaza_photo_bbox.is_none() || !wanted.is_empty()).then_some((frame, wanted))
+        (!wanted.is_empty()).then_some((frame, wanted))
     }).collect()
 }
 
@@ -203,7 +203,7 @@ fn resolve(region: &Region, cache: &Path, mut catalogue: crate::stac::Catalogue)
         if !fetched_photos.is_empty() && !wanted.is_empty() {
             wanted = photo::needed(cache, &store.snapshot(), wanted, &fetched_photos)?;
         }
-        if (i > 0 || region.plaza_photo_bbox.is_some()) && wanted.is_empty() { continue; }
+        if (i > 0 || region.plaza_photo_bbox.is_some() || matches!(source, PhotoSource::Named(_))) && wanted.is_empty() { continue; }
         let (info, provider) = match source {
             crate::PhotoSource::Named(id) => {
                 let provider = Provider::named(id)?.scoped(region.plaza_photo_bbox.as_ref());
@@ -353,7 +353,7 @@ impl Library {
         for (i, photo) in region.photo.iter().enumerate() {
             let id = match photo { PhotoSource::Named(id) => id.clone(), PhotoSource::File(f) => f.id()? };
             let Some(source) = source(&id) else {
-                let unused = if region.plaza_photo_bbox.is_some() {
+                let unused = if region.plaza_photo_bbox.is_some() || (i == 0 && matches!(photo, PhotoSource::Named(_))) {
                     let targets = scoped_targets(region, photo, photo_plan(region, &found));
                     photo::needed(cache, &lock.files, targets, &photos)?.is_empty()
                 } else { i > 0 };
@@ -423,18 +423,16 @@ impl Library {
             offset > 0. && offset <= dem::APRON
         };
         let mut extra = BTreeSet::<usize>::new();
-        let mut first_leg = BTreeSet::new();
         let mut todo = Vec::new();
         for f in features.iter() {
             let Geometry::Line(line) = &f.geometry else { continue };
             if f.source != 0 || !f.tag("highway").is_some_and(spans::motorway) { continue; }
             if spans::structure(&f.tags).is_some() { continue; }
-            // A third arm can attach to two ways or to the middle of one.
-            for &(node, p) in line.windows(2).flatten() {
+            for &(node, p) in line {
                 if !apron(p) { continue; }
                 if let Some(spans) = self.spans.get(&node) {
                     extra.extend(spans);
-                } else if self.branches.contains_key(&node) && !first_leg.insert(node) {
+                } else if self.branches.contains_key(&node) {
                     todo.push(node);
                 }
             }
@@ -443,15 +441,16 @@ impl Library {
         let mut visited = BTreeSet::new();
         while let Some(node) = todo.pop() {
             if !visited.insert(node) { continue; }
-            // Follow only the missing ground arm through its way splits.
-            // Stop at a selected span, even when a larger extract happens
-            // to know about more spans further along the road.
-            if self.spans.get(&node).is_some_and(|ways| ways.iter().any(|&i| local(i) || extra.contains(&i))) { continue; }
+            // Stop at the first span reached along each ground arm.
+            if let Some(spans) = self.spans.get(&node) {
+                extra.extend(spans);
+                continue;
+            }
             for &i in self.branches.get(&node).into_iter().flatten() {
                 if local(i) || !extra.insert(i) { continue; }
                 let areas::Shape::Line(line) = &self.items[i].2.shape else { continue };
                 for &(n, [lat, lon]) in line {
-                    if self.branches.contains_key(&n) && apron(frame.project(lat, lon)) { todo.push(n); }
+                    if apron(frame.project(lat, lon)) && (self.branches.contains_key(&n) || self.spans.contains_key(&n)) { todo.push(n); }
                 }
             }
         }
@@ -612,6 +611,22 @@ mod tests {
     }
 
     #[test]
+    fn a_summit_without_roads_keeps_detail_without_requesting_photos() {
+        let temp = Temp::new("summit");
+        let mountain = TileId::containing(46.54749_f64.to_radians(), 7.985032_f64.to_radians(), UNIT);
+        let mut region = stage_osm(&temp, osm::tests::sample(), Some(vec![mountain]));
+        region.full_coverage = true;
+        region.photo.push(PhotoSource::Named("swissimage".into()));
+        let path = Lock::path(&temp.0, "town");
+        let mut lock = Lock::read(&path).unwrap();
+        lock.config = config(&region);
+        lock.write(&path).unwrap();
+        let library = Library::open(&region, &temp.0).unwrap();
+        assert_eq!(library.units(), &[mountain]);
+        assert!(library.photos.is_empty());
+    }
+
+    #[test]
     fn a_part_without_plazas_needs_no_aerial_files() {
         let temp = Temp::new("plaza-scope");
         let mut region = stage(&temp);
@@ -643,7 +658,7 @@ mod tests {
             if region.units.len() == 1 {
                 // Keep the complete bridge to estimate its grade, but
                 // don't fetch a distant bore or the other ground roads.
-                assert_eq!(lib.items.iter().map(|i| i.2.id.number()).collect::<Vec<_>>(), [1, 2, 3, 7, 8, 9, 10]);
+                assert_eq!(lib.items.iter().map(|i| i.2.id.number()).collect::<Vec<_>>(), [1, 2, 3, 6, 7, 8, 9, 10]);
             }
             lib.deck_heights = [2, 3, 4].map(|n| ((Structure::Bridge, n), 420.)).into();
             let inputs = lib.inputs(north).unwrap();
@@ -666,10 +681,10 @@ mod tests {
             let region = stage_osm(&temp, osm::tests::forks(frame), Some(units));
             let lib = Library::open(&region, &temp.0).unwrap();
             let inputs = lib.inputs(north).unwrap();
-            // Keep the split and unsplit forks, stop at the terrain limit
-            // and the abutment. A simple continuation stays outside.
+            // Keep split and unsplit forks and the straight continuation.
+            // Stop at the terrain limit and the first abutment.
             assert_eq!(inputs.features.iter().map(|f| f.id.number()).collect::<Vec<_>>(),
-                [1, 2, 3, 4, 5, 7, 8, 9, 12, 13, 14]);
+                [1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14]);
             (inputs.features, lib.digest(north).unwrap())
         });
         assert_eq!(alone, together);

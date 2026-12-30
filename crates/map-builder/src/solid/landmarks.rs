@@ -631,7 +631,7 @@ mod tests {
 
     #[test]
     fn invalid_models_are_rejected_at_the_offending_line() {
-        for text in ["v NaN 0 1", "v 0 1 500", "usemtl unknown_ffffff", "usemtl fabric_fff", "f 1 2 3", "unsupported"] {
+        for text in ["v NaN 0 1", "v 0 500 1", "usemtl unknown_ffffff", "usemtl fabric_fff", "f 1 2 3", "unsupported"] {
             assert_eq!(obj::Geometry::read(text).err(), Some(1));
         }
         let model = "v 0 0 0\nv 1 0 0\nv 1 0 1\nusemtl metal_333333\n";

@@ -129,6 +129,7 @@ merge() {
     region=${job%@*}
     if [[ ! -s in/region-${job//\//-of-}.tar ]]; then
       echo "::warning::Missing $job. Leaving $region unchanged."
+      echo "- Missing $job. Leaving $region unchanged." >> "$GITHUB_STEP_SUMMARY"
       missing[$region]=1
       complete=false
     fi

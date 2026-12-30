@@ -132,7 +132,16 @@ fn tile(store: &Store, id: TileId, entry: &TileEntry, r: &mut Report, rims: &mut
             r.problems.push(format!("{kind:?} faces down"));
         }
         if id.z == 16 && on_ground(kind) {
-            for v in &t.vertices {
+            // A vertical skirt under a river bank is not the walking surface.
+            // Keep shared vertices if they also belong to an upward face.
+            let mut surface = vec![false; t.vertices.len()];
+            for (face, area) in t.indices.chunks_exact(3).zip(up) {
+                if area > 0 {
+                    for &i in face { surface[i as usize] = true; }
+                }
+            }
+            for (v, top) in t.vertices.iter().zip(surface) {
+                if !top { continue; }
                 let [x, y, h] = v.at;
                 let h = render.base_cm * 10 + h;
                 for (side, on, along) in [('w', x == 0, y), ('e', x == extent, y), ('n', y == 0, x), ('s', y == extent, x)] {

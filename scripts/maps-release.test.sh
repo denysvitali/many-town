@@ -22,6 +22,7 @@ bash "$script" merge > log
 grep -Fxq 'merge in/region-b@1-of-2/maps in/region-b@2-of-2/maps in/region-c/maps --store maps' calls
 grep -Fxq 'validate --store maps' calls
 grep -Fxq 'complete=false' output
+grep -Fq "Missing a@2/2. Leaving a unchanged." summary
 
 rm calls output
 export JOBS='["a@1/2","a@2/2"]'

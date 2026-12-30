@@ -154,7 +154,7 @@ fn ways(block: &PrimitiveBlock, nodes: &Codes, apron: &[i64]) -> Ways {
 }
 
 /// Mark whole ways reachable from the given nodes, in input order.
-fn connected(ways: &[&Way], mut by_node: HashMap<i64, Vec<usize>>, mut todo: Vec<i64>) -> Vec<bool> {
+fn connected(ways: &[Way], mut by_node: HashMap<i64, Vec<usize>>, mut todo: Vec<i64>) -> Vec<bool> {
     let mut seen = vec![false; ways.len()];
     while let Some(n) = todo.pop() {
         for i in by_node.remove(&n).into_iter().flatten() {
@@ -166,33 +166,34 @@ fn connected(ways: &[&Way], mut by_node: HashMap<i64, Vec<usize>>, mut todo: Vec
 }
 
 /// Retain complete spans for their reference grades. On the ground only
-/// the terrain apron is useful. Keep the branches of forks there, including
+/// the terrain apron is useful. Keep approaches through forks and ordinary
 /// way splits that a larger extract might already have inside its bounds.
 fn complete_motorways(kept: &mut Vec<Way>, spans: Vec<Way>, ground: Vec<Way>, apron: &[i64]) {
     let mut starts = Vec::new();
-    // Put the candidates first so the marks below line up with them.
-    let mut roads: Vec<_> = ground.iter().collect();
-    for way @ ((_, tags), line) in kept.iter() {
+    let mut approaches = Vec::new();
+    for ((_, tags), line) in kept.iter() {
         if !tags.iter().any(|(k, v)| k == "highway" && spans::motorway(v)) { continue; }
-        let span = spans::highway(tags.iter().map(|(k, v)| (k.as_str(), v.as_str()))).is_some();
-        starts.extend(line.iter().filter(|n| span || apron.binary_search(n).is_ok()));
-        if !span && !ground.is_empty() { roads.push(way); }
-    }
-    let mut by_node = HashMap::<i64, Vec<usize>>::new();
-    for (i, way) in spans.iter().enumerate() {
-        for &node in &way.1 { by_node.entry(node).or_default().push(i); }
-    }
-    let structures = connected(&spans.iter().collect::<Vec<_>>(), by_node, starts);
-    // Count incident legs, including two for an unsplit through way.
-    // A regular way split or an abutment alone doesn't qualify.
-    let mut by_node = HashMap::<i64, Vec<usize>>::new();
-    for (i, way) in roads.iter().enumerate() {
-        for edge in way.1.windows(2) {
-            for &node in edge { by_node.entry(node).or_default().push(i); }
+        if spans::highway(tags.iter().map(|(k, v)| (k.as_str(), v.as_str()))).is_some() {
+            starts.extend(line);
+        } else {
+            approaches.extend(line.iter().filter(|n| apron.binary_search(n).is_ok()));
         }
     }
-    let forks = by_node.iter().filter_map(|(&n, legs)| (legs.len() >= 3).then_some(n)).collect();
-    let branches = connected(&roads, by_node, forks);
+    // Even a straight continuation can reach a portal whose grade
+    // propagates back through an abutment into the neighbouring unit.
+    let index = |ways: &[Way]| {
+        let mut by_node = HashMap::<i64, Vec<usize>>::new();
+        for (i, way) in ways.iter().enumerate() {
+            for &node in &way.1 { by_node.entry(node).or_default().push(i); }
+        }
+        by_node
+    };
+    starts.extend(&approaches);
+    let branches = connected(&ground, index(&ground), approaches);
+    for (way, &keep) in ground.iter().zip(&branches) {
+        if keep { starts.extend(way.1.iter().filter(|n| apron.binary_search(n).is_ok())); }
+    }
+    let structures = connected(&spans, index(&spans), starts);
     kept.extend(spans.into_iter().zip(structures).filter_map(|(w, keep)| keep.then_some(w)));
     kept.extend(ground.into_iter().zip(branches).filter_map(|(w, keep)| keep.then_some(w)));
 }

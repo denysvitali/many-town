@@ -35,7 +35,8 @@ impl Geometry {
                 "v" => {
                     let mut value = || next()?.parse::<f64>().map_err(|_| n);
                     let v = V::new(value()?, value()?, value()?);
-                    if !v.is_finite() || v.abs().max_element() > map_core::MARGIN { return Err(n); }
+                    // The unit margin limits horizontal reach. Towers can be taller.
+                    if !v.is_finite() || v.truncate().abs().max_element() > map_core::MARGIN || v.z.abs() > 1000. { return Err(n); }
                     vertices.push(v);
                 }
                 "vt" => {
@@ -159,6 +160,14 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tall_tower_still_fits_inside_the_unit_margin() {
+        let read = |top: &str| Geometry::read(&format!("v 0 0 0\nv 1 0 0\nv {top}\nusemtl metal_aabbcc\nf 1 2 3"));
+        assert!(read("0.3099 -0.0013 250.1300").is_ok());
+        assert!(read("251 0 1").is_err());
+        assert!(read("0 0 1001").is_err());
+    }
 
     #[test]
     fn display_coordinates_are_explicit_and_checked_at_the_model() {

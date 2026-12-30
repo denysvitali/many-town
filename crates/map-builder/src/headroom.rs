@@ -425,6 +425,15 @@ mod tests {
         let world = World::new(&inputs, &roads, &ground, &marks, &mut env);
         let notes = check_all(&world, &roads, &ground);
         assert!(!notes.is_empty(), "narrow carriageway should fail pavement check");
+
+        inputs.features[0].tags.insert("highway".into(), "motorway_link".into());
+        inputs.features[0].tags.insert("destination:lanes".into(), "A|B|C|D".into());
+        let (roads, mut ground) = map_roads::build(&inputs);
+        let marks = map_markings::build(&inputs, &roads);
+        let mut env = map_environment::build(&inputs, &roads, &mut ground);
+        let world = World::new(&inputs, &roads, &ground, &marks, &mut env);
+        assert!(check_all(&world, &roads, &ground).is_empty());
+        assert!(!roads.asphalt.contains(P::new(0., -150. + 6. * m)));
     }
 
     #[test]

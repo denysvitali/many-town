@@ -182,8 +182,8 @@ pub fn build(inputs: &Inputs, net: &mut Network, profile: &mut Profile, bare: &G
     // Fitting a cut or a bridge approach can lower the road over a
     // tunnel or the middle deck in a stack. Settle the levels underneath.
     for below in [false, true] {
-        let cuts = grades::corrections(&decks, &ground, &levels, profile, below);
-        if cuts.is_empty() { break; }
+        let (cuts, lowered) = grades::corrections(&decks, &ground, &levels, profile, &groups, below);
+        if cuts.is_empty() && !lowered { break; }
         for (index, depth) in cuts {
             profile.cut(&[(index, 0.)], depth, LANDING);
         }
@@ -412,7 +412,7 @@ impl<'a> Decks<'a> {
             for (k, w) in chain.line.windows(2).enumerate() {
                 let run = chain.run_at(k);
                 let me = &roads[chain.roads[run].0];
-                self.parallel_streets(&index, i, k, edges[run], &mut out);
+                self.parallel_crossings(&index, i, k, edges[run], &mut out);
                 let deck_width = me.width;
                 for (line, j) in index.segments(geom::bounds(w)) {
                     let (points, other) = match line.checked_sub(roads.len()) {
@@ -512,11 +512,12 @@ impl<'a> Decks<'a> {
 
     /// A lane can run under one edge of a viaduct for the length of
     /// several streets without ever crossing the deck centreline.
-    fn parallel_streets(&self, index: &Index, c: usize, k: usize, [left, right]: [f64; 2], out: &mut Vec<Pass>) {
+    fn parallel_crossings(&self, index: &Index, c: usize, k: usize, [left, right]: [f64; 2], out: &mut Vec<Pass>) {
         let roads = &self.net.roads;
         let chain = &self.chains[c];
         let deck = &roads[chain.road_at(k)];
-        if deck.structure != Structure::Bridge || !deck.oneway || !matches!(tags::kind(&deck.class), "motorway" | "trunk") { return; }
+        let tunnel = deck.structure == Structure::Tunnel;
+        if !tunnel && (!deck.oneway || !matches!(tags::kind(&deck.class), "motorway" | "trunk")) { return; }
         let (a, b) = (chain.line[k], chain.line[k + 1]);
         let at = (a + b) / 2.;
         let m = self.net.frame.metre(at);
@@ -527,10 +528,26 @@ impl<'a> Decks<'a> {
         if !inside(chain, station) { return; }
         let dir = (b - a).normalize_or_zero();
         for hit in index.near(at, left.max(right) + 8. * m) {
-            let Some(lower) = roads.get(hit.line) else { continue };
             let cos = dir.dot(hit.along);
+            if cos.abs() < 0.94 || (hit.at - at).dot(hit.along).abs() > m { continue; }
+            if tunnel {
+                // Stacked bores can overlap for blocks without the two
+                // centrelines crossing. Sample along the lower carriageway.
+                let Some(j) = hit.line.checked_sub(roads.len()) else { continue };
+                if j == c { continue; }
+                let other = &self.chains[j];
+                let s = geom::project(&other.line, hit.at).0;
+                if !inside(other, s) { continue; }
+                let upper = &roads[other.road_at(other.sample(s).saturating_sub(1))];
+                if upper.structure == Structure::Tunnel && deck.layer < upper.layer
+                    && hit.distance < (deck.width + upper.width) / 2.
+                    && ![deck.from, deck.to].iter().any(|&n| n == upper.from || n == upper.to) {
+                    out.push(Pass { station, half: STEP * m / 2., under: STEP * m / 2., line: hit.line, at: hit.at, footprint: None });
+                }
+                continue;
+            }
+            let Some(lower) = roads.get(hit.line) else { continue };
             if deck.layer <= lower.layer || tags::rank(&lower.class) > tags::rank("tertiary_link")
-                || cos.abs() < 0.94 || (hit.at - at).dot(hit.along).abs() > m
                 || [deck.from, deck.to].iter().any(|&n| n == lower.from || n == lower.to) { continue; }
             // Away from both approaches, a lower-class street on a
             // separate layer can run beneath just one carriageway.
@@ -1562,6 +1579,31 @@ mod tests {
             let p = P::new(x, 0.);
             assert!(bridge.height(p) - ground.floor(p) >= 4.7, "low bridge at {p}");
         }
+    }
+
+    #[test]
+    fn parallel_tunnels_on_different_layers_keep_their_clearance() {
+        let inputs = roads(&[
+            ("highway=primary tunnel=yes layer=-1 width=7", &[[-180, 0], [180, 0]]),
+            ("highway=primary tunnel=yes layer=-2 width=4", &[[-180, 4], [180, 4]]),
+        ]);
+        let (network, _) = crate::build(&inputs);
+        let at = P::new(0., 3.);
+        let height = |layer| network.decks.iter().find(|d| d.layer == layer).unwrap().height(at);
+        assert!(height(-1) - height(-2) >= CLEAR);
+    }
+
+    #[test]
+    fn a_short_exit_does_not_pull_the_crossing_street_into_the_tunnel() {
+        let inputs = roads(&[
+            ("highway=trunk tunnel=yes layer=-1", &[[-220, 0], [-51, 0], [220, 0]]),
+            ("highway=trunk_link tunnel=yes layer=-1", &[[-51, 0], [-37, -16]]),
+            ("highway=trunk_link", &[[-37, -16], [0, -6], [0, 20]]),
+            ("highway=tertiary", &[[0, 20], [0, 120]]),
+        ]);
+        let (network, ground) = crate::build(&inputs);
+        let deck = network.decks.iter().find(|d| d.line[0].distance(*d.line.last().unwrap()) > 300.).unwrap();
+        assert!(deck.buried(P::ZERO, ground.floor(P::ZERO)));
     }
 
     #[test]

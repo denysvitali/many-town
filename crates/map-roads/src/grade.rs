@@ -406,6 +406,12 @@ impl Profile {
         pair.into_iter().flatten().map(|&i| (i, self.samples[i].at.distance(p) / self.samples[i].metre)).collect()
     }
 
+    /// Lower only a portal. The highway grade limit will carry the change
+    /// up its ramp without also lowering the street crossing the tunnel.
+    pub fn lower_portal(&mut self, index: usize, depth: f64) {
+        self.cuts[index] = self.cuts[index].max(depth);
+    }
+
     /// Existing cut at a ground connection, before the final deck fit.
     pub fn depth(&self, index: usize) -> f64 {
         self.cuts[index]

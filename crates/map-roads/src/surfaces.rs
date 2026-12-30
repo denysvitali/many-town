@@ -884,6 +884,16 @@ pub fn build(inputs: &Inputs, net: &Network, sites: &[Site], out: &mut Roads) {
     let mut lanes = vec![];
     for (i, road) in net.roads.iter().enumerate().filter(|(_, r)| r.structure == Structure::Ground) {
         let [left_h, right_h] = edges[i];
+        // A surveyed taper can be narrower than the mapped ramp.
+        // Keep explicitly mapped destination lanes paved.
+        // Surveyed islands and sidewalks still take precedence below.
+        if !survey.road.is_empty() && road.oneway && !road.unpaved && road.lanes >= 2
+            && matches!(road.class.as_str(), "motorway_link" | "trunk_link")
+            && inputs.features.iter().find(|f| f.id == road.id).and_then(|f| f.tag("destination:lanes"))
+                .is_some_and(|list| list.split('|').count() == road.lanes as usize && list.split('|').all(|s| !s.trim().is_empty())) {
+            let half = road.width / 2.;
+            paved.asphalt.extend(band(&road.line, half, half).0);
+        }
         // Surveyed kerbs replace those guessed from the width.
         for (_, line) in kerbs.split(&kerbs_index, &road.line).into_iter().filter(|part| !part.0) {
             for (inside, part) in squares.split(&squares_index, &line) {

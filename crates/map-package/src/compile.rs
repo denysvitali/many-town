@@ -294,7 +294,7 @@ pub fn plan_world(
                 let anchor = match &model.base {
                     _ if canopy => String::new(),
                     ModelBase::SeaLevel { height, .. } => format!("altitude: {height:.3}"),
-                    ModelBase::Ground => format!("ground_height: {:.3}", model.max_y.clamp(0.2, 250.0)),
+                    ModelBase::Ground => format!("ground_height: {:.3}", model.max_y.clamp(0.2, 1000.0)),
                 };
                 let (more, layout) = match &feat.site {
                     Some(s) => {
@@ -375,7 +375,7 @@ pub fn plan_world(
         let overlay_url = format!("https://many.town/overlays/{overlay_name}");
         let region_toml = match cluster.standing {
             Some(s) => s.text(osm_md5s, (&overlay_url, &overlay_md5))?,
-            None => render_region_toml(&cluster, &osm_md5, &overlay_url, &overlay_md5),
+            None => render_region_toml(&cluster, &blended.features, &osm_md5, &overlay_url, &overlay_md5),
         };
         let cc_lower = cluster.country.to_ascii_lowercase();
         let region_path = out_dir.join("regions").join(&cc_lower).join(format!("{}.toml", cluster.place_slug));
@@ -640,7 +640,13 @@ fn tile_bounds([min_x, min_y]: [u32; 2], [max_x, max_y]: [u32; 2]) -> ([f64; 4],
     ([round6(west), round6(south), round6(east), round6(north)], units)
 }
 
-fn render_region_toml(c: &Cluster<'_>, osm_md5: &str, overlay_url: &str, overlay_md5: &str) -> String {
+fn render_region_toml(
+    c: &Cluster<'_>,
+    features: &[ResolvedFeature],
+    osm_md5: &str,
+    overlay_url: &str,
+    overlay_md5: &str,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "id = {:?}", c.id);
     let _ = writeln!(out, "name = {:?}", c.display_name);
@@ -662,10 +668,11 @@ fn render_region_toml(c: &Cluster<'_>, osm_md5: &str, overlay_url: &str, overlay
     let _ = writeln!(out, "start = [{:.6}, {:.6}, {:.1}]", c.start[0], c.start[1], c.start[2]);
     let _ = writeln!(out, "bbox = [{:.6}, {:.6}, {:.6}, {:.6}]", c.bbox[0], c.bbox[1], c.bbox[2], c.bbox[3]);
 
-    // Auto-attach Tier-2 Swiss national open data surveys when in Switzerland
+    // A landmark can be on a summit with no public road in its entire part.
+    let _ = writeln!(out, "full_coverage = true");
     if c.country == "CH" {
         let _ = writeln!(out, "photo = [\"swissimage\"]");
-        if let Some(canton) = swiss_canton(c.start[0], c.start[1]) {
+        if let Some(canton) = c.feature_indices.iter().find_map(|&i| swiss_canton(&features[i].id)) {
             let _ = writeln!(out, "survey = [\"av-{canton}\", \"gwr-{canton}\"]");
         }
         let _ = writeln!(out, "scan = [\"swisssurface3d\"]");
@@ -676,16 +683,20 @@ fn render_region_toml(c: &Cluster<'_>, osm_md5: &str, overlay_url: &str, overlay
     out
 }
 
-fn swiss_canton(lat: f64, lon: f64) -> Option<&'static str> {
-    if (45.80..=46.55).contains(&lat) && (8.35..=9.20).contains(&lon) {
-        Some("ti")
-    } else if (47.15..=47.70).contains(&lat) && (8.35..=8.98).contains(&lon) {
-        Some("zh")
-    } else if (46.60..=47.30).contains(&lat) && (7.00..=8.00).contains(&lon) {
-        Some("be")
-    } else {
-        None
+// Canton boundaries do not follow bounding boxes. Only request a supported
+// survey for a town identified by the package as ch/canton/place/object.
+fn swiss_canton(id: &str) -> Option<&str> {
+    match id.splitn(4, '/').collect::<Vec<_>>().as_slice() {
+        ["ch", canton @ ("ti" | "zh" | "be"), _, _] => Some(canton),
+        _ => None,
     }
+}
+
+#[test]
+fn surveys_follow_the_canton_in_the_feature_id() {
+    assert_eq!(swiss_canton("ch/fr/fribourg/grand-rue-66"), None);
+    assert_eq!(swiss_canton("ch/be/bern/tower"), Some("be"));
+    assert_eq!(swiss_canton("ch/be/tower"), None);
 }
 
 fn add_subdivided_way(

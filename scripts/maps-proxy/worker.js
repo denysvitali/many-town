@@ -7,9 +7,9 @@ const RANGE = /^bytes=\d+-\d+$/;
 const REDIRECT_TTL_MS = 10 * 60 * 1000;
 const MAX_REDIRECTS = 128;
 
-const DEFAULT_REPO = "denysvitali/fsdviz";
+const DEFAULT_REPO = "denysvitali/many-town";
 const DEFAULT_TAG = "maps";
-const DEFAULT_ORIGINS = ["https://denysvitali.github.io"];
+const DEFAULT_ORIGINS = ["https://many.town", "https://denysvitali.github.io"];
 const DEFAULT_DAILY_LIMIT = 10_000;
 
 function isAllowedOrigin(origin, allowed) {

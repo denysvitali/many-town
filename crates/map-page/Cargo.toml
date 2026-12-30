@@ -1,6 +1,6 @@
 [package]
 name = "map-page"
-description = "The page around fsdviz's map explorer: input, buttons and status"
+description = "The page around the map explorer: input, buttons and status"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# Moves here in milestone 4 (docs/build.md). The published map must be of a
-# format this version can read.
-map-explorer = { git = "https://github.com/denysvitali/fsdviz", rev = "610e29db25cdb4a3d4d31cc91d154e1190c8aa76" }
+map-explorer = { path = "../map-explorer" }
 js-sys = "0.3"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"

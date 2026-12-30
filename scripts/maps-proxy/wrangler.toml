@@ -4,8 +4,8 @@ compatibility_date = "2026-01-01"
 workers_dev = true
 
 [vars]
-GITHUB_REPO = "denysvitali/fsdviz"
+GITHUB_REPO = "denysvitali/many-town"
 RELEASE_TAG = "maps"
-ALLOWED_ORIGINS = "https://denysvitali.github.io"
+ALLOWED_ORIGINS = "https://many.town,https://denysvitali.github.io"
 # Soft per-isolate UTC daily cap; Cloudflare's Free plan enforces a $0 hard ceiling.
 DAILY_LIMIT = "10000"

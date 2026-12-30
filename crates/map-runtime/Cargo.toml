@@ -4,6 +4,7 @@ description = "Selects, loads, checks and caches map tiles, natively and in the 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]

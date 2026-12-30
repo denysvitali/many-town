@@ -19,7 +19,8 @@ fn main() -> Result<()> {
     let assets = root.join("target/site");
     empty(&assets)?;
 
-    let (wasm, pictures) = compile(&root)?;
+    let wasm = compile(&root)?;
+    let pictures = root.join("assets/landscape");
     run(Command::new("wasm-bindgen")
         .args(["--target", "web", "--no-typescript", "--out-name", "page", "--out-dir"])
         .args([&assets, &wasm]))?;
@@ -74,9 +75,8 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// Builds the map page. Returns its WebAssembly and fsdviz's folder of
-/// pictures, from the same checkout Cargo built it from.
-fn compile(root: &Path) -> Result<(PathBuf, PathBuf)> {
+/// Builds the map page and returns its WebAssembly binary.
+fn compile(root: &Path) -> Result<PathBuf> {
     let target = "wasm32-unknown-unknown";
     run(Command::new("cargo")
         .current_dir(root)
@@ -84,19 +84,12 @@ fn compile(root: &Path) -> Result<(PathBuf, PathBuf)> {
         .args(["--crate-type", "cdylib", "--target", target]))?;
     let out = Command::new("cargo")
         .current_dir(root)
-        .args(["metadata", "--locked", "--format-version", "1", "--filter-platform", target])
+        .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
         .stderr(std::process::Stdio::inherit())
         .output()?;
     let all: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    let explorer = all["packages"]
-        .as_array()
-        .and_then(|p| p.iter().find(|p| p["name"] == "map-explorer"))
-        .and_then(|p| p["manifest_path"].as_str())
-        .ok_or("cargo doesn't know map-explorer")?;
     let target_folder = Path::new(all["target_directory"].as_str().ok_or("cargo has no target folder")?);
-    // <fsdviz>/crates/map-explorer/Cargo.toml
-    let fsdviz = Path::new(explorer).ancestors().nth(3).ok_or("map-explorer lies elsewhere")?;
-    Ok((target_folder.join(target).join("release/map_page.wasm"), fsdviz.join("assets/landscape")))
+    Ok(target_folder.join(target).join("release/map_page.wasm"))
 }
 
 fn run(command: &mut Command) -> Result<()> {

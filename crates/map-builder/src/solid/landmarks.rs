@@ -179,9 +179,18 @@ impl Landmarks {
         self.0.iter().map(|l| l.site.poi.name.as_str())
     }
 
-    pub fn place(frame: &Frame, volumes: &mut [Building], notes: &mut Vec<Note>) -> Self {
-        Self(buildings().filter(|(site, _)| site.nearby(frame))
+    fn place_sites(
+        frame: &Frame,
+        volumes: &mut [Building],
+        notes: &mut Vec<Note>,
+        sites: impl Iterator<Item = (&'static Site, &'static catalog::Building)>,
+    ) -> Self {
+        Self(sites.filter(|(site, _)| site.nearby(frame))
             .filter_map(|(site, building)| keep(frame, site, Placed::fit(frame, volumes, site, building), notes)).collect())
+    }
+
+    pub fn place(frame: &Frame, volumes: &mut [Building], notes: &mut Vec<Note>) -> Self {
+        Self::place_sites(frame, volumes, notes, buildings())
     }
 
     pub fn replaces(&self, b: &Building) -> bool {
@@ -511,9 +520,36 @@ mod tests {
         }
     }
 
+    fn sample_ground_building() -> (&'static Site, &'static catalog::Building, f64) {
+        if let Some((site, building)) = buildings().find(|(s, b)| {
+            matches!(b.anchor, Some(Anchor::GroundHeight(_))) && s.parts.len() == 1
+        }) {
+            let Some(Anchor::GroundHeight(h)) = building.anchor else { unreachable!() };
+            return (site, building, h);
+        }
+        static SYNTHETIC: std::sync::LazyLock<Site> = std::sync::LazyLock::new(|| {
+            let poi = catalog::Poi {
+                name: "Test Canopy".into(),
+                lat: 47.3769,
+                lon: 8.5417,
+                way: vec![123456],
+                feature: Some(Feature::Building(catalog::Building {
+                    obj: "canopy.obj".into(),
+                    anchor: Some(Anchor::GroundHeight(6.0)),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            let obj = "v -4 -3 0\nv 4 -3 0\nv 4 3 0\nv -4 3 0\nv -4 -3 6\nv 4 -3 6\nv 4 3 6\nv -4 3 6\nusemtl wall_cccccc\nf 1 2 3\nf 1 3 4\nf 5 6 7\nf 5 7 8\n";
+            Site::synthetic(poi, vec![Id::new(Kind::OsmWay, 123456)], obj)
+        });
+        let Some(Feature::Building(building)) = &SYNTHETIC.poi.feature else { unreachable!() };
+        (&SYNTHETIC, building, 6.0)
+    }
+
     #[test]
     fn a_neighbouring_unit_leaves_the_report_to_the_owner() {
-        let (site, _) = buildings().next().unwrap();
+        let (site, _, _) = sample_ground_building();
         let tile = TileId::containing(site.poi.lat.to_radians(), site.poi.lon.to_radians(), UNIT);
         for (x, reports) in [(tile.x, 1), (tile.x + 1, 0)] {
             let mut notes = vec![];
@@ -524,10 +560,7 @@ mod tests {
 
     #[test]
     fn a_canopy_above_a_street_can_take_its_height_from_the_ground() {
-        let (site, height) = buildings().find_map(|(s, b)| match b.anchor {
-            Some(Anchor::GroundHeight(h)) if s.parts.len() == 1 => Some((s, h)),
-            _ => None,
-        }).unwrap();
+        let (site, building, height) = sample_ground_building();
         let frame = Frame::new(TileId::containing(site.poi.lat.to_radians(), site.poi.lon.to_radians(), UNIT));
         let volumes = |usage: &str, min_height| {
             let mut v = footprints(site, site.centre(&frame));
@@ -536,12 +569,12 @@ mod tests {
         };
         for (clear, left) in [(1.5, 1.5), (height + 3., height - 0.2)] {
             let mut roof = volumes("roof", clear);
-            assert_eq!(Landmarks::place(&frame, &mut roof, &mut vec![]).names().next(), Some(site.poi.name.as_str()));
+            assert_eq!(Landmarks::place_sites(&frame, &mut roof, &mut vec![], std::iter::once((site, building))).names().next(), Some(site.poi.name.as_str()));
             // The street below stays open on the semantic map.
             assert_eq!((roof[0].height, roof[0].min_height), (height, left));
         }
         let mut notes = vec![];
-        assert!(!Landmarks::place(&frame, &mut volumes("office", 3.), &mut notes).names().any(|n| n == site.poi.name));
+        assert!(!Landmarks::place_sites(&frame, &mut volumes("office", 3.), &mut notes, std::iter::once((site, building))).names().any(|n| n == site.poi.name));
         assert!(notes.iter().any(|n| n.text.contains("starts at 3.0 m")));
     }
 

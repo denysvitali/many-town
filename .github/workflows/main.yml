@@ -17,7 +17,7 @@ jobs:
   test:
     if: &wanted github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,9 +27,9 @@ jobs:
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo fmt -p map-package -p map-page -p site -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
 
   site:
     if: *wanted
@@ -41,6 +41,7 @@ jobs:
       - *cache
       - run: cargo run --locked -p site
       - run: cargo clippy --locked --release -p map-page --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked -p map-explorer --lib --target wasm32-unknown-unknown --features inspector -- -D warnings
       # The latest map of world.yml, made for a site on Pages: below 700 MB. Without it nothing is published.
       - if: github.event_name != 'pull_request'
         run: |

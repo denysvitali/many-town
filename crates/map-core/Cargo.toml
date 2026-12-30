@@ -4,6 +4,7 @@ description = "The compiler's model of the world and the geometry its stages sha
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

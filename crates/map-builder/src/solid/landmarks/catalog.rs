@@ -163,6 +163,9 @@ impl Poi {
 
 pub static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
     let file = "catalog.textproto";
+    if !ROOT.join(file).is_file() {
+        return Library { sites: Vec::new(), credits: Vec::new() };
+    }
     let catalog: Catalog = parse("Catalog", file, &read(file));
     let mut ids = std::collections::BTreeSet::new();
     let sites = catalog.poi.into_iter().map(|poi| {
@@ -216,6 +219,13 @@ pub static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
 });
 
 impl Site {
+    #[cfg(test)]
+    pub(super) fn synthetic(poi: Poi, parts: Vec<Id>, obj: &str) -> Self {
+        let data = OnceLock::new();
+        let _ = data.set(obj.to_owned());
+        Self { poi, parts, data, layout: OnceLock::new(), files: OnceLock::new(), pieces: OnceLock::new() }
+    }
+
     pub fn centre(&self, frame: &Frame) -> P { frame.project(self.poi.lat, self.poi.lon) }
 
     pub fn nearby(&self, frame: &Frame) -> bool {

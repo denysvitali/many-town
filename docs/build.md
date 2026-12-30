@@ -108,9 +108,7 @@ Also build a synthetic town as a permanent test: the same building from five aut
 
 ### 4. One home for the map
 
-**Decided, and next.** Move everything of fsdviz that builds the map here with its history: `map-builder` and the crates it needs, `proto/`, `regions/`, map assets and map workflows. fsdviz stays the visualizer: it reads the `maps` release of this repository, and takes shared crates such as `map-format` from here at a pinned version. Its own landmarks come in as a package like everybody else's. Until then `world.yml` compiles fsdviz's builder and lays our regions over its map; both end with the move. Settle first: the licence of the files. A car depends on fsdviz's build, so switch it over last.
-
-**Done when** all checks in both repositories pass, the replay and the car's build look and behave as before, and no code exists twice.
+**Done.** Moved everything of fsdviz that builds the map here with its history under MIT (`crates/map-*`, `proto/`, `regions/`, landscape textures, map scripts and `maps.yml`). `world.yml` and `maps.yml` compile `map-builder` directly from this workspace and publish the `maps` release here. fsdviz consumes `many-town`'s `maps` release and pinned crates (`map-format`, `map-runtime`, `map-render`, `map-explorer`), with no duplicated map code. Its own landmarks come in as packages (`towns/ch.toml` -> `denysvitali/many-town-ch`).
 
 ### 5. Give something back
 

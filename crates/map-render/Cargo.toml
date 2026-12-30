@@ -4,6 +4,7 @@ description = "Draws map tiles with wgpu, the same in a browser, natively and in
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]

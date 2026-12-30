@@ -20,7 +20,7 @@ on:
   schedule:
     - cron: "17 3 * * 1"
   pull_request:
-    paths: ["scripts/maps-*", "assets/landmarks/**", "crates/**", "proto/**", "regions/**", "Cargo.*", ".github/workflows/maps.yml"]
+    paths: ["scripts/maps-*", "crates/**", "proto/**", "regions/**", "Cargo.*", ".github/workflows/maps.yml"]
   push:
     branches: [main]
 
@@ -79,7 +79,7 @@ jobs:
             [ -n "$base" ] &&
             files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" --jq '.files[].filename')" &&
             [ "$(wc -l <<< "$files")" -lt 300 ]; then
-            grep -qE '^(crates/|assets/landmarks/|proto/|regions/|Cargo\.|\.github/workflows/maps\.yml|scripts/maps-)' <<< "$files" || changed=false
+            grep -qE '^(crates/|proto/|regions/|Cargo\.|\.github/workflows/maps\.yml|scripts/maps-)' <<< "$files" || changed=false
           fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
@@ -350,4 +350,4 @@ jobs:
           fi
       # A pack-only push already builds the site with the same snapshot.
       - if: needs.plan.outputs.jobs != '[]' || needs.plan.outputs.rollback != '' || needs.plan.outputs.drop != ''
-        run: gh workflow run site.yml --ref main
+        run: gh workflow run main.yml --ref main

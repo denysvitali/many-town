@@ -4,6 +4,7 @@ description = "FSDViz Explore Map, the Map Inspector and headless map pictures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 # Never a dependency of the car's build: only this package may enable

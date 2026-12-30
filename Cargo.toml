@@ -8,3 +8,24 @@ edition = "2021"
 rust-version = "1.91"
 license = "MIT"
 publish = false
+
+[workspace.dependencies]
+map-format = { path = "crates/map-format" }
+map-core = { path = "crates/map-core" }
+map-ingest = { path = "crates/map-ingest" }
+map-roads = { path = "crates/map-roads" }
+map-markings = { path = "crates/map-markings" }
+map-environment = { path = "crates/map-environment" }
+map-runtime = { path = "crates/map-runtime" }
+map-render = { path = "crates/map-render" }
+glam = { version = "0.34", default-features = false, features = ["std", "f64"] }
+
+# Numeric stages are unusable unoptimised.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 4

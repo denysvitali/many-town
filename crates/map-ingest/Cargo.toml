@@ -4,6 +4,7 @@ description = "Downloads, caches and normalises the open data a region is built 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

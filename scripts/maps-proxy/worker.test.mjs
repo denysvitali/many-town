@@ -72,7 +72,7 @@ describe("maps-proxy worker", () => {
     expect(new Uint8Array(await r2.arrayBuffer())).toEqual(new Uint8Array([5, 6]));
 
     expect(calls).toHaveLength(3);
-    expect(calls[0].url).toBe(`https://github.com/denysvitali/fsdviz/releases/download/maps/${PACK}`);
+    expect(calls[0].url).toBe(`https://github.com/denysvitali/many-town/releases/download/maps/${PACK}`);
     expect(calls[1].url).toBe(SIGNED);
     expect(calls[1].headers.get("Range")).toBe("bytes=10-13");
     expect(calls[1].headers.get("Accept-Encoding")).toBe("identity");
@@ -93,9 +93,9 @@ describe("maps-proxy worker", () => {
     expect(snap.status).toBe(200);
     expect(new Uint8Array(await snap.arrayBuffer())).toEqual(new Uint8Array([9, 8]));
     expect(calls.map((c) => c.url)).toEqual([
-      `https://github.com/denysvitali/fsdviz/releases/download/maps/snapshot-${HASH20}.pb`,
+      `https://github.com/denysvitali/many-town/releases/download/maps/snapshot-${HASH20}.pb`,
       SIGNED,
-      `https://github.com/denysvitali/fsdviz/releases/download/maps/snapshot-${HASH20}.pb`,
+      `https://github.com/denysvitali/many-town/releases/download/maps/snapshot-${HASH20}.pb`,
       signed2,
     ]);
   });

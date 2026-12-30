@@ -95,7 +95,9 @@ pub struct Region {
     survey: Vec<SurveySource>,
     scan: Vec<String>,
     neighbour: Option<Country>,
-    /// Corridors are split before extraction, ordinary boxes after settlement.
+    /// Keep the requested tiles even on pedestrian islands and open water.
+    full_coverage: bool,
+    /// Corridors and full regions are split before extraction.
     corridor: bool,
     /// The first is 1, of how many.
     part: Option<(usize, usize)>,
@@ -165,6 +167,8 @@ struct RegionFile {
     start: (f64, f64, f32),
     /// West, south, east, north.
     bbox: Option<[f64; 4]>,
+    #[serde(default)]
+    full_coverage: bool,
     /// Sparse z14 columns [x, first y, last y], inclusive.
     columns: Option<Vec<[u32; 3]>>,
     #[serde(default = "backdrop")]
@@ -230,8 +234,8 @@ impl Region {
     pub fn part(self, i: usize, n: usize) -> Result<Self, Error> {
         if !(1..=n).contains(&i) { return Err(Error(format!("part {i} of {n}"))); }
         let id = format!("{}.{i}-{n}", self.id);
-        if !self.corridor { return Ok(Self { id, part: Some((i, n)), ..self }); }
-        if n > self.units.len() { return Err(Error("more parts than corridor units".into())); }
+        if !self.corridor && !self.full_coverage { return Ok(Self { id, part: Some((i, n)), ..self }); }
+        if n > self.units.len() { return Err(Error("more parts than region units".into())); }
         // A country-wide extract won't fit in a region job. Split along
         // the longer axis until only this job's local box remains.
         let mut units = self.units;
@@ -325,7 +329,7 @@ impl Region {
         }
         if let Some(id) = file.scan.iter().find(|id| !scan::known(id)) { return bad(&format!("Unknown scan {id}")); }
         Ok(Self {
-            id: file.id, name: file.name, country, start: file.start, units, corridor,
+            id: file.id, name: file.name, country, start: file.start, units, corridor, full_coverage: file.full_coverage,
             backdrop: file.backdrop, osm: file.osm, photo: file.photo, plaza_photo_bbox: file.plaza_photo_bbox,
             survey: file.survey, scan: file.scan, neighbour, part: None,
         })

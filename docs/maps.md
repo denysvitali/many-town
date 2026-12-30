@@ -27,6 +27,14 @@ flowchart LR
 - **Dependencies**: `viewer/` keeps its own lockfile and may use `map-format`, `map-runtime` and `map-render`. The compiler's libraries can't reach the car.
 - **Evidence**: every feature says whether it was surveyed, detected, mapped, inferred or made up. Don't show an inferred one as measured.
 
+## Full municipal coverage
+
+The [Italian regions](../regions/it/) for Firenze, Genova, Milano, Roma, Trieste and Venezia use `publish = true` and `full_coverage = true`. They include pedestrian islands, canals and other tiles without motor roads. Each job takes a spatial partition before reading OpenStreetMap. The usual road filter and motorway corridor checks still apply to other regions.
+
+The columns come from [ISTAT municipal boundaries, 1 January 2026](https://www.istat.it/storage/cartografia/confini_amministrativi/non_generalizzati/2026/Limiti01012026.zip). Select the comune by `PRO_COM_T` in the detailed municipal layer, transform from EPSG:32632 to EPSG:3857 and keep every z14 tile intersecting the polygon, including detached parts. Group consecutive rows as `[x, first_y, last_y]`. This also covers some land outside each boundary. The planner matches landmarks against these exact tiles.
+
+A tile keeps real-world scale. Building outlines, heights, levels and roof tags depend on OpenStreetMap coverage. Missing details are inferred. The [landmark package](https://github.com/denysvitali/many-town-it) adds individual architectural models.
+
 ## Build a region
 
 ```sh

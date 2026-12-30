@@ -106,7 +106,7 @@ pub fn plan_world(
     }
 
     // No tile may come from two regions: the map would be refused at the very end.
-    for c in &clusters {
+    for c in clusters.iter().filter(|c| c.standing.is_none()) {
         if let Some(s) = standing.iter().find(|s| s.id != c.id && s.overlaps(c.tiles)) {
             return Err(format!(
                 "{} shares tiles with {}. Set its bounds with \"bbox:{}\" in decisions.toml",
@@ -588,7 +588,7 @@ fn build_clusters<'a>(
 impl<'a> Cluster<'a> {
     fn standing(s: &'a Standing) -> Self {
         let [west, north, east, south] = s.tiles;
-        let (bbox, unit_count) = tile_bounds([west, north], [east, south]);
+        let (bbox, _) = tile_bounds([west, north], [east, south]);
         let (country, place) = s.id.split_once('-').unwrap_or(("xx", &s.id));
         Self {
             standing: Some(s),
@@ -600,7 +600,7 @@ impl<'a> Cluster<'a> {
             pbf_urls: s.extracts(),
             bbox,
             start: [0.0; 3],
-            unit_count,
+            unit_count: s.units.len(),
             feature_indices: Vec::new(),
         }
     }

@@ -1,7 +1,7 @@
 //! Regions that stand on the map whatever the packages say: the files under
 //! `regions/` with `publish = true`. Packages inside one add to it.
 use crate::geo::{unit, unit_range};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use toml::{Table, Value};
@@ -12,6 +12,7 @@ pub struct Standing {
     /// The z14 tiles its bounds touch: west, north, east, south.
     pub tiles: [u32; 4],
     pub parts: usize,
+    pub(crate) units: BTreeSet<[u32; 2]>,
     file: Table,
 }
 
@@ -46,7 +47,7 @@ pub fn read(root: &Path) -> Result<Vec<Standing>, String> {
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     for (i, a) in out.iter().enumerate() {
-        if let Some(b) = out[..i].iter().find(|b| a.overlaps(b.tiles)) {
+        if let Some(b) = out[..i].iter().find(|b| !a.units.is_disjoint(&b.units)) {
             return Err(format!("{} and {} share tiles", b.id, a.id));
         }
     }
@@ -56,25 +57,48 @@ pub fn read(root: &Path) -> Result<Vec<Standing>, String> {
 impl Standing {
     fn parse(file: Table) -> Result<Self, String> {
         let id = file.get("id").and_then(Value::as_str).ok_or("no id")?.to_owned();
-        let edges: Vec<f64> =
-            file.get("bbox").and_then(Value::as_array).into_iter().flatten().filter_map(number).collect();
-        let [west, south, east, north] = edges[..] else { return Err("a published region needs a bbox".into()) };
+        let columns = match (file.get("bbox"), file.get("columns")) {
+            (Some(bbox), None) => {
+                let edges: [f64; 4] = bbox.clone().try_into().map_err(|e| format!("bbox: {e}"))?;
+                let [w, n, e, s] = unit_range(edges);
+                (w..=e).map(|x| [x, n, s]).collect::<Vec<_>>()
+            }
+            (None, Some(columns)) => columns.clone().try_into().map_err(|e| format!("columns: {e}"))?,
+            _ => return Err("a published region needs either bbox or columns".into()),
+        };
+        let mut units = BTreeSet::new();
+        let mut tiles = [u32::MAX, u32::MAX, 0, 0];
+        for [x, n, s] in columns {
+            if n > s || x >= 1 << crate::geo::UNIT_Z || s >= 1 << crate::geo::UNIT_Z {
+                return Err("invalid z14 column".into());
+            }
+            tiles = [tiles[0].min(x), tiles[1].min(n), tiles[2].max(x), tiles[3].max(s)];
+            for y in n..=s {
+                if !units.insert([x, y]) {
+                    return Err("overlapping columns".into());
+                }
+                if units.len() > 4096 {
+                    return Err("more than 4096 units".into());
+                }
+            }
+        }
+        if units.is_empty() {
+            return Err("empty region".into());
+        }
         let parts =
             file.get("parts").and_then(Value::as_integer).map_or(Ok(1), usize::try_from).map_err(|e| e.to_string())?;
         if list(file.get("osm")).is_empty() {
             return Err("no osm extract".into());
         }
-        Ok(Self { id, tiles: unit_range([west, south, east, north]), parts: parts.max(1), file })
+        Ok(Self { id, tiles, units, parts: parts.max(1), file })
     }
 
     pub fn holds(&self, at: [f64; 2]) -> bool {
-        let ([x, y], [west, north, east, south]) = (unit(at[0], at[1]), self.tiles);
-        (west..=east).contains(&x) && (north..=south).contains(&y)
+        self.units.contains(&unit(at[0], at[1]))
     }
 
     pub fn overlaps(&self, [west, north, east, south]: [u32; 4]) -> bool {
-        let [w, n, e, s] = self.tiles;
-        w <= east && west <= e && n <= south && north <= s
+        self.units.iter().any(|[x, y]| (west..=east).contains(x) && (north..=south).contains(y))
     }
 
     /// Its extracts in today's edition. The files pin a day for builds by hand.
@@ -97,10 +121,6 @@ impl Standing {
         file.insert("osm".into(), Value::Array(osm));
         toml::to_string(&file).map_err(|e| format!("{}: {e}", self.id))
     }
-}
-
-fn number(v: &Value) -> Option<f64> {
-    v.as_float().or_else(|| v.as_integer().map(|n| n as f64))
 }
 
 /// `…/switzerland-261226.osm.pbf` is one day's, `…-latest.osm.pbf` the newest.
@@ -134,6 +154,19 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("261226"));
+    }
+
+    #[test]
+    fn sparse_regions_leave_gaps_free_for_other_towns() {
+        let input = FILE.replace("bbox = [8.765, 45.815, 9.095, 46.10]", "columns = [[2,1,3],[2,6,7],[4,1,2]]");
+        let r = Standing::parse(input.parse().unwrap()).unwrap();
+        assert_eq!(r.units.len(), 7);
+        assert_eq!(r.tiles, [2, 1, 4, 7]);
+        assert!(!r.overlaps([2, 4, 3, 5]));
+        assert!(r.overlaps([2, 3, 3, 4]));
+        for bad in ["[2,3,6]", "[1,5,2]", "[16384,1,1]"] {
+            assert!(Standing::parse(input.replace("[4,1,2]", bad).parse().unwrap()).is_err());
+        }
     }
 
     #[test]

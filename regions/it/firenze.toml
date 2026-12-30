@@ -1,0 +1,17 @@
+id = "it-firenze"
+name = "Firenze"
+country = "IT"
+publish = true
+full_coverage = true
+parts = 4
+start = [43.77284905, 11.25569695, 60.0]
+# All 52 z14 tiles intersecting ISTAT comune 048017 (2026-01-01).
+columns = [
+  [8699, 5969, 5972], [8700, 5970, 5972], [8701, 5969, 5974], [8702, 5968, 5974],
+  [8703, 5968, 5974], [8704, 5967, 5974], [8705, 5967, 5973], [8706, 5968, 5968],
+  [8706, 5970, 5974], [8707, 5970, 5972], [8708, 5971, 5971],
+]
+
+[osm]
+url = "https://download.geofabrik.de/europe/italy/centro-261226.osm.pbf"
+md5 = "cfbeeeab277f244d6d94e3be5cfe1943"

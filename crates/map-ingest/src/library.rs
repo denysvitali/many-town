@@ -25,7 +25,7 @@ const CONNECTIONS: usize = 6;
 
 /// Of all that decides which files a region needs.
 fn config(region: &Region) -> String {
-    let Region { id, name: _, country: _, start: _, units, backdrop, osm, photo, plaza_photo_bbox, survey, scan, neighbour, part, corridor: _ } = region;
+    let Region { id, name: _, country: _, start: _, units, backdrop, osm, photo, plaza_photo_bbox, survey, scan, neighbour, part, full_coverage, corridor: _ } = region;
     // A local file is locked under its name. The path from the process
     // to the checkout can differ between fetch and the offline build.
     let mut photo = photo.clone();
@@ -41,7 +41,8 @@ fn config(region: &Region) -> String {
         Some(crate::PlazaBounds::All(area)) => format!(" plazas {area:?}"),
         Some(crate::PlazaBounds::BySource(areas)) => format!(" plazas {areas:?}"),
     };
-    hex(&Sha256::digest(format!("{VERSION} {EXTRACT} {id} {units:?} {backdrop} {osm:?} {photo:?} {survey:?} {scan:?} {neighbour:?} {part:?}{scope}")))
+    let coverage = if *full_coverage { " full" } else { "" };
+    hex(&Sha256::digest(format!("{VERSION} {EXTRACT} {id} {units:?} {backdrop} {osm:?} {photo:?} {survey:?} {scan:?} {neighbour:?} {part:?}{scope}{coverage}")))
 }
 
 /// Restoring the cached copy alone would ignore edits to a local survey.
@@ -57,8 +58,8 @@ fn originals_match(region: &Region, lock: &Lock) -> bool {
 /// Sources a region can do without are left out if they fail, with a word on
 /// stderr, and tried again the next time.
 pub fn fetch(region: &Region, cache: &Path) -> Result<Vec<SourceInfo>, Error> {
-    if region.corridor && region.units.len() > 64 {
-        return Err(Error(format!("{}: fetch the corridor in parts (REGION@I/N) to bound the OSM extract", region.id)));
+    if (region.corridor || region.full_coverage) && region.units.len() > 64 {
+        return Err(Error(format!("{}: fetch the region in parts (REGION@I/N) to bound the OSM extract", region.id)));
     }
     let pool = rayon::ThreadPoolBuilder::new().num_threads(CONNECTIONS).build().map_err(Error::at(cache))?;
     pool.install(|| {
@@ -88,12 +89,12 @@ fn restore(lock: &Lock, cache: &Path) -> Result<bool, Error> {
     }).try_reduce(|| true, |a, b| Ok(a && b))
 }
 
-/// The region with those of its units that have a public road at home. The
-/// others are drawn as plain terrain.
+/// By default only units with a public road get detail. Full regions also
+/// keep roadless tiles, but both modes honour the national border.
 fn settled(region: &Region, items: &[Item]) -> Region {
     const PUBLIC: [&str; 9] = ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "road"];
     let mut seen = BTreeSet::new();
-    for item in items {
+    for item in if region.full_coverage { &[] } else { items } {
         let areas::Shape::Line(line) = &item.shape else { continue };
         if !item.tags.get("highway").is_some_and(|h| PUBLIC.contains(&h.trim_end_matches("_link"))) { continue; }
         // Long bridges and tunnels can cross a whole unit without a node.
@@ -126,7 +127,7 @@ fn settled(region: &Region, items: &[Item]) -> Region {
         let swiss = border::abroad(&frame).and(&own).area() < 0.98 * frame.side * frame.side;
         if region.country == map_core::Country::CH { swiss } else { !swiss }
     };
-    let units: Vec<_> = region.units.iter().filter(|u| seen.contains(u)).filter(|u| home(u)).copied().collect();
+    let units: Vec<_> = region.units.iter().filter(|u| region.full_coverage || seen.contains(u)).filter(|u| home(u)).copied().collect();
     // By column, so that a part shares its photo and laser sheets.
     let units = region.part.map_or(units.clone(), |(i, n)| units[units.len() * (i - 1) / n..units.len() * i / n].to_vec());
     Region { units, ..region.clone() }
@@ -164,7 +165,7 @@ fn resolve(region: &Region, cache: &Path, mut catalogue: crate::stac::Catalogue)
     let (items, _) = extract.items();
     let config = config(region);
     let local = settled(region, &items);
-    if region.corridor && local.units != region.units {
+    if region.corridor && !region.full_coverage && local.units != region.units {
         return Err(Error(format!("{}: a corridor unit lost its road, regenerate the columns", region.id)));
     }
     let region = &local;
@@ -784,6 +785,29 @@ mod tests {
         };
         assert_eq!(add(TileId { z: 12, x: 0, y: 0 }), before);
         assert_ne!(add(unit.ancestor(12)), before);
+    }
+
+    #[test]
+    fn roadless_islands_survive_every_part_of_a_full_city() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../regions/it/venezia.toml");
+        let region = Region::read(&path).unwrap();
+        let mut default = region.clone();
+        default.full_coverage = false;
+        assert!(settled(&default, &[]).units.is_empty());
+        assert_ne!(config(&region), config(&default));
+        let mut units = Vec::new();
+        for i in 1..=13 {
+            let part = region.clone().part(i, 13).unwrap();
+            assert!(part.units.len() <= 16);
+            units.extend(settled(&part, &[]).units);
+        }
+        units.sort();
+        assert_eq!(units, region.units);
+        // San Marco, Murano, Burano, Torcello, Lido, Pellestrina, Mestre and Marghera.
+        for (lat, lon) in [(45.434_f64, 12.339_f64), (45.458, 12.353), (45.485, 12.417),
+            (45.498, 12.42), (45.414, 12.37), (45.276, 12.303), (45.493, 12.242), (45.47, 12.23)] {
+            assert!(units.contains(&TileId::containing(lat.to_radians(), lon.to_radians(), UNIT)));
+        }
     }
 
     #[test]

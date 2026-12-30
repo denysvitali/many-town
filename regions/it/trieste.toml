@@ -1,0 +1,17 @@
+id = "it-trieste"
+name = "Trieste"
+country = "IT"
+publish = true
+full_coverage = true
+parts = 4
+start = [45.6756261, 13.7569915, 60.0]
+# All 56 z14 tiles intersecting ISTAT comune 032006 (2026-01-01).
+columns = [
+  [8814, 5845, 5846], [8815, 5845, 5848], [8816, 5846, 5848], [8817, 5847, 5852],
+  [8818, 5848, 5854], [8819, 5847, 5854], [8820, 5847, 5854], [8821, 5848, 5854],
+  [8822, 5849, 5853], [8823, 5850, 5853], [8824, 5851, 5852],
+]
+
+[osm]
+url = "https://download.geofabrik.de/europe/italy/nord-est-261226.osm.pbf"
+md5 = "22af8d2bfc57855ecb6505c3f2ed3311"

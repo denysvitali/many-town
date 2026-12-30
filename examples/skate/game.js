@@ -1314,9 +1314,11 @@ function syncLiveCreditsAndRegions() {
 // Bootstrap live many.town Explorer + animation loop
 // ---------------------------------------------------------------------------
 async function boot() {
-  const mapsUrl = document.body.dataset.maps && !document.body.dataset.maps.includes("{{")
-    ? document.body.dataset.maps
-    : DEFAULT_MAPS;
+  const params = new URLSearchParams(location.search);
+  const mapsUrl = params.get("maps")
+    || (document.body.dataset.maps && !document.body.dataset.maps.includes("{{")
+      ? document.body.dataset.maps
+      : DEFAULT_MAPS);
   const assets = document.body.dataset.assets && !document.body.dataset.assets.includes("{{")
     ? document.body.dataset.assets
     : "../";
@@ -1342,6 +1344,9 @@ async function boot() {
 
     syncSize();
     const worker = new Worker(assetsUrl + "decoder.js", { type: "module" });
+    worker.addEventListener("error", (ev) => {
+      console.error("decoder worker error", ev.message || ev);
+    });
     const startLink = `#${activeSpot.lat},${activeSpot.lon},${activeSpot.height + 3},${activeSpot.heading},-12`;
     explorer = await mod.Explorer.open(ui.mapCanvas, mapsUrl, startLink, false, worker, pics);
     explorer.setFree(true);
@@ -1372,6 +1377,11 @@ async function boot() {
         if (st.needed > 0) {
           const pct = 74 + Math.round((st.loaded / Math.max(1, st.needed)) * 24);
           ui.loadFill.style.width = `${Math.min(98, pct)}%`;
+          ui.status.innerHTML = `Streaming live tiles from <strong>many.town</strong> (${st.loaded}/${st.needed})…`;
+        } else {
+          const kb = Math.round((st.downloaded || 0) / 1024);
+          const extra = st.failed ? ` · retries: ${st.failed}` : "";
+          ui.status.innerHTML = `Indexing live map (${st.state}, ${kb} KB${extra})…`;
         }
         if (st.shown && g) {
           phase = "ready";
@@ -1383,12 +1393,16 @@ async function boot() {
         }
       }
 
-      stepPhysics(dt);
-      updateCameraAndScene(dt, now / 1000);
+      if (phase !== "loading") {
+        stepPhysics(dt);
+        updateCameraAndScene(dt, now / 1000);
+      }
 
       // Draw live map first, then Three.js skater/rings synced in the same frame!
       explorer.frame(now);
-      renderer.render(scene, camera);
+      if (phase !== "loading") {
+        renderer.render(scene, camera);
+      }
 
       // Adaptive quality safeguard on slow GPUs
       if (phase === "playing" && dt > 0.045) {

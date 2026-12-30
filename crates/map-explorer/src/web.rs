@@ -386,6 +386,11 @@ impl Explorer {
             ("shown", self.scene.shown().into()),
             ("needed", (tiles.needed as u32).into()),
             ("loaded", (tiles.needed.saturating_sub(tiles.waiting) as u32).into()),
+            ("indexing", (tiles.indexing as u32).into()),
+            ("requests", (tiles.requests as u32).into()),
+            ("failed", (tiles.failed as f64).into()),
+            ("corrupt", (tiles.corrupt as f64).into()),
+            ("downloaded", (tiles.downloaded_bytes as f64).into()),
             ("tiles", (self.scene.drawn().len() as u32).into()),
             // Nothing to stand on, though all has loaded.
             ("outside", (!self.scene.loading() && !self.scene.grounded()).into()),

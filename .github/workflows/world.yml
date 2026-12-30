@@ -221,8 +221,7 @@ jobs:
 
   publish:
     needs: [plan, build, region]
-    # Off until the first map built here has been compared with the live one.
-    if: ${{ false && !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.region.result == 'success' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.region.result == 'success' }}
     concurrency: world-publish
     runs-on: ubuntu-24.04
     timeout-minutes: 90

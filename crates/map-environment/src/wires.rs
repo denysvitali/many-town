@@ -150,9 +150,8 @@ struct Crossings<'a> {
 
 impl<'a> Crossings<'a> {
     fn new(roads: &'a Roads, ground: &'a Ground) -> Self {
-        let (bridges, tunnels) = roads.decks.iter().filter(|d| d.structure != Structure::Ground && d.roads.iter().filter_map(|&i| roads.roads.get(i)).any(|r| {
-            matches!(r.class.as_str(), "motorway" | "motorway_link" | "trunk" | "trunk_link")
-        })).map(|deck| {
+        // Even a residential street can span an electrified railway.
+        let (bridges, tunnels) = roads.decks.iter().filter(|d| d.structure != Structure::Ground).map(|deck| {
             let [lo, hi] = deck.outline.bounds();
             Crossing { deck, bounds: [lo - EDGE, hi + EDGE], shadow: OnceCell::new() }
         }).partition(|s| s.deck.structure == Structure::Bridge);

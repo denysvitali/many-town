@@ -2,6 +2,10 @@ use super::*;
 use map_core::{fixture, geom, Cut, Frame, Id, Inputs, Kind, Polygon, Shape};
 
 fn crossing() -> (Inputs, Roads, Ground) {
+    crossing_with("highway=motorway bridge=yes layer=1 lanes=2")
+}
+
+fn crossing_with(tags: &str) -> (Inputs, Roads, Ground) {
     let mut inputs = fixture::town();
     inputs.terrain.heights.fill(400.);
     let way = |id: u64, tags: &str, end: P| Feature {
@@ -10,7 +14,7 @@ fn crossing() -> (Inputs, Roads, Ground) {
         geometry: Geometry::Line(vec![(2 * id, -end), (2 * id + 1, end)]),
     };
     inputs.features = vec![
-        way(1, "highway=motorway bridge=yes layer=1 lanes=2", P::Y * 90.),
+        way(1, tags, P::Y * 90.),
         way(2, "railway=rail electrified=contact_line", P::X * 160.),
     ];
     let (roads, ground) = map_roads::build(&inputs);
@@ -65,6 +69,22 @@ fn clear(roads: &Roads, ground: &Ground, wires: &[Wire]) {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn residential_bridge_clears_parallel_electrified_tracks() {
+    // Viale Pietro e Maria Curie over the Cadorna approach in Milan.
+    let (_, mut roads, ground) = crossing_with("highway=residential bridge=yes layer=1 lanes=3");
+    roads.decks[0].heights.fill(406.25);
+    let mut crossings = Crossings::new(&roads, &ground);
+    for y in [-8., 0., 8.] {
+        let track = [P::new(-160., y), P::new(160., y)];
+        let mut wires = vec![];
+        crossings.conductors(WireBase::Ground, pieces(&track, 1.), Network::Rail, &mut wires);
+        clear(&roads, &ground, &wires);
+        assert!(wires.iter().any(|w| w.kind == WireKind::Contact && geom::length(&w.line) > 319.9));
+        assert!(wires.iter().any(|w| w.kind == WireKind::Cable));
     }
 }
 

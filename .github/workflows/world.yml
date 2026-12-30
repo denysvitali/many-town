@@ -8,7 +8,7 @@
 #
 # Packages are hostile input: plan has a read-only token and no secrets, and
 # only checked files (manifest, features, GLBs) ever leave it. Pull requests run
-# plan alone. main.yml puts the published map on the site.
+# plan alone. main.yml refreshes the object catalogue after publication.
 name: World map
 
 on:

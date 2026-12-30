@@ -489,7 +489,7 @@ Measured in December 2026 with full detail (photo, laser scan, survey), 4 cores:
 | Village | 32 | 3.8 | 240 | 49 |
 | Lugano | 42 | 6.6 | 410 | 60 |
 
-Of central Zurich all render tiles take 3.5 MB per km², z14 alone 0.35, and of Lugano 3.0 and 0.26. A unit takes about 0.9 MB + 0.125 MB per km of road, all levels. Applied to every unit with a public road in OpenStreetMap: Switzerland 9,800 units and 22 GB, north-west Italy 15,300 and 35 GB, Slovenia 6,700 and 13 GB, the Stuttgart district 4,300 and 9 GB. By the size of its extract Europe comes to 1.5 to 2 TB. These are estimates, good to about a third. A [seekable release](hosting.md#seekable-releases) can serve a country to the car. GitHub Pages holds 1 GB for the whole site, so broader browser coverage needs a separate host.
+Of central Zurich all render tiles take 3.5 MB per km², z14 alone 0.35, and of Lugano 3.0 and 0.26. A unit takes about 0.9 MB + 0.125 MB per km of road, all levels. Applied to every unit with a public road in OpenStreetMap: Switzerland 9,800 units and 22 GB, north-west Italy 15,300 and 35 GB, Slovenia 6,700 and 13 GB, the Stuttgart district 4,300 and 9 GB. By the size of its extract Europe comes to 1.5 to 2 TB. These are estimates, good to about a third. A [seekable release](hosting.md#seekable-releases) can serve a country to the car. Browsers stream the same packs through the Worker.
 
 A drive needs only a strip. With one z16 tile on either side of the road that is 1 to 2 MB per km, 3.5 in a dense city: under 0.5 Mbit/s at any legal speed, and nothing the second time. [Measured drives](hosting.md#measured) add the coarse tiles around it.
 
@@ -501,4 +501,4 @@ A drive needs only a strip. With one z16 tile on either side of the road that is
 - Before a risky change goes live compare: `map diff OLDSTORE --store NEWSTORE` lists the tiles whose triangles differ.
 - To go back put `Maps: rollback SNAPSHOT` on a line of a commit message, with one of the two snapshots that the release holds. [maps.yml](../.github/workflows/maps.yml) then moves the channel. `Maps: pack` writes the packs again, `Maps: drop REGION` removes a region. The same workflow checks regions that aren't on the map, such as the motorway corridors.
 - [maps-release.sh](../scripts/maps-release.sh) reuses unchanged shards, checks asset digests and probes a range in the largest pack through the public redirect before it moves `rolling.fsdmap`. It retires files from the previous inventory only when neither retained snapshot needs them.
-- GitHub serves release files without CORS, so web pages read them through our Worker. Until fsdviz's site does too, Pages also serves individual objects from `site.tar`, or the last copy that fits into 700 MB. See [hosting.md](hosting.md).
+- GitHub serves release files without CORS, so web pages read them through our Worker. Pages contains no map store. The site and skate demo request just the tile ranges they need. See [hosting.md](hosting.md).

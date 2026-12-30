@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run by world.yml beside the map-builder binary. Only the channel and the Pages copy
-# move. An inventory named by the channel lets the next build retrieve both
+# Run by world.yml beside the map-builder binary. Only the channel moves.
+# An inventory named by the channel lets the next build retrieve both
 # snapshots without also downloading abandoned uploads.
 set -euo pipefail
 shopt -s nullglob
@@ -80,7 +80,7 @@ publish() {
     fi
   done < wanted
   count=$(wc -l < existing)
-  for file in "$head" site.tar; do grep -qF "$file"$'\t' existing || ((++count)); done
+  grep -qF "$head"$'\t' existing || ((++count))
   ((count + ${#upload[@]} <= 1000)) || { echo "::error::Too many release assets"; exit 1; }
   if ((${#upload[@]})); then
     gh release upload maps "${upload[@]}"
@@ -101,17 +101,9 @@ publish() {
     fi
   fi
   du -sh release | tee -a "$GITHUB_STEP_SUMMARY"
-  # Pages has its own ceiling. A larger car map must not evict the last
-  # working browser map or prevent publication of the car's packs.
-  ./map-builder prune 1 --store maps
-  if (( $(du -sb maps | cut -f1) < 700000000 )); then
-    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf site.tar maps
-  fi
-  if test -f site.tar && (( $(stat -c %s site.tar) < 700000000 )); then
-    digest=$(sha256sum site.tar)
-    if ! grep -qxF site.tar$'\t'"sha256:${digest%% *}" existing; then gh release upload maps site.tar --clobber; fi
-  else
-    echo "::warning::Keeping the last Pages map. The new snapshot exceeds its 700 MB budget."
+  # Retire the former Pages download only after publishing the verified packs.
+  if grep -qF site.tar$'\t' existing; then
+    gh release delete-asset maps site.tar --yes
   fi
   # Same retention as prune 2. Only retire assets from our verified prior
   # inventory, never unrelated assets or anything still used by a rollback.

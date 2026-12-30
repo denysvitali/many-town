@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # A new map goes live by itself.
+  # Refresh the object catalogue when followed packages change. Tiles stream independently.
   workflow_run:
     workflows: [World map]
     types: [completed]
@@ -53,12 +53,6 @@ jobs:
       - run: cargo run --locked -p site
       - run: cargo clippy --locked --release -p map-page -p object-page --target wasm32-unknown-unknown -- -D warnings
       - run: cargo clippy --locked -p map-explorer --lib --target wasm32-unknown-unknown --features inspector -- -D warnings
-      # The latest map of world.yml, made for a site on Pages: below 700 MB. Without it nothing is published.
-      - if: github.event_name != 'pull_request'
-        run: |
-          curl -fsSL --retry 4 -o "$RUNNER_TEMP/map.tar" https://github.com/denysvitali/many-town/releases/download/maps/site.tar
-          tar -xf "$RUNNER_TEMP/map.tar" -C dist maps
-          test -s dist/maps/channels/rolling.pb
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist

@@ -299,12 +299,11 @@ jobs:
           && (needs.seams.result == 'success' || needs.plan.outputs.highways == '[]')
           && (needs.region.result == 'success' || needs.plan.outputs.jobs == '[]') }}
     needs: [plan, check, region, seams]
-    concurrency: maps-publish
+    concurrency: world-publish
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: write
-      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -350,6 +349,3 @@ jobs:
           if [ -n "$MAPS_S3_BUCKET" ]; then
             ./map-builder upload "$MAPS_S3_BUCKET" --store maps --jobs 16
           fi
-      # A pack-only push already builds the site with the same snapshot.
-      - if: needs.plan.outputs.jobs != '[]' || needs.plan.outputs.rollback != '' || needs.plan.outputs.drop != ''
-        run: gh workflow run main.yml --ref main

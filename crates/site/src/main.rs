@@ -4,6 +4,7 @@
 //! changes with the build lies in a folder named by its content, so that a
 //! browser never mixes two versions. `content.rs` has the places and objects.
 mod content;
+mod world;
 
 use content::{
     escape, fill, filter_live, options, place_options_by_country, places_json, towns_by_country, Coverage, Object,
@@ -40,7 +41,7 @@ fn main() -> Result<()> {
         let name = format!("{picture}.webp");
         fs::copy(pictures.join(&name), assets.join(&name))?;
     }
-    for name in ["decoder.js", "map.js", "index.css", "zurich.webp"] {
+    for name in ["decoder.js", "map.js", "index.css", "zurich.webp", "earth.jpg"] {
         fs::copy(pages.join(name), assets.join(name))?;
     }
     fs::create_dir(assets.join("scenes"))?;
@@ -49,7 +50,8 @@ fn main() -> Result<()> {
         fs::copy(scene.path(), assets.join("scenes").join(scene.file_name()))?;
     }
     catalogue(&root, &assets)?;
-    let coverage = live_coverage(MAPS)?;
+    let snapshot = live_snapshot(MAPS)?;
+    let coverage = Coverage::from_snapshot(&snapshot)?;
     let all_objects: Vec<Object> = serde_json::from_slice(&fs::read(assets.join("objects.json"))?)?;
     let total_objects = all_objects.len();
     let (places, objects) = filter_live(serde_json::from_str(&read("places.json")?)?, all_objects, &coverage);
@@ -85,7 +87,10 @@ fn main() -> Result<()> {
         .filter_map(|id| objects.iter().find(|o| o.id == *id))
         .map(|o| o.small(&assets))
         .collect();
+    let (pins, regions) = world::overview(&snapshot, &places);
     let home = [
+        ("pins", pins),
+        ("regions", regions),
         ("tiles", places.iter().flat_map(|p| p.scenes.iter().map(|s| s.tile(p, &assets))).collect()),
         ("towns", towns_by_country(&places, &objects)),
         ("few", few),
@@ -135,7 +140,7 @@ fn main() -> Result<()> {
 
 /// Reads the live map channel and snapshot so the site never publishes a town
 /// or object whose tiles are not yet on the map.
-fn live_coverage(maps_url: &str) -> Result<Coverage> {
+fn live_snapshot(maps_url: &str) -> Result<Snapshot> {
     let channel = fetch(maps_url)?;
     let (id, url) = snapshot_url(maps_url, &channel)?;
     let bytes = fetch(&url)?;
@@ -146,7 +151,7 @@ fn live_coverage(maps_url: &str) -> Result<Coverage> {
     if snapshot.format != FORMAT {
         return Err(format!("{url}: snapshot format {}, expected {FORMAT}", snapshot.format).into());
     }
-    Ok(Coverage::from_snapshot(&snapshot)?)
+    Ok(snapshot)
 }
 
 fn snapshot_url(channel_url: &str, channel_bytes: &[u8]) -> Result<(String, String)> {

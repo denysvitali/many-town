@@ -21,13 +21,31 @@
 
 {{map}}
 <main>
-<section class="hero">
+<section id="world">
   <h1>The real world in 3D, open to every game.</h1>
-  <p>We are building one 3D copy of the Earth that games, simulations and any other software may use freely. People add it town by town.</p>
-  <p class="actions">
-    <button class="explore" type="button">Explore the map</button>
-    <a class="button quiet" href="#join">Add your town</a>
-  </p>
+  <p>Choose a region to explore in 3D. Everywhere else is satellite imagery only.</p>
+  <div class="atlas">
+    <div class="earth">
+      <div id="projection">
+        <button id="satellite" aria-label="Choose an unmarked area">
+          <img src="{{assets}}earth.jpg" width="2048" height="1024" alt="Satellite view of the world">
+        </button>
+        {{pins}}
+      </div>
+      <span id="selection" hidden></span>
+    </div>
+    <div class="directory">
+      <div class="region-head"><h2>Available in 3D</h2><button id="reset" hidden>Show all</button></div>
+      <input id="region-search" type="search" placeholder="Find a town, region or country" aria-label="Find a town, region or country">
+      <div id="regions">{{regions}}</div>
+      <p id="missing" role="status" hidden></p>
+      <a class="add-city" href="#join">+ Add your city</a>
+    </div>
+  </div>
+  <div class="key">
+    <span>Select a number to see nearby regions</span><span>Select a dot to open a 3D region</span>
+    <small>Satellite imagery by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></small>
+  </div>
 </section>
 
 <div class="sheet">
@@ -36,6 +54,7 @@
   <p>Choose a view to open the live map. Drag to look around or right-drag to move.</p>
   <div class="tiles">{{tiles}}</div>
   <p class="note">Map data © OpenStreetMap contributors, swisstopo and others</p>
+  <p class="actions"><button class="explore" type="button">Explore the map</button></p>
   <h3>Whole towns</h3>
   <div class="town-groups">{{towns}}</div>
 </section>
@@ -125,12 +144,6 @@
     <dt>You can leave</dt>
     <dd>Delete your file in <code>towns/</code> with a pull request, and the map drops your package. Copies that others already made keep their licence.</dd>
   </dl>
-</section>
-
-<section class="state">
-  <h2>Where this stands</h2>
-  <p>This is early. Streets, terrain and most buildings of Zürich, Lugano and southern Ticino are compiled from open data, and <a href="https://github.com/denysvitali/many-town-ch">many-town-ch</a> brings the {{count}} objects above.</p>
-  <p class="actions"><button class="explore" type="button">Explore the map</button></p>
 </section>
 
 <section id="prompt">

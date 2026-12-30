@@ -216,8 +216,11 @@ fn show(id: &str, shown: bool) {
     find::<HtmlElement>(id).set_hidden(!shown);
 }
 
+const OUTSIDE: &str = "No 3D coverage here yet.";
+
 fn say(text: &str) {
-    find::<Element>("message").set_text_content(Some(text));
+    find::<Element>("message-text").set_text_content(Some(text));
+    show("contribute", text == OUTSIDE);
     show("message", !text.is_empty());
 }
 
@@ -521,7 +524,7 @@ impl Page {
         let trouble = match s.state().as_str() {
             "absent" | "unavailable" => "The map can't be reached. Trying again…",
             "incompatible" => "The map has moved on. Reload this page.",
-            _ if s.outside() => "There is no map here yet. Pick one of the places.",
+            _ if s.outside() => OUTSIDE,
             _ => "",
         };
         if !trouble.is_empty() {

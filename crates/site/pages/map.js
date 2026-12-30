@@ -68,7 +68,53 @@ for (const button of document.querySelectorAll(".tile .whole")) button.onclick =
 for (const button of document.querySelectorAll(".explore")) button.onclick = () => explore();
 
 // A link to a place on the map. The page of a town is all map.
-const linked = () => isPlace(location.hash) && explore(location.hash);
+function linked() {
+  if (isPlace(location.hash)) explore(location.hash);
+  else if (state.contains("exploring") && find("world")) location.reload();
+}
 addEventListener("hashchange", linked);
 if (isPlace(location.hash)) linked();
 else if (state.contains("town")) explore();
+
+// The overview works before loading the 3D viewer.
+if (find("world")) {
+  const search = find("region-search"), list = find("regions"), reset = find("reset");
+  const projection = find("projection");
+  const selection = find("selection"), missing = find("missing");
+  const fold = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  function filter(group) {
+    const query = fold(search.value.trim());
+    selection.hidden = true;
+    for (const link of list.children) {
+      link.hidden = group != null ? link.dataset.group !== group : !fold(link.textContent + " " + link.dataset.towns).includes(query);
+    }
+    list.scrollTop = 0;
+    list.hidden = !list.querySelector("a:not([hidden])");
+    if (group == null) projection.classList.remove("zoom");
+    reset.hidden = !query && group == null;
+    reset.textContent = projection.classList.contains("zoom") ? "World" : "Show all";
+    missing.hidden = !list.hidden;
+    missing.textContent = group === "" ? "No 3D region marked here yet." : "No matching region. Is your city missing?";
+  }
+  search.oninput = () => filter();
+  reset.onclick = () => { search.value = ""; filter(); };
+  for (const pin of document.querySelectorAll(".pin")) pin.onclick = () => {
+    search.value = "";
+    projection.style.setProperty("--x", pin.style.left);
+    projection.style.setProperty("--y", pin.style.top);
+    projection.classList.add("zoom");
+    filter(pin.dataset.group);
+    list.querySelector("a:not([hidden])").focus();
+  };
+  find("satellite").onclick = (event) => {
+    search.value = "";
+    filter("");
+    if (event.detail) {
+      const rect = projection.parentElement.getBoundingClientRect();
+      selection.style.left = (event.clientX - rect.left) / rect.width * 100 + "%";
+      selection.style.top = (event.clientY - rect.top) / rect.height * 100 + "%";
+      selection.hidden = false;
+    }
+    document.querySelector(".add-city").scrollIntoView({ block: "nearest" });
+  };
+}

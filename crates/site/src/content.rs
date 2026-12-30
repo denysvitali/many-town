@@ -260,6 +260,12 @@ fn valid_place_id(id: &str) -> bool {
 }
 
 impl Place {
+    pub fn in_region(&self, region: &map_format::proto::Region) -> bool {
+        link_coords(&self.start)
+            .and_then(|[lat, lon]| unit_of(lat, lon))
+            .is_some_and(|(x, y)| region.units.chunks_exact(2).any(|xy| xy == [x, y]))
+    }
+
     pub fn entry(&self, objects: &[Object]) -> String {
         let n = objects.iter().filter(|o| o.place == self.id).count();
         let what = if n == 1 { "object" } else { "objects" };

@@ -33,6 +33,7 @@
 <dialog id="picker" aria-label="Places">
   <div class="picker-head">
     <h2>Places</h2>
+    <a href="https://many.town/#world" target="_blank" rel="noopener">World map ↗</a>
     <button type="button" id="close-picker" aria-label="Close">×</button>
   </div>
   <div id="countries" role="group" aria-label="Country"></div>
@@ -58,7 +59,7 @@
 </details>
 </div>
 <div id="where"></div>
-<div id="message" class="bar" role="status" hidden></div>
+<div id="message" class="bar" role="status" hidden><span id="message-text"></span> <a id="contribute" hidden href="https://many.town/#join" target="_blank" rel="noopener">Add your city ↗</a></div>
 <details id="credits"><summary>© OpenStreetMap contributors, swisstopo and others</summary><p id="sources"></p></details>
 
 <script type="module" src="{{assets}}map.js"></script>

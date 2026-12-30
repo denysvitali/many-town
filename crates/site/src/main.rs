@@ -2,7 +2,10 @@
 //!
 //! The prompt appears on it in three places, all made from PROMPT.md. What
 //! changes with the build lies in a folder named by its content, so that a
-//! browser never mixes two versions.
+//! browser never mixes two versions. `content.rs` has the places and objects.
+mod content;
+
+use content::{escape, fill, options, places, Object};
 use std::collections::hash_map::DefaultHasher;
 use std::error::Error;
 use std::fs;
@@ -12,37 +15,99 @@ use std::process::Command;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// Where the browser reads the map: the copy of it that main.yml takes along.
+const MAPS: &str = "https://many.town/maps/";
+
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
     let pages = root.join("crates/site/pages");
+    let read = |name: &str| fs::read_to_string(pages.join(name));
     let prompt = prompt(&fs::read_to_string(root.join("PROMPT.md"))?)?;
     let assets = root.join("target/site");
     empty(&assets)?;
 
-    let wasm = compile(&root)?;
     let pictures = root.join("assets/landscape");
-    run(Command::new("wasm-bindgen")
-        .args(["--target", "web", "--no-typescript", "--out-name", "page", "--out-dir"])
-        .args([&assets, &wasm]))?;
-    let binary = assets.join("page_bg.wasm");
-    run(Command::new("wasm-opt").args(["-O3", "--all-features"]).arg(&binary).arg("-o").arg(&binary))?;
+    let binary = bind(&compile(&root, "map-page")?, "page", &assets)?;
+    bind(&compile(&root, "object-page")?, "objects", &assets)?;
     for picture in ["leaves", "bark", "ground", "facades", "lawn", "hills", "relief", "shops"] {
         let name = format!("{picture}.webp");
         fs::copy(pictures.join(&name), assets.join(&name))?;
     }
-    for name in ["decoder.js", "index.css", "zurich.webp"] {
+    for name in ["decoder.js", "map.js", "index.css", "zurich.webp"] {
         fs::copy(pages.join(name), assets.join(name))?;
     }
+    fs::create_dir(assets.join("scenes"))?;
+    for scene in fs::read_dir(pages.join("scenes"))? {
+        let scene = scene?;
+        fs::copy(scene.path(), assets.join("scenes").join(scene.file_name()))?;
+    }
+    catalogue(&root, &assets)?;
+    let objects: Vec<Object> = serde_json::from_slice(&fs::read(assets.join("objects.json"))?)?;
+    let places = places(serde_json::from_str(&read("places.json")?)?, &objects);
 
     // For the progress bar: a compressed download doesn't say its length.
-    let size = fs::metadata(&binary)?.len();
+    let size = fs::metadata(&binary)?.len().to_string();
     let folder = hash(&assets)?;
     let dist = root.join("dist");
     empty(&dist)?;
     fs::rename(&assets, dist.join(&folder))?;
-    let page = fs::read_to_string(pages.join("index.html"))?;
-    let page = page.replace("{{wasm}}", &size.to_string());
-    fs::write(dist.join("index.html"), page.replace("{{assets}}", &folder).replace("{{prompt}}", &escape(&prompt)))?;
+
+    // `up` leads from a page to the first folder.
+    let page = |template: &str, up: &str, start: &str, more: &[(&str, String)]| -> Result<String> {
+        let mut values = vec![
+            ("maps", MAPS.to_owned()),
+            ("wasm", size.clone()),
+            ("start", start.to_owned()),
+            ("count", objects.len().to_string()),
+            ("assets", format!("{up}{folder}/")),
+        ];
+        values.extend(more.iter().cloned());
+        fill(&read(template)?.replace("{{map}}", &read("map.html")?), &values)
+    };
+    let assets = format!("{folder}/");
+    let few: String = ["grossmuenster", "opernhaus", "lido-pavilion", "landesmuseum"]
+        .iter()
+        .filter_map(|id| objects.iter().find(|o| o.id == *id))
+        .map(|o| o.small(&assets))
+        .collect();
+    let home = [
+        ("tiles", places.iter().flat_map(|p| p.scenes.iter().map(|s| s.tile(p, &assets))).collect()),
+        ("towns", places.iter().map(|p| p.entry(&objects)).collect()),
+        ("few", few),
+        ("options", options(&places, &objects)),
+        ("prompt", escape(&prompt)),
+    ];
+    let start = &places.first().ok_or("places.json is empty")?.start;
+    fs::write(dist.join("index.html"), page("index.html", "", start, &home)?)?;
+    for place in &places {
+        let values = [
+            ("id", escape(&place.id)),
+            ("name", escape(&place.name)),
+            ("about", escape(&place.about)),
+            ("options", options(std::slice::from_ref(place), &objects)),
+        ];
+        fs::create_dir(dist.join(&place.id))?;
+        fs::write(dist.join(&place.id).join("index.html"), page("town.html", "../", &place.start, &values)?)?;
+    }
+    let assets = format!("../{folder}/");
+    let list = [
+        (
+            "places",
+            places
+                .iter()
+                .map(|p| format!("<option value=\"{}\">{}</option>", escape(&p.id), escape(&p.name)))
+                .collect(),
+        ),
+        (
+            "cards",
+            places
+                .iter()
+                .flat_map(|p| objects.iter().filter(|o| o.place == p.id).map(|o| o.card(p, &assets)))
+                .collect(),
+        ),
+    ];
+    fs::create_dir(dist.join("objects"))?;
+    fs::write(dist.join("objects/index.html"), page("objects.html", "../", start, &list)?)?;
     fs::write(dist.join("join.md"), &prompt)?;
     fs::write(dist.join("llms.txt"), LLMS)?;
     for name in ["icon.svg", "overpass.woff2"] {
@@ -62,6 +127,7 @@ To bring the project you are working in to the map, follow join.md. It is writte
 authorship, licence and consent, and nothing may be published before they agree.
 
 - [join.md](join.md): the prompt, with the package format
+- [objects](objects/): every object on the map, with its place, licence and a link to its model as GLB
 - [Source](https://github.com/denysvitali/many-town): the checker, the plan and the design
 ";
 
@@ -71,17 +137,15 @@ fn prompt(file: &str) -> Result<String> {
     Ok(format!("{}\n", prompt.trim()))
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-/// Builds the map page and returns its WebAssembly binary.
-fn compile(root: &Path) -> Result<PathBuf> {
+/// Builds one of our pages and returns its WebAssembly binary.
+fn compile(root: &Path, page: &str) -> Result<PathBuf> {
     let target = "wasm32-unknown-unknown";
-    run(Command::new("cargo")
-        .current_dir(root)
-        .args(["rustc", "--locked", "--release", "-p", "map-page", "--lib"])
-        .args(["--crate-type", "cdylib", "--target", target]))?;
+    run(Command::new("cargo").current_dir(root).args(["rustc", "--locked", "--release", "-p", page, "--lib"]).args([
+        "--crate-type",
+        "cdylib",
+        "--target",
+        target,
+    ]))?;
     let out = Command::new("cargo")
         .current_dir(root)
         .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
@@ -89,7 +153,37 @@ fn compile(root: &Path) -> Result<PathBuf> {
         .output()?;
     let all: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     let target_folder = Path::new(all["target_directory"].as_str().ok_or("cargo has no target folder")?);
-    Ok(target_folder.join(target).join("release/map_page.wasm"))
+    Ok(target_folder.join(target).join(format!("release/{}.wasm", page.replace('-', "_"))))
+}
+
+/// Lists and draws the objects of every package in towns/ into `assets`.
+fn catalogue(root: &Path, assets: &Path) -> Result<()> {
+    run(Command::new("cargo").current_dir(root).args([
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "map-package",
+        "--bin",
+        "many-town",
+    ]))?;
+    let many = root.join("target/release/many-town");
+    let packages = root.join("target/towns");
+    empty(&packages)?;
+    run(Command::new("bash").current_dir(root).arg(".github/fetch-towns.sh").args([&many, &packages]))?;
+    let towns = root.join("target/towns.json");
+    fs::rename(root.join("towns.json"), &towns)?;
+    run(Command::new(&many).current_dir(root).arg("catalogue").args([&packages, &towns]).arg(assets))
+}
+
+/// Makes `name.js` and its WebAssembly, whose path it returns.
+fn bind(wasm: &Path, name: &str, assets: &Path) -> Result<PathBuf> {
+    run(Command::new("wasm-bindgen")
+        .args(["--target", "web", "--no-typescript", "--out-name", name, "--out-dir"])
+        .args([assets, wasm]))?;
+    let binary = assets.join(format!("{name}_bg.wasm"));
+    run(Command::new("wasm-opt").args(["-O3", "--all-features"]).arg(&binary).arg("-o").arg(&binary))?;
+    Ok(binary)
 }
 
 fn run(command: &mut Command) -> Result<()> {
@@ -109,13 +203,21 @@ fn empty(folder: &Path) -> Result<()> {
 }
 
 fn hash(folder: &Path) -> Result<String> {
-    let mut files: Vec<PathBuf> = fs::read_dir(folder)?.map(|e| Ok(e?.path())).collect::<Result<_>>()?;
-    files.sort();
-    let mut hasher = DefaultHasher::new();
-    for file in files {
-        hasher.write(file.file_name().unwrap_or_default().as_encoded_bytes());
-        hasher.write(&fs::read(&file)?);
+    fn add(folder: &Path, hasher: &mut DefaultHasher) -> Result<()> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(folder)?.map(|e| Ok(e?.path())).collect::<Result<_>>()?;
+        entries.sort();
+        for entry in entries {
+            hasher.write(entry.file_name().unwrap_or_default().as_encoded_bytes());
+            if entry.is_dir() {
+                add(&entry, hasher)?;
+            } else {
+                hasher.write(&fs::read(&entry)?);
+            }
+        }
+        Ok(())
     }
+    let mut hasher = DefaultHasher::new();
+    add(folder, &mut hasher)?;
     Ok(format!("a-{:016x}", hasher.finish()))
 }
 

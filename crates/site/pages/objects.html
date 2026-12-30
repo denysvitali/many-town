@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{count}} objects in 3D – many.town</title>
+<meta name="description" content="Every object that was modelled for many.town: turn it, see where it stands and who made it, and download it.">
+<meta property="og:title" content="The objects of many.town">
+<meta property="og:description" content="Turn them, see where they stand and who made them, and download them.">
+<link rel="icon" href="../icon.svg">
+<link rel="stylesheet" href="{{assets}}index.css">
+</head>
+<body class="plain">
+<header>
+  <a class="sign" href="../">many.town</a>
+  <nav><a href="../#gallery">Explore</a><a href="../#join">Add your town</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
+</header>
+<main class="sheet">
+<section>
+  <h1>Objects</h1>
+  <p>Buildings, bridges and fountains that people modelled for the map. Open one to turn it around.</p>
+  <form class="search" onsubmit="return false">
+    <input id="find" type="search" aria-label="Find an object" placeholder="Find an object" autocomplete="off">
+    <select id="place" aria-label="Place"><option value="">All places</option>{{places}}</select>
+    <output id="count">{{count}} objects</output>
+  </form>
+  <div class="cards">{{cards}}</div>
+</section>
+</main>
+<dialog id="viewer" aria-label="Object">
+  <button id="close" type="button" aria-label="Close">×</button>
+  <div class="turn"><canvas id="model" aria-label="3D model. Drag to turn it, wheel or pinch to come closer."></canvas><p id="status" role="status"></p></div>
+  <div id="facts"></div>
+</dialog>
+<script type="module">
+  import start, { start as open } from "{{assets}}objects.js";
+  start().then(open);
+</script>
+</body>
+</html>

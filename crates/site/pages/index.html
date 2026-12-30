@@ -10,65 +10,15 @@
 <link rel="icon" href="icon.svg">
 <link rel="alternate" type="text/markdown" href="join.md" title="The prompt">
 <link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="{{assets}}/index.css">
+<link rel="stylesheet" href="{{assets}}index.css">
 </head>
-<body>
-<!-- Drawn beforehand by the same renderer: the map itself starts when someone wants to explore. -->
-<img id="still" src="{{assets}}/zurich.webp" alt="" fetchpriority="high">
-<div id="stage"></div>
-<div id="loading"><progress id="progress" value="0" aria-label="The map is loading"></progress></div>
-
+<body data-maps="{{maps}}" data-wasm="{{wasm}}" data-start="{{start}}">
 <header>
   <a class="sign" href="./">many.town</a>
-  <nav><button class="explore" type="button">Explore</button><a href="#join">Add your town</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
+  <nav><button class="explore" type="button">Explore</button><a href="objects/">Objects</a><a href="#join">Add your town</a><a href="https://github.com/denysvitali/many-town">GitHub</a></nav>
 </header>
 
-<!-- For those who took the controls. On a phone the views are a bar at the thumb, #go is a sheet above it. -->
-<div id="controls">
-<nav class="bar modes" aria-label="View">
-  <button id="ride" title="Ride along the street, from any height (1 or Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l2-5h10l2 5M3 11h18v6H3zM6 17v2M18 17v2M6.5 14h1M16.5 14h1"/></svg><span>Ride</span></button>
-  <button id="street" title="Down to the street (2)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1.5 1.5 0 1 0 .01 0M12 8v6M8 11l4-3 4 3M9 21l3-7 3 7"/></svg><span>Street</span></button>
-  <button id="above" title="The city from above (4)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5"/></svg><span>Bird's eye</span></button>
-  <button id="more" aria-expanded="false" aria-controls="go"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"/></svg><span>More</span></button>
-</nav>
-<form id="go" class="bar">
-  <select id="places" aria-label="Places"><option disabled selected>Places</option></select>
-  <select id="light" aria-label="Lighting">
-    <option value="day">Daylight</option>
-    <option value="sunset">Sunset</option>
-    <option value="night">Night</option>
-  </select>
-  <input id="coordinates" aria-label="Coordinates" placeholder="47.3700, 8.5432" autocomplete="off" enterkeyhint="go" spellcheck="false">
-  <button>Go</button>
-  <button type="button" id="copy">Copy link</button>
-  <dl class="touch">
-    <dt>Drag</dt><dd>move the map, or look around on the street</dd>
-    <dt>Pinch</dt><dd>zoom. Or tap twice, hold, and slide up or down</dd>
-    <dt>Two fingers</dt><dd>twist to turn, slide to tilt</dd>
-    <dt>Double-tap</dt><dd>go there</dd>
-  </dl>
-</form>
-<div id="stick" aria-hidden="true"><i></i></div>
-<details id="help" class="bar">
-  <summary aria-label="Controls">?</summary>
-  <dl>
-    <dt>Wheel, pinch</dt><dd>zoom in or out</dd>
-    <dt>Drag</dt><dd>look around</dd>
-    <dt>Right-drag</dt><dd>move the map, above the roofs</dd>
-    <dt>W A S D</dt><dd>move, or pick the turn on a ride</dd>
-    <dt>Q E</dt><dd>down, up</dd>
-    <dt>Shift</dt><dd>faster</dd>
-    <dt>Double-click</dt><dd>a step closer</dd>
-    <dt>Space</dt><dd>ride, stop</dd>
-    <dt>R</dt><dd>usual view</dd>
-    <dt>1–4</dt><dd>ride, street, roofs, bird's eye</dd>
-  </dl>
-</details>
-</div>
-<div id="where"></div>
-<div id="message" class="bar" role="status" hidden></div>
-<details id="credits"><summary>© OpenStreetMap contributors, swisstopo and others</summary><p id="sources"></p></details>
-
+{{map}}
 <main>
 <section class="hero">
   <h1>The real world in 3D, open to every game.</h1>
@@ -80,6 +30,24 @@
 </section>
 
 <div class="sheet">
+<section id="gallery">
+  <h2>Look around</h2>
+  <p>Nine places on the map. Click one and it comes alive: drag to look around, right-drag to move.</p>
+  <div class="tiles">{{tiles}}</div>
+  <p class="note">Map data © OpenStreetMap contributors, swisstopo and others</p>
+  <h3>Whole towns</h3>
+  <ul class="towns">{{towns}}</ul>
+</section>
+
+<section class="feature">
+  <div>
+    <h2>{{count}} objects, one by one</h2>
+    <p>Each was modelled for the map and has a place in the real world. Turn it in your hand, see who made it and how it is known, download it, or go and stand in front of it.</p>
+    <p class="actions"><a class="button" href="objects/">See all objects</a></p>
+  </div>
+  <div class="few">{{few}}</div>
+</section>
+
 <section id="goal">
   <h2>One world, built once</h2>
   <div class="pair">
@@ -146,7 +114,7 @@
 
 <section class="state">
   <h2>Where this stands</h2>
-  <p>This is early. The prompt is being tested on real projects, and it may still change. The map above shows the base it will all stand on: streets, terrain and buildings of Zürich, Lugano and southern Ticino, compiled from open data by <a href="https://github.com/denysvitali/fsdviz">fsdviz</a>. No town that joined by prompt is in it yet, because the step that merges them is being built now. Downloads for game engines, as glTF and 3D Tiles, come after that.</p>
+  <p>This is early. The prompt is being tested on real projects, and it may still change. Streets, terrain and most buildings of Zürich, Lugano and southern Ticino are compiled from open data by <a href="https://github.com/denysvitali/fsdviz">fsdviz</a>. The first package, <a href="https://github.com/denysvitali/many-town-ch">many-town-ch</a>, brings the {{count}} objects above. Downloads for game engines, as glTF and 3D Tiles, come next.</p>
   <p class="actions"><button class="explore" type="button">Explore the map</button></p>
 </section>
 
@@ -163,9 +131,7 @@
 
 <p id="copied" role="status"></p>
 <script type="module">
-  // Shown before any WebAssembly is there, so this part is not Rust.
-  const find = (id) => document.getElementById(id);
-  const [state, bar, where, copied] = [document.body.classList, find("progress"), find("where"), find("copied")];
+  const copied = document.getElementById("copied");
   const prompt = document.querySelector("#prompt pre");
   for (const button of document.querySelectorAll(".copy")) button.onclick = async () => {
     try {
@@ -178,42 +144,6 @@
     }
     setTimeout(() => (copied.textContent = ""), 5000);
   };
-
-  let map;
-  async function load() {
-    where.textContent = "Loading the map…";
-    const folder = new URL("{{assets}}/", document.baseURI).href;
-    const [page, wasm] = await Promise.all([import(folder + "page.js"), fetch(folder + "page_bg.wasm")]);
-    if (!wasm.ok) throw Error(`${wasm.url}: ${wasm.status}`);
-    let seen = 0;
-    const counted = wasm.body.pipeThrough(new TransformStream({
-      transform(part, out) {
-        seen += part.length;
-        bar.value = (0.45 * seen) / {{wasm}};
-        out.enqueue(part);
-      },
-    }));
-    await page.default({ module_or_path: new Response(counted, { headers: { "content-type": "application/wasm" } }) });
-    await page.start(page.Explorer, folder);
-  }
-  const start = () => (map ??= load().catch((error) => {
-    state.remove("exploring", "shown");
-    state.add("failed");
-    where.textContent = "The map can't run in this browser.";
-    throw error;
-  }));
-
-  function explore() {
-    if (state.contains("failed")) return;
-    state.add("exploring");
-    scrollTo(0, 0);
-    start();
-  }
-  for (const button of document.querySelectorAll(".explore")) button.onclick = explore;
-  // A link to a place on the map.
-  const linked = () => /^#-?\d/.test(location.hash) && explore();
-  addEventListener("hashchange", linked);
-  linked();
 </script>
 </body>
 </html>

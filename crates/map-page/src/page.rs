@@ -13,11 +13,6 @@ use web_sys::{
     WheelEvent, Window, Worker, WorkerOptions, WorkerType,
 };
 
-/// Our copy of the base map (main.yml). Pages lets every site read it, so a
-/// page on this machine or a fork shows the map too.
-const MAPS: &str = "https://many.town/maps/";
-/// Where it opens: above the Limmat in Zürich, along the river.
-const START: &str = "#47.3672000,8.5440000,500,345,-22";
 /// The share of loading that is done once the pictures are there, and once the
 /// graphics are ready.
 const PICTURES_DONE: f64 = 0.55;
@@ -122,6 +117,8 @@ struct Page {
     class: Class,
     /// Where this module's files are.
     assets: String,
+    /// And where the map is.
+    maps: String,
     pictures: Array,
     view: Option<View>,
     held: BTreeSet<String>,
@@ -183,10 +180,7 @@ fn document() -> Document {
 }
 
 fn find<E: JsCast>(id: &str) -> E {
-    document()
-        .get_element_by_id(id)
-        .and_then(|e| e.dyn_into().ok())
-        .unwrap_or_else(|| panic!("index.html has no #{id}"))
+    document().get_element_by_id(id).and_then(|e| e.dyn_into().ok()).unwrap_or_else(|| panic!("map.html has no #{id}"))
 }
 
 fn on<E: JsCast + 'static>(target: &EventTarget, kind: &str, act: impl FnMut(E) + 'static) {
@@ -462,7 +456,7 @@ fn tick(time: f64) {
             page.described = time;
             page.describe(&view);
         }
-        if !again && page.introduced {
+        if !again && page.introduced && whole() {
             let link = view.link();
             window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&link))).ok();
         }
@@ -480,6 +474,12 @@ fn tick(time: f64) {
     }
 }
 
+/// Whether the map has the whole window. Else it is one picture of a page that
+/// people scroll and type in.
+fn whole() -> bool {
+    body().class_list().contains("exploring")
+}
+
 fn body() -> HtmlElement {
     document().body().expect("a body")
 }
@@ -488,12 +488,6 @@ fn body() -> HtmlElement {
 /// fetches this module.
 fn progress(share: f64) {
     find::<HtmlProgressElement>("progress").set_value(share);
-}
-
-/// Whether the address leads to a place on the map, not to a part of the page.
-fn linked() -> Option<String> {
-    let hash = window().location().hash().ok()?;
-    hash.trim_start_matches('#').starts_with(|c: char| c.is_ascii_digit() || c == '-').then_some(hash)
 }
 
 /// Device pixels for each CSS pixel.
@@ -519,14 +513,14 @@ fn place(e: &MouseEvent) -> Point {
     [f64::from(e.client_x()), f64::from(e.client_y())]
 }
 
-/// As the map counts: -1 to 1, right and up. The stage fills the window.
+/// From a place in the window to how the map counts: -1 to 1, right and up.
 fn on_screen([x, y]: Point) -> Point {
-    let [w, h] = stage_size();
-    [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0]
+    let ([w, h], stage) = (stage_size(), find::<Element>("stage").get_bounding_client_rect());
+    [(x - stage.left()) / w * 2.0 - 1.0, 1.0 - (y - stage.top()) / h * 2.0]
 }
 
 async fn open(link: String) -> Result<(), JsValue> {
-    let (class, worker, pictures, sharp) = {
+    let (class, maps, worker, pictures, sharp) = {
         let Some(parts) = PAGE.with_borrow(|page| {
             let page = page.as_ref()?;
             let options = WorkerOptions::new();
@@ -534,6 +528,7 @@ async fn open(link: String) -> Result<(), JsValue> {
             let worker = Worker::new_with_options(&format!("{}decoder.js", page.assets), &options).ok()?;
             Some((
                 page.class.clone().unchecked_into::<Class>(),
+                page.maps.clone(),
                 worker,
                 page.pictures.clone(),
                 page.pace.sharp(stage_size(), ratio(), false),
@@ -549,7 +544,7 @@ async fn open(link: String) -> Result<(), JsValue> {
     canvas.set_width(w);
     canvas.set_height(h);
     find::<Element>("stage").replace_children_with_node_1(&canvas);
-    match class.open(&canvas, MAPS, &link, false, &worker, &pictures).await {
+    match class.open(&canvas, &maps, &link, false, &worker, &pictures).await {
         Ok(view) => {
             let view: View = view.unchecked_into();
             // Nobody is taken to a street or on a ride who hasn't asked for it.
@@ -581,9 +576,18 @@ async fn fetch(url: &str) -> Result<Uint8Array, JsValue> {
     Ok(Uint8Array::new(&JsFuture::from(response.array_buffer()?).await?))
 }
 
-/// Opens the map in index.html. `assets` is the address of this module's folder.
+/// Goes to a link's place.
 #[wasm_bindgen]
-pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
+pub fn go(link: String) {
+    with(|_, view| {
+        view.go(&link);
+    });
+}
+
+/// Opens the map of map.html at a link's place. `assets` is the address of
+/// this module's folder, `maps` that of the map.
+#[wasm_bindgen]
+pub async fn start(class: Class, assets: String, maps: String, link: String) -> Result<(), JsValue> {
     let pictures = Array::new();
     let loads = PICTURES.map(|name| {
         let url = format!("{assets}{name}.webp");
@@ -595,6 +599,7 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
     PAGE.set(Some(Page {
         class,
         assets,
+        maps,
         pictures,
         view: None,
         held: BTreeSet::new(),
@@ -621,7 +626,7 @@ pub async fn start(class: Class, assets: String) -> Result<(), JsValue> {
     pointers();
     keys();
     buttons();
-    open(linked().unwrap_or_else(|| START.into())).await
+    open(link).await
 }
 
 fn pointers() {
@@ -688,6 +693,10 @@ fn pointers() {
         on(&stage, kind, |e: PointerEvent| with(|p, view| p.lift(view, &e)));
     }
     on(&stage, "wheel", |e: WheelEvent| {
+        // In the middle of a page the wheel scrolls on. A pinch still zooms.
+        if !whole() && !e.ctrl_key() {
+            return;
+        }
         with(|p, view| {
             e.prevent_default();
             if p.fingers.is_empty() {
@@ -737,7 +746,7 @@ fn keys() {
     on(&window(), "keydown", |e: KeyboardEvent| {
         let target = e.target().and_then(|t| t.dyn_into::<Element>().ok());
         let within = |what: &str| target.as_ref().is_some_and(|t| t.closest(what).ok().flatten().is_some());
-        if e.ctrl_key() || e.meta_key() || e.alt_key() || within("input,select") {
+        if !whole() || e.ctrl_key() || e.meta_key() || e.alt_key() || within("input,select") {
             return;
         }
         let code = e.code();
@@ -804,15 +813,15 @@ fn buttons() {
     on(&find::<EventTarget>("light"), "change", |_: Event| {
         with(|_, view| view.set_light(&find::<HtmlSelectElement>("light").value()));
     });
-    on(&find::<EventTarget>("places"), "change", |_: Event| {
-        let list: HtmlSelectElement = find("places");
-        more(false);
-        with(|_, view| {
-            view.go(&list.value());
+    for id in ["places", "objects"] {
+        on(&find::<EventTarget>(id), "change", move |_: Event| {
+            let list: HtmlSelectElement = find(id);
+            more(false);
+            go(list.value());
+            // So that the same place can be picked again.
+            list.set_selected_index(0);
         });
-        // So that the same place can be picked again.
-        list.set_selected_index(0);
-    });
+    }
     on(&find::<EventTarget>("go"), "submit", |e: Event| {
         e.prevent_default();
         with(|p, view| {
@@ -833,13 +842,6 @@ fn buttons() {
             let copied = address.href().map(|link| window().navigator().clipboard().write_text(&link));
             p.mention(if copied.is_ok() { "Link copied" } else { "The address bar has the link" });
         });
-    });
-    on(&window(), "hashchange", |_: Event| {
-        if let Some(place) = linked() {
-            with(|_, view| {
-                view.go(&place);
-            });
-        }
     });
     on(&window(), "resize", |_: Event| with(|p, view| p.resize(view)));
     on(&window(), "focus", |_: Event| wake());

@@ -1,0 +1,23 @@
+[package]
+name = "object-page"
+description = "The list of the map's objects: finding them, and turning one in the hand"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+map-package = { path = "../map-package" }
+js-sys = "0.3"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AddEventListenerOptions", "console", "Document", "DomRect", "Element", "Event", "EventTarget", "History", "HtmlCanvasElement",
+    "HtmlDialogElement", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "KeyboardEvent", "Location",
+    "MediaQueryList", "MouseEvent", "Node", "NodeList", "PointerEvent", "Response", "WebGl2RenderingContext", "WebGlBuffer",
+    "WebGlProgram", "WebGlShader", "WebGlUniformLocation", "WebGlVertexArrayObject", "WheelEvent", "Window",
+] }

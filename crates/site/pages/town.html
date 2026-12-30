@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}} in 3D – many.town</title>
+<meta name="description" content="{{about}}">
+<meta property="og:title" content="{{name}} in 3D">
+<meta property="og:description" content="{{about}}">
+<link rel="icon" href="../icon.svg">
+<link rel="stylesheet" href="{{assets}}index.css">
+</head>
+<body class="town exploring" data-maps="{{maps}}" data-wasm="{{wasm}}" data-start="{{start}}">
+<!-- The same page is at {{id}}.many.town, so links to other pages say the whole address. -->
+<header>
+  <a class="sign" href="https://many.town/" title="many.town">{{name}}</a>
+</header>
+<h1 class="unseen">{{name}} in 3D</h1>
+{{map}}
+<noscript><p>{{about}} The map needs JavaScript.</p></noscript>
+</body>
+</html>

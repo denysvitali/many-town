@@ -2,7 +2,6 @@
 #
 #   plan    discover towns/**/*.toml, fetch and check each package, blend all
 #           packages and plan regions (many-town plan)
-#   objects put the list of 3D objects in the `maps` release, for the site
 #   build   compile map-builder
 #   region  one job per region (or part of one)
 #   publish join them and move the `maps` release
@@ -98,7 +97,6 @@ jobs:
           done < extracts.txt > md5.txt
           jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' md5.txt > md5.json
           $many plan pkgs geofabrik.json md5.json world > /dev/null
-          $many catalogue pkgs towns.json objects
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
@@ -120,11 +118,6 @@ jobs:
           name: world
           path: world
           retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: objects
-          path: objects
-          retention-days: 5
 
   build:
     if: github.event_name != 'pull_request'
@@ -143,26 +136,6 @@ jobs:
             target/release/map-builder
             target/release/maps-release.sh
           retention-days: 5
-
-  # What the site lists. It needs no map, so it doesn't wait for one.
-  objects:
-    needs: plan
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: objects
-          path: objects
-      - run: |
-          tar -C objects -cf objects.tar .
-          gh release upload maps objects.tar --clobber
 
   region:
     needs: [plan, build]

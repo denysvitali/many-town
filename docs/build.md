@@ -99,7 +99,8 @@ Also build a synthetic town as a permanent test: the same building from five aut
 
 - **many.town:** ~~what this is in one sentence, a button that copies the prompt~~ (done, on GitHub Pages, live over fsdviz's base map), and a globe with a pin for each town.
 - ~~`many.town/join.md` serves the prompt as plain text, `llms.txt` points agents to it. Both are generated from `PROMPT.md`, never copied by hand.~~ Done.
-- **A page for each town**, such as `many.town/zurich`: the 3D view, its authors with links to their projects, sources, and how much is measured or invented.
+- **A page for each town**, such as `many.town/zurich/`: ~~the 3D view with its objects~~ (done), its authors with links to their projects, sources, and how much is measured or invented.
+- ~~**The objects**, `many.town/objects/`: each to turn around, with its place, author, licence and model.~~ Done.
 - **Inspect:** click a building to see who made it, how it is known, and what else was offered.
 - Pull request, check, review, publish. An author can see why something was refused, in words their agent can act on.
 - **Removal:** drop a package when its file is deleted, and hide it when its repository has been gone for seven days, so that a hiccup at GitHub doesn't erase a town. Act on a rights complaint at once, and delete the objects from the releases too.

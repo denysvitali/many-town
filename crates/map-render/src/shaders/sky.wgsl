@@ -37,7 +37,7 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
     let d = normalize(in.ray);
     let ground = land(d);
     if (ground.w > 0.0) { return finished(ground.rgb, d * ground.w); }
-    if (frame.host.z > 1.5) { discard; }
+    host_cut(frame.host.z > 1.5);
     // Air fills more of a view along the horizon than one overhead.
     let clouds = sky(d, 0.0);
     let share = smoothstep(-0.01, 0.105, d.y) * (1.0 - 0.72 * exp(-6.0 * max(0.0, d.y)));

@@ -213,7 +213,7 @@ fn solid(in: ModelOut) -> vec3f {
 @fragment
 fn fs_model(in: ModelOut) -> @location(0) vec4f {
     dithered(in.clip);
-    if (in_the_way(in.rel, in.clip.xy)) { discard; }
+    host_cut(in_the_way(in.rel, in.clip.xy));
     return finished(solid(in), in.rel);
 }
 

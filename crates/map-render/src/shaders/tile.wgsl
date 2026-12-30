@@ -198,7 +198,7 @@ fn threads(q: vec2f, width: f32) -> vec2f {
 fn fs_translucent(in: TileOut) -> @location(0) vec4f {
     dithered(in.clip);
     let n = upright(in);
-    if (opened(in.rel, 0.35 * frame.sight.w) > grainy(in.clip.xy) || driven_through(in.rel)) { discard; }
+    host_cut(opened(in.rel, 0.35 * frame.sight.w) > grainy(in.clip.xy) || driven_through(in.rel));
     let view = normalize(in.rel);
     let facing = abs(dot(n, view));
     if (in.kind.z == CASCADE) {
@@ -543,7 +543,7 @@ fn vs_lawn(@location(0) root: vec4f, @builtin(vertex_index) index: u32) -> Blade
 @fragment
 fn fs_lawn(in: Blade) -> @location(0) vec4f {
     dithered(in.clip);
-    if (in_the_way(in.rel, in.clip.xy)) { discard; }
+    host_cut(in_the_way(in.rel, in.clip.xy));
     across = vec2f(0.019, 0.0);
     down = vec2f(0.0, 0.019);
     let albedo = grass(in.uv, 0.019) * in.tint;
@@ -889,7 +889,7 @@ fn embossed(n: vec3f, rel: vec3f) -> vec3f {
 fn fs_ground(in: TileOut) -> @location(0) vec4f {
     dithered(in.clip);
     let foot = footprint(in.rel);
-    if (frame.cut.x > 0.0 && opened(in.rel, 0.001) > grainy(in.clip.xy)) { discard; }
+    host_cut(frame.cut.x > 0.0 && opened(in.rel, 0.001) > grainy(in.clip.xy));
     let n = upright(in);
     across = dpdx(in.site.xz);
     down = dpdy(in.site.xz);
@@ -1067,7 +1067,7 @@ fn fs_built(in: TileOut) -> @location(0) vec4f {
     dithered(in.clip);
     let foot = footprint(in.rel);
     // A wall along the road stays: only what stands right in the line goes.
-    if (opened(in.rel, 0.35 * frame.sight.w) > grainy(in.clip.xy) || driven_through(in.rel)) { discard; }
+    host_cut(opened(in.rel, 0.35 * frame.sight.w) > grainy(in.clip.xy) || driven_through(in.rel));
     let n = upright(in);
     let p = in.site;
     let plane = surface_uv(p, n);

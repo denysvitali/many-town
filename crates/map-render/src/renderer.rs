@@ -92,6 +92,7 @@ pub struct Segment {
 
 /// Boxes on the GPU.
 struct Trim {
+    sectors: Vec<Sector>,
     buffer: Buffer,
     origin: Vec3,
     step: f32,
@@ -171,9 +172,13 @@ struct TrimUniform {
     step: [f32; 4],
 }
 
-/// Boxes to draw: which tile's, whether with those close to the viewer besides
-/// its roofs', and where their uniform is.
-type Shown = (TileId, bool, u32);
+/// The tile's trim uniform and skipped runs for this pass.
+struct Shown {
+    id: TileId,
+    slot: u32,
+    crown: u64,
+    close: Option<u64>,
+}
 
 /// What a pass draws: tiles with the place of their uniform, models, boxes.
 #[derive(Default)]
@@ -231,7 +236,7 @@ pub struct MapRenderer {
     format: TextureFormat,
     samples: u32,
     depth: Depth,
-    /// Who draws into the same picture.
+    /// Who draws into the same picture. Use [`Self::within`] for a host.
     pub host: Option<Host>,
     pub quality: Quality,
     /// Set it before a frame. The picture needs no pass after this one.
@@ -259,6 +264,8 @@ pub struct MapRenderer {
     slot_group: BindGroup,
     models: (Buffer, Buffer, Vec<[Part; LODS]>),
     copies: Buffer,
+    // Keep the CPU staging allocations between frames.
+    staging: (Vec<u8>, Vec<Instance>),
     lists: Lists,
     cube: [Buffer; 2],
     shadow: Shadow,
@@ -267,7 +274,7 @@ pub struct MapRenderer {
     stripes: Option<(Pose, Trim)>,
     /// What the picture shows that is being made.
     main: Draws,
-    /// Tiles came or went since the shadows were drawn.
+    /// All lighting needs a refresh, e.g. the sun moved.
     stale: bool,
     /// Those of the last picture.
     drawn: Vec<TileId>,
@@ -347,6 +354,14 @@ struct Shadow {
 }
 
 impl Shadow {
+    fn invalidate(&mut self, tile: &GpuTile, cascades: &mut [Option<Cascade>], lit: Vec3) {
+        for (i, square) in cascades.iter_mut().enumerate() {
+            let sun = if i == COVER { Vec3::Y } else { lit };
+            if square.is_some_and(|c| tile.casts_into(c, sun)) { *square = None; }
+        }
+        if self.nearby.is_some_and(|v| tile.nearby(&v.pose)) { self.nearby = None; }
+    }
+
     fn contacts(&mut self, view: &View, shadowed: bool) -> (bool, Mat4, [f32; 4]) {
         // The sun and sky look down. Neither sees under a sill, a ledge or
         // a balcony. Keep the depth of nearby solid surfaces seen from the
@@ -424,6 +439,7 @@ impl Trim {
     fn new(device: &Device, queue: &Queue, like: &Slabs, solid: &[Slab], bars: &[Slab]) -> Option<Self> {
         let bytes: Vec<u8> = [solid, bars].into_iter().flat_map(|s| bytemuck::cast_slice(s).iter().copied()).collect();
         (!bytes.is_empty()).then(|| Self {
+            sectors: sectors::trims(like.step, solid, bars),
             buffer: filled(device, queue, "trims", &bytes, BufferUsages::VERTEX), origin: like.origin, step: like.step, solid: solid.len() as u32, all: (solid.len() + bars.len()) as u32,
         })
     }
@@ -485,6 +501,14 @@ impl GpuTile {
         })
     }
 
+    // Use the same bounds as draw planning. Copies can stand outside the
+    // mesh, or even be the only thing in a tile.
+    fn casts_into(&self, square: Cascade, sun: Vec3) -> bool {
+        let frustum = Frustum::new(square.light(sun));
+        self.opaque > 0 && frustum.hull(&self.hull.map(|p| square.pose.relative(p)))
+            || self.copies.as_ref().is_some_and(|c| c.visible_transform(&square.pose, &frustum).is_some())
+    }
+
     fn nearby(&self, eye: &Pose) -> bool {
         let p = self.hull.map(|v| eye.relative(v));
         let lo = p.into_iter().reduce(Vec3::min).unwrap();
@@ -505,9 +529,9 @@ impl GpuTile {
 }
 
 impl MapRenderer {
-    /// `samples` is 1 or 4. The device needs [`crate::limits`].
+    /// Standalone map without host cutaways. `samples` is 1 or 4. The device needs [`crate::limits`].
     pub fn new(device: &Device, queue: &Queue, format: TextureFormat, samples: u32, pictures: &Pictures) -> Self {
-        let mut renderer = Self::within(device, queue, format, samples, Depth::Reversed, pictures.iter().enumerate().map(|(i, p)| Ready::new(i, p)));
+        let mut renderer = Self::create(device, queue, format, samples, Depth::Reversed, false, pictures.iter().enumerate().map(|(i, p)| Ready::new(i, p)));
         // Hosts draw their own scene into the pass and finish it themselves.
         renderer.post = Some(Post::new(device, format));
         renderer
@@ -515,7 +539,11 @@ impl MapRenderer {
 
     /// For [`Self::draw`] in a pass whose depth grows like this.
     pub fn within(device: &Device, queue: &Queue, format: TextureFormat, samples: u32, depth: Depth, pictures: impl Iterator<Item = Ready>) -> Self {
-        let pipelines = Pipelines::new(device, format, samples, depth);
+        Self::create(device, queue, format, samples, depth, true, pictures)
+    }
+
+    fn create(device: &Device, queue: &Queue, format: TextureFormat, samples: u32, depth: Depth, hosted: bool, pictures: impl Iterator<Item = Ready>) -> Self {
+        let pipelines = Pipelines::new(device, format, samples, depth, hosted);
         let textures = Textures::new(device, queue, pictures);
         let tiled = device.create_sampler(&SamplerDescriptor {
             label: Some("tiled"),
@@ -569,7 +597,7 @@ impl MapRenderer {
             #[cfg(feature = "inspector")]
             lines: (vec![], filled(device, queue, "lines", &[0; 32], BufferUsages::VERTEX)),
             device: device.clone(), queue: queue.clone(), format, samples, depth, host: None, quality, light: Light::DAY, lit: Vec3::ZERO, pipelines, tiles: HashMap::new(), coming: None, passes, slots, slot_group,
-            lists: Lists::default(), cascades: [None; CASCADES + 1], stale: true, drawn: vec![], anchor: None, stats: Cell::default(), settled: false, exposure: (1., None),
+            staging: Default::default(), lists: Lists::default(), cascades: [None; CASCADES + 1], stale: true, drawn: vec![], anchor: None, stats: Cell::default(), settled: false, exposure: (1., None),
         }
     }
 
@@ -699,8 +727,11 @@ impl MapRenderer {
             #[cfg(feature = "inspector")]
             edges,
         });
+        // A replacement can change geometry without changing selection.
+        if self.drawn.binary_search(&tile.id).is_ok() {
+            (self.stale, self.lamps.stale) = (true, true);
+        }
         self.count(|s| s.gpu_bytes = s.gpu_bytes + bytes - old.map_or(0, |t| t.bytes));
-        (self.stale, self.lamps.stale) = (true, true);
         Some(bytes)
     }
 
@@ -709,7 +740,9 @@ impl MapRenderer {
         self.coming.take_if(|c| c.0 == id);
         if let Some(tile) = self.tiles.remove(&id) {
             self.count(|s| s.gpu_bytes -= tile.bytes);
-            (self.stale, self.lamps.stale) = (true, true);
+            if self.drawn.binary_search(&id).is_ok() {
+                self.shadow.invalidate(&tile, &mut self.cascades, self.lit);
+            }
         }
     }
 
@@ -843,8 +876,7 @@ impl MapRenderer {
     /// The first half of [`Self::render`]: shadows, and what to draw.
     pub fn prepare(&mut self, encoder: &mut CommandEncoder, view: &View, tiles: &[TileId]) {
         self.count(|s| *s = Stats { gpu_bytes: s.gpu_bytes, ..Default::default() });
-        let tiles = self.visible(tiles);
-        let hidden = hidden(&tiles);
+        let (tiles, hidden) = self.visible(tiles);
         let hides = |id: &TileId| hidden.get(id).copied().unwrap_or(0);
         let anchor = match self.anchor {
             Some(a) if a.origin.distance(view.pose.origin) < LEASH => a,
@@ -924,8 +956,9 @@ impl MapRenderer {
         self.queue.write_buffer(&self.passes[0].uniform, 0, bytemuck::bytes_of(&frame));
 
         // Everything each pass draws, then one write each for tiles and copies.
-        let mut uniforms: Vec<u8> = vec![];
-        let mut copies: Vec<Instance> = vec![];
+        let (mut uniforms, mut copies) = std::mem::take(&mut self.staging);
+        uniforms.clear();
+        copies.clear();
         let fine = self.quality.models;
         let mut plan = |this: &mut Self, pose: &Pose, clip: Mat4, scale: Scale, reach: Option<[f32; 2]>| {
             let frustum = Frustum::new(clip);
@@ -954,7 +987,15 @@ impl MapRenderer {
                 let to = f.pose.to(pose);
                 let seen = |reach: f32| reach > 0. && f.walls.centre.distance(eye) - f.walls.radius < reach && frustum.sphere(to.transform_point3(f.walls.centre), f.walls.radius);
                 if !seen(reach[0]) { continue; }
-                if let Some(c) = f.crown.as_ref().or(f.close.as_ref()) { trims.push((*id, f.close.is_some() && seen(reach[1]), slot(bytemuck::bytes_of(&c.uniform(&f.pose, pose))))); }
+                let Some(c) = f.crown.as_ref().or(f.close.as_ref()) else { continue };
+                let uniform = c.uniform(&f.pose, pose);
+                let local = Frustum::new(clip * uniform.place);
+                let skip = |t: &Trim| sectors::culled(&t.sectors, &local, 0);
+                trims.push(Shown {
+                    id: *id, slot: slot(bytemuck::bytes_of(&uniform)),
+                    crown: f.crown.as_ref().map_or(0, skip),
+                    close: f.close.as_ref().filter(|_| seen(reach[1])).map(skip),
+                });
             }
             let mut batches = vec![];
             for (model, lods) in this.lists.lists.iter().enumerate() {
@@ -1008,9 +1049,13 @@ impl MapRenderer {
         if !uniforms.is_empty() { self.queue.write_buffer(&self.slots, 0, &uniforms); }
         let bytes: &[u8] = bytemuck::cast_slice(&copies);
         if bytes.len() as u64 > self.copies.size() {
-            self.copies = filled(&self.device, &self.queue, "copies", &vec![0; bytes.len() * 3 / 2 / 4 * 4], BufferUsages::VERTEX);
+            self.copies = self.device.create_buffer(&BufferDescriptor {
+                label: Some("copies"), size: (bytes.len() as u64 * 3 / 2).next_multiple_of(4),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
         }
         if !bytes.is_empty() { self.queue.write_buffer(&self.copies, 0, bytes); }
+        self.staging = (uniforms, copies);
 
         let mut stats = self.stats.get();
         if !casts.is_empty() {
@@ -1069,7 +1114,7 @@ impl MapRenderer {
             pass.set_index_buffer(tile.indices.slice(..), IndexFormat::Uint32);
             sectors::ranges(&tile.sectors, *culled, 0..tile.opaque, |r| stats.draw(pass, r, 0..1));
         }
-        let trims = draws.trims.iter().filter(|(_, close, _)| eye.is_none() || *close);
+        let trims = draws.trims.iter().filter(|s| eye.is_none() || s.close.is_some());
         self.trims(pass, trims, stats, if eye.is_some() { &pipelines.trim_depth } else { &pipelines.trim_shadow }, false);
     }
 
@@ -1216,19 +1261,33 @@ impl MapRenderer {
         if self.tufts > 0 { self.queue.write_buffer(&self.lawn, 0, bytemuck::cast_slice(&roots)); }
     }
 
-    fn visible(&mut self, tiles: &[TileId]) -> Vec<TileId> {
+    fn visible(&mut self, tiles: &[TileId]) -> (Vec<TileId>, HashMap<TileId, u16>) {
         let tiles: Vec<TileId> = tiles.iter().copied().filter(|t| self.tiles.contains_key(t)).collect();
         // In any order: that by distance changes all the time.
         let mut all = tiles.clone();
         all.sort_unstable();
-        if self.drawn != all { (self.stale, self.lamps.stale, self.drawn) = (true, true, all); }
-        tiles
+        let after = hidden(&all);
+        if self.drawn != all {
+            // Streaming at the horizon needn't redraw the street's lighting.
+            // A change of coverage also changes the mesh of a retained parent.
+            let before = hidden(&self.drawn);
+            let removed = self.drawn.iter().filter(|id| all.binary_search(id).is_err());
+            let changed = all.iter().filter(|id| self.drawn.binary_search(id).is_err() || before.get(id) != after.get(id));
+            for id in removed.chain(changed) {
+                if let Some(tile) = self.tiles.get(id) { self.shadow.invalidate(tile, &mut self.cascades, self.lit); }
+            }
+            self.drawn = all;
+            self.shadow.reflected = None;
+            self.planted = None;
+            self.exposure.1 = None;
+            self.lamps.stale = true;
+        }
+        (tiles, after)
     }
 
     /// For a still, finish both jobs a moving view spreads over frames.
     pub fn settle(&mut self, view: &View, tiles: &[TileId]) {
-        let tiles = self.visible(tiles);
-        let hidden = hidden(&tiles);
+        let (tiles, hidden) = self.visible(tiles);
         loop {
             self.approach(view, &tiles, &hidden);
             if self.settled() { break; }
@@ -1292,14 +1351,14 @@ impl MapRenderer {
         pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, self.cube[0].slice(..));
         pass.set_index_buffer(self.cube[1].slice(..), IndexFormat::Uint16);
-        for (id, close, slot) in shown {
-            let Some(f) = self.tiles.get(id).and_then(|t| t.fronts.as_ref()) else { continue };
-            pass.set_bind_group(2, &self.slot_group, &[*slot]);
-            for t in [f.crown.as_ref(), f.close.as_ref().filter(|_| *close)].into_iter().flatten() {
+        for s in shown {
+            let Some(f) = self.tiles.get(&s.id).and_then(|t| t.fronts.as_ref()) else { continue };
+            pass.set_bind_group(2, &self.slot_group, &[s.slot]);
+            for (t, skip) in [f.crown.as_ref().map(|t| (t, s.crown)), f.close.as_ref().zip(s.close)].into_iter().flatten() {
                 pass.set_vertex_buffer(1, t.buffer.slice(..));
-                if t.solid > 0 { stats.draw(pass, 0..30, 0..t.solid); }
+                sectors::ranges(&t.sectors, skip, 0..t.solid, |r| stats.draw(pass, 0..30, r));
                 // Bars are too thin to show their ends, or a shadow.
-                if bars && t.all > t.solid { stats.draw(pass, 0..18, t.solid..t.all); }
+                if bars { sectors::ranges(&t.sectors, skip, t.solid..t.all, |r| stats.draw(pass, 0..18, r)); }
             }
         }
     }
@@ -1383,6 +1442,31 @@ impl Stats {
 mod tests {
     use super::*;
 
+    fn streaming_shadows(r: &mut MapRenderer) {
+        let near = TileId::containing(0.8, 0.15, 16);
+        let far = TileId { x: near.x + 20, ..near };
+        let (lat, lon) = near.at(0.5, 0.5);
+        let view = View::toward(Pose::new(lat, lon, 4.), -Vec3::Z, 1.2, [100, 100], 4.);
+        let tree = mesh::Copy { at: [32768, 32768, 0], yaw: 0, height: 9000, width: 6500, crown: 0 };
+        let tile = |id| Packed::new(id, 0, vec![], &[(map_format::proto::Model::TreeBroadleaf, vec![tree])]);
+        let mut encoder = r.device.create_command_encoder(&Default::default());
+        r.prepare(&mut encoder, &view, &[]);
+        assert_eq!(r.stats().shadows, 3);
+        r.upload(&tile(far)).unwrap();
+        r.prepare(&mut encoder, &view, &[far]);
+        assert_eq!(r.stats().shadows, 0);
+        r.upload(&tile(near)).unwrap();
+        r.prepare(&mut encoder, &view, &[near, far]);
+        assert_eq!(r.stats().shadows, 3);
+        r.free(far);
+        r.prepare(&mut encoder, &view, &[near]);
+        assert_eq!(r.stats().shadows, 0);
+        r.free(near);
+        r.prepare(&mut encoder, &view, &[]);
+        assert_eq!(r.stats().shadows, 3);
+        r.queue.submit([encoder.finish()]);
+    }
+
     /// Validates every shader, layout and call without a GPU.
     #[test]
     fn draws_on_a_device_of_webgl2s_limits() {
@@ -1404,6 +1488,7 @@ mod tests {
             assert_eq!(r.stats().gpu_bytes, 0);
             assert!(r.stats().draws > 20 && r.stats().shadows == 3, "{:?}", r.stats());
             let high = (r.shadow.bytes, r.stats().draws);
+            streaming_shadows(&mut r);
             r.quality = Quality::BALANCED;
             r.warm();
             assert_eq!(r.stats().shadows, 3);

@@ -110,6 +110,11 @@ impl Copies {
         Some(out)
     }
 
+    pub(crate) fn visible_transform(&self, pose: &Pose, frustum: &Frustum) -> Option<glam::Mat4> {
+        let to = self.pose.to(pose);
+        frustum.sphere(to.transform_point3(self.centre), self.radius).then_some(to)
+    }
+
     pub fn bytes(&self) -> u64 {
         (self.all.len() * size_of::<Instance>()) as u64
     }
@@ -248,8 +253,7 @@ impl Lists {
 
     /// Not those in the `hidden` sixteenths, a bit for each [`Site::part`].
     pub fn add(&mut self, tile: &Copies, pose: &Pose, frustum: &Frustum, scale: Scale, hidden: u16) {
-        let to = tile.pose.to(pose);
-        if !frustum.sphere(to.transform_point3(tile.centre), tile.radius) { return; }
+        let Some(to) = tile.visible_transform(pose, frustum) else { return };
         for (model, chunk) in tile.chunks.iter().filter(|c| hidden >> c.1.part & 1 == 0) {
             let centre = to.transform_point3(chunk.centre);
             if !frustum.sphere(centre, chunk.radius) { continue; }
@@ -265,6 +269,9 @@ impl Lists {
                 let size = (copy.turn >> 16).max(copy.width & 0xffff) as f32 * 1e-3;
                 let seen = pixels(size, foot.length().max(0.1));
                 let Some(lod) = PIXELS.iter().position(|p| seen >= *p) else { continue };
+                // A chunk can span a whole street. Keep a generous margin for
+                // crowns, turned models and the minimum size of a distant lens.
+                if !frustum.sphere(foot, size * 2. + 2.) { continue; }
                 self.lists[form(*model, (copy.width & 0xffff) as f32 * 1e-3, copy.width >> 16)][lod].push(Instance { foot: foot.to_array(), ..*copy });
             }
         }
@@ -287,6 +294,19 @@ mod tests {
         let sky = |i: usize| copies.all[i].turn & 255;
         assert!((2..=3).contains(&sky(0)));
         assert_eq!([sky(1), sky(2)], [0; 2]);
+    }
+
+    #[test]
+    fn culls_individual_trees_in_a_chunk_crossing_the_camera() {
+        let site = Site::new(TileId::containing(0.8, 0.15, 16), 0.);
+        let tree = |y| Copy { at: [32768, y, 0], height: 9000, width: 6500, yaw: 0, crown: 0 };
+        let tile = Copies::new(&site, &[(Model::TreeBroadleaf, vec![tree(10000), tree(33000), tree(55000)])]).unwrap();
+        assert_eq!(tile.chunks.len(), 1);
+        let view = View::toward(site.pose, -Vec3::Z, 1., [800, 600], 2.);
+        let mut lists = Lists::default();
+        lists.add(&tile, &site.pose, &Frustum::new(view.clip()), Scale::Eye(view.focal()), 0);
+        // Keep the crown just behind the eye, drop the one far behind it.
+        assert_eq!(lists.lists.iter().flatten().map(Vec::len).sum::<usize>(), 2);
     }
 
     #[test]

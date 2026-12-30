@@ -3,6 +3,7 @@
 //! Keep translucent surfaces in their original drawing order.
 use crate::batch::Site;
 use crate::pack::{Vertex, DEEP, WEST};
+use crate::trim::Slab;
 use crate::view::Frustum;
 use glam::Vec3;
 use std::ops::Range;
@@ -101,6 +102,32 @@ pub(crate) fn partition(site: &Site, vertices: &[Vertex], indices: &mut [u32], l
     out
 }
 
+/// Trims are already in spatial order by street block. Bound consecutive
+/// instances without changing the draw order or splitting a small buffer.
+/// Leave half of the 64 bits for each of the two ranges.
+pub(crate) fn trims(step: f32, solid: &[Slab], bars: &[Slab]) -> Vec<Sector> {
+    let mut out = vec![];
+    for (mut start, slabs) in [(0, solid), (solid.len() as u32, bars)] {
+        if slabs.len() < 256 { continue; }
+        for group in slabs.chunks(slabs.len().div_ceil(32).max(256)) {
+            let mut lo = Vec3::splat(f32::MAX);
+            let mut hi = Vec3::splat(f32::MIN);
+            for slab in group {
+                let at = Vec3::from(slab.at.map(f32::from)) * step;
+                // Half the diagonal covers any yaw and slope, plus the
+                // fractional step in the colour byte (vs_trim).
+                let radius = Vec3::from(slab.size.map(f32::from)).length() * 0.0005 + step + 0.01;
+                lo = lo.min(at - radius);
+                hi = hi.max(at + radius);
+            }
+            let end = start + group.len() as u32;
+            out.push(Sector { start, end, centre: lo.midpoint(hi).to_array(), half: ((hi - lo) * 0.5).to_array(), hide: 0 });
+            start = end;
+        }
+    }
+    out
+}
+
 pub(crate) fn valid(sectors: &[Sector], opaque: u32) -> bool {
     sectors.len() <= 48 && sectors.iter().all(|s| s.start < s.end && s.end <= opaque && s.start.is_multiple_of(3) && s.end.is_multiple_of(3))
         && sectors.windows(2).all(|w| w[0].end <= w[1].start)
@@ -134,6 +161,21 @@ mod tests {
     use super::*;
     use glam::Mat4;
     use map_format::geo::TileId;
+
+    #[test]
+    fn trim_runs_keep_overlapping_boxes_and_separate_railings() {
+        let slab = |x| Slab { at: [x, 0, 0], size: [3000, 100, 200], yaw: 0, slope: 0, rgb: [0; 4] };
+        let solid = [vec![slab(2); 256], vec![slab(5); 256]].concat();
+        let mut bars = vec![slab(-8); 9000];
+        bars[0] = slab(0);
+        let sectors = trims(1., &solid, &bars);
+        assert!(sectors.len() <= 64);
+        let skip = culled(&sectors, &Frustum::new(Mat4::IDENTITY), 0);
+        let mut kept = vec![];
+        ranges(&sectors, skip, 0..512, |r| kept.push(r));
+        ranges(&sectors, skip, 512..9512, |r| kept.push(r));
+        assert_eq!(kept, [0..256, 512..794]);
+    }
 
     #[test]
     fn a_building_extending_beyond_its_owner_is_hidden_only_with_its_owner() {

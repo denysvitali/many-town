@@ -340,7 +340,7 @@ fn facade(in: FacadeOut) -> Look {
 fn fs_facade(in: FacadeOut) -> @location(0) vec4f {
     dithered(in.clip);
     let look = facade(in);
-    if (in_the_way(in.rel, in.clip.xy) || driven_through(in.rel)) { discard; }
+    host_cut(in_the_way(in.rel, in.clip.xy) || driven_through(in.rel));
     let contact = 1.0 - 0.63 * exp(-max(0.0, in.at.y) * 5.0) - 0.35 * exp(-max(0.0, in.floors.w - in.at.y) * 4.0);
     return finished(lit(look.albedo, look.normal, in.rel, contact) + look.mirror * look.shine + look.glow, in.rel);
 }

@@ -89,17 +89,29 @@ const MODULES: &[(&str, &[&str])] = &[
     ("inspect", &[COMMON, TILE_WGSL, INSPECT_WGSL]),
 ];
 
+// Even an unreachable discard can disable early depth writes. Only hosts
+// need to cut holes in opaque surfaces to show their car.
+fn source(parts: &[&str], hosted: bool) -> String {
+    let mut code = parts.concat();
+    code.push_str(if hosted {
+        "\nfn host_cut(hide: bool) { if (hide) { discard; } }\n"
+    } else {
+        "\nfn host_cut(hide: bool) {}\n"
+    });
+    code
+}
+
 #[allow(clippy::disallowed_methods)] // the one place
-fn compile(device: &Device, name: &str) -> ShaderModule {
+fn compile(device: &Device, name: &str, hosted: bool) -> ShaderModule {
     let (label, parts) = MODULES.iter().find(|m| m.0 == name).expect("a module in MODULES");
-    device.create_shader_module(ShaderModuleDescriptor { label: Some(label), source: ShaderSource::Wgsl(parts.concat().into()) })
+    device.create_shader_module(ShaderModuleDescriptor { label: Some(label), source: ShaderSource::Wgsl(source(parts, hosted).into()) })
 }
 
 /// Chrome compiles them from there.
 #[test]
 fn hands_its_shaders_to_chrome() {
     let Some(dir) = std::env::var_os("FSDVIZ_SHADERS") else { return };
-    for (name, parts) in MODULES { std::fs::write(std::path::Path::new(&dir).join(format!("map {name}.wgsl")), parts.concat()).unwrap(); }
+    for (name, parts) in MODULES { std::fs::write(std::path::Path::new(&dir).join(format!("map {name}.wgsl")), source(parts, true)).unwrap(); }
 }
 
 fn layout(device: &Device, label: &str, entries: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
@@ -138,7 +150,7 @@ fn surface(device: &Device, l: Look, topology: PrimitiveTopology, write: bool, b
 }
 
 pub(super) fn post(device: &Device, format: TextureFormat, bloom: TextureFormat) -> ([BindGroupLayout; 2], [RenderPipeline; 4]) {
-    let module = compile(device, "post");
+    let module = compile(device, "post", false);
     let texture = BindingType::Texture {
         sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D2, multisampled: false,
     };
@@ -165,7 +177,7 @@ pub(super) fn post(device: &Device, format: TextureFormat, bloom: TextureFormat)
 }
 
 impl Pipelines {
-    pub fn new(device: &Device, format: TextureFormat, samples: u32, depth: Depth) -> Self {
+    pub fn new(device: &Device, format: TextureFormat, samples: u32, depth: Depth, hosted: bool) -> Self {
         let uniform = |has_dynamic_offset| BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset, min_binding_size: None };
         let picture = |sample_type| BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false };
         let filtered = picture(TextureSampleType::Float { filterable: true });
@@ -206,7 +218,7 @@ impl Pipelines {
         debug_assert!(entries.iter().chain(&light).chain(&faces).filter(|e| matches!(e.1, BindingType::Texture { .. })).count() <= 16);
         let designs = layout(device, "designs", &faces);
         let tile = layout(device, "tile", &[(ShaderStages::VERTEX_FRAGMENT, uniform(true))]);
-        let module = |name| compile(device, name);
+        let module = |name| compile(device, name, hosted);
         let filter = module("filter");
         let sky_module = module("sky");
         let tile_module = module("tile");

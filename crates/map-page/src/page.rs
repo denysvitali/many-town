@@ -126,6 +126,7 @@ struct Page {
     gesture: Option<Gesture>,
     moved: bool,
     drag: Option<Point>,
+    touch: bool,
     pan: bool,
     /// The second tap still lies on the map and zooms about where it is.
     zoom: Option<Point>,
@@ -261,13 +262,35 @@ impl Page {
         // The same for the whole drag, even across sloping ground.
         self.pan = right || (touch && !view.status().riding() && view.whereabouts()[2] >= STREET);
         self.drag = Some(from);
+        self.touch = touch;
     }
 
     fn flush(&mut self, view: &View) {
-        let [(_, a), (_, b)] = self.fingers[..] else { return };
+        // Apply the latest positions once per picture, including the last
+        // movement before a finger joins or leaves the gesture.
         if !std::mem::take(&mut self.moved) {
             return;
         }
+        if let ([(_, to)], Some(from)) = (&self.fingers[..], self.drag) {
+            let to = *to;
+            let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+            if let Some(about) = self.zoom {
+                let [x, y] = on_screen(about);
+                // Down is closer, as on other maps. 90 pixels double it.
+                view.pinch(x, y, x, y, (dy / 130.0).exp(), 0.0);
+            } else if self.pan {
+                let ([x, y], [u, v]) = (on_screen(from), on_screen(to));
+                view.pinch(x, y, u, v, 1.0, 0.0);
+            } else {
+                let [w, h] = stage_size();
+                // A thumb has little way to go: most of a quarter turn for a phone's width.
+                let scale = if self.touch { 2.6 / w.max(h) } else { 1.05 / h };
+                view.look(-dx * scale, dy * scale);
+            }
+            self.drag = Some(to);
+            return;
+        }
+        let [(_, a), (_, b)] = self.fingers[..] else { return };
         match self.gesture.as_mut().and_then(|g| g.step([a, b])) {
             Some(Change::Tilt(down)) => view.look(0.0, down * 1.8 / stage_size()[1]),
             Some(Change::Pinch { from, to, spread, turn }) => {
@@ -607,6 +630,7 @@ pub async fn start(class: Class, assets: String, maps: String, link: String) -> 
         gesture: None,
         moved: false,
         drag: None,
+        touch: false,
         pan: false,
         zoom: None,
         stick: [0.0; 2],
@@ -643,6 +667,7 @@ fn pointers() {
             }
             target.set_pointer_capture(e.pointer_id()).ok();
             let at = place(&e);
+            p.flush(view);
             p.fingers.push((e.pointer_id(), at));
             if let [(_, a), (_, b)] = p.fingers[..] {
                 (p.pressed, p.tapped, p.drag, p.zoom) = (None, None, None, None);
@@ -658,35 +683,20 @@ fn pointers() {
         });
     });
     on(&stage, "pointermove", |e: PointerEvent| {
-        with(|p, view| {
-            let to = place(&e);
+        PAGE.with_borrow_mut(|page| {
+            let Some(p) = page else { return };
             let Some(finger) = p.fingers.iter_mut().find(|(id, _)| *id == e.pointer_id()) else { return };
+            let to = place(&e);
             finger.1 = to;
-            if p.gesture.is_some() {
-                p.moved = true;
-                return;
+            if let Some(from) = p.drag {
+                // A resting thumb shouldn't nudge the map.
+                if p.pressed.is_some() && p.touch && (to[0] - from[0]).hypot(to[1] - from[1]) < 5.0 {
+                    return;
+                }
+                p.pressed = None;
             }
-            let Some(from) = p.drag else { return };
-            let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
-            // A resting thumb shouldn't nudge the map.
-            if p.pressed.is_some() && e.pointer_type() == "touch" && dx.hypot(dy) < 5.0 {
-                return;
-            }
-            p.pressed = None;
-            if let Some(about) = p.zoom {
-                let [x, y] = on_screen(about);
-                // Down is closer, as on other maps. 90 pixels double it.
-                view.pinch(x, y, x, y, (dy / 130.0).exp(), 0.0);
-            } else if p.pan {
-                let ([x, y], [u, v]) = (on_screen(from), on_screen(to));
-                view.pinch(x, y, u, v, 1.0, 0.0);
-            } else {
-                let [w, h] = stage_size();
-                // A thumb has little way to go: most of a quarter turn for a phone's width.
-                let scale = if e.pointer_type() == "touch" { 2.6 / w.max(h) } else { 1.05 / h };
-                view.look(-dx * scale, dy * scale);
-            }
-            p.drag = Some(to);
+            p.moved = true;
+            wake();
         });
     });
     for kind in ["pointerup", "pointercancel", "lostpointercapture"] {

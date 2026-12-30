@@ -39,8 +39,11 @@ section { padding:56px 0; }
 main { position:relative; z-index:1; pointer-events:none; }
 main > * > * { pointer-events:auto; }
 /* The flat overview remains available until the globe is ready. */
-#world { background:#0c1929; color:white; padding:110px max(5vw,(100vw - 1240px)/2) 42px; pointer-events:auto; }
-#world h1 { max-width:none; font-size:clamp(36px,4.2vw,58px); margin-bottom:14px; }
+.hero,#world { background:#0c1929; color:white; padding-inline:max(5vw,(100vw - 1240px)/2); pointer-events:auto; }
+.hero { padding-block:110px 14px; }
+.hero h1 { max-width:none; font-size:clamp(36px,4.2vw,58px); margin:0; }
+.hero .actions,#world > h2 { display:none; }
+#world { padding-block:0 42px; scroll-margin-top:180px; }
 #world > p { color:#c9d6e7; }
 .atlas { display:grid; grid-template-columns:minmax(0,1fr) minmax(285px,26%); gap:18px; margin-top:28px; }
 .earth { aspect-ratio:1.77; width:100%; position:relative; align-self:center; background:#050d1b; overflow:hidden; border-radius:14px; }
@@ -86,12 +89,27 @@ main > * > * { pointer-events:auto; }
 .key span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:9px; background:#63f4cb; }
 .key a,.picker-head a,#message a { color:inherit; pointer-events:auto; }
 @media (max-width:850px) {
-  #world { padding:98px 20px 28px; }
+  /* Reveal the same Zürich render used behind the live viewer. */
+  .hero { min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; justify-content:flex-end;
+    padding:100px 20px max(42px,env(safe-area-inset-bottom));
+    background:linear-gradient(#07142033,transparent 28%,#07142022 46%,#071420e6 92%); }
+  .hero h1 { font-size:clamp(36px,10vw,54px); max-width:12em; text-shadow:0 2px 14px #07142099; }
+  body:not(.exploring) #credits { position:absolute; z-index:2; top:100dvh; bottom:auto; transform:translateY(-100%); }
+  .hero .actions { display:flex; gap:10px; margin-top:24px; }
+  .hero .button { background:#fff; color:var(--sign); border-color:#fff; padding-inline:15px; font-size:clamp(15px,4.5vw,18px); }
+  .hero .button + .button { background:#101b2880; border-color:#ffffffa6; color:#fff; }
+  #world { padding:36px 20px 28px; scroll-margin-top:0; }
+  #world > h2 { display:block; margin-bottom:10px; }
   .atlas { grid-template-columns:1fr; gap:14px; margin-top:18px; }
   .directory { height:335px; padding:14px; }
   .earth { aspect-ratio:1.2; max-height:450px; }
   .ready .globe-tools { right:7px; bottom:7px; }
   .pin { width:34px; height:34px; font-size:16px; }
+}
+@media (max-width:850px) and (max-height:500px) {
+  .hero { padding-block:88px 30px; background:linear-gradient(15deg,#071420ee,#07142099 50%,transparent 80%); }
+  .hero h1 { font-size:clamp(30px,10vh,44px); max-width:16em; }
+  .hero .actions { margin-top:14px; }
 }
 .sheet { background:var(--ground); pointer-events:auto; }
 .sheet > * { width:min(1180px,100% - 40px); margin-inline:auto; }

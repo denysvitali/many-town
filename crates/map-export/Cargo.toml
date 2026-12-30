@@ -1,0 +1,25 @@
+[package]
+name = "map-export"
+description = "Exports areas of the many.town map to glTF 2.0 (GLB), 3D Tiles 1.1 and GeoParquet 1.1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "many-town-export"
+path = "src/main.rs"
+
+[dependencies]
+glam.workspace = true
+map-format.workspace = true
+map-runtime = { workspace = true, features = ["net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zstd = "0.13"
+
+[dev-dependencies]
+map-format = { workspace = true, features = ["write"] }
+map-package = { path = "../map-package" }
+map-runtime = { workspace = true, features = ["fixture"] }

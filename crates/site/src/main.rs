@@ -22,7 +22,8 @@ fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
     let pages = root.join("crates/site/pages");
     let read = |name: &str| fs::read_to_string(pages.join(name));
-    let prompt = prompt(&fs::read_to_string(root.join("PROMPT.md"))?)?;
+    let join_prompt = prompt(&fs::read_to_string(root.join("PROMPT.md"))?)?;
+    let use_prompt = prompt(&fs::read_to_string(root.join("USE.md"))?)?;
     let assets = root.join("target/site");
     empty(&assets)?;
 
@@ -75,7 +76,7 @@ fn main() -> Result<()> {
         ("towns", places.iter().map(|p| p.entry(&objects)).collect()),
         ("few", few),
         ("options", options(&places, &objects)),
-        ("prompt", escape(&prompt)),
+        ("prompt", escape(&join_prompt)),
     ];
     let start = &places.first().ok_or("places.json is empty")?.start;
     fs::write(dist.join("index.html"), page("index.html", "", start, &home)?)?;
@@ -108,7 +109,8 @@ fn main() -> Result<()> {
     ];
     fs::create_dir(dist.join("objects"))?;
     fs::write(dist.join("objects/index.html"), page("objects.html", "../", start, &list)?)?;
-    fs::write(dist.join("join.md"), &prompt)?;
+    fs::write(dist.join("join.md"), &join_prompt)?;
+    fs::write(dist.join("use.md"), &use_prompt)?;
     fs::write(dist.join("llms.txt"), LLMS)?;
     for name in ["icon.svg", "overpass.woff2"] {
         fs::copy(pages.join(name), dist.join(name))?;
@@ -126,9 +128,10 @@ many people rebuilt with their own AI agents.
 To bring the project you are working in to the map, follow join.md. It is written for you. Only your user can state \
 authorship, licence and consent, and nothing may be published before they agree.
 
-- [join.md](join.md): the prompt, with the package format
+- [join.md](join.md): the prompt to contribute a project's buildings, with the package format
+- [use.md](use.md): the prompt to bring an area of the map into any 3D project (glTF, 3D Tiles 1.1, GeoParquet, Three.js materials)
 - [objects](objects/): every object on the map, with its place, licence and a link to its model as GLB
-- [Source](https://github.com/denysvitali/many-town): the checker, the plan and the design
+- [Source](https://github.com/denysvitali/many-town): the checker, the exporter, the plan and the design
 ";
 
 /// What authors paste: PROMPT.md below its first line.
@@ -231,6 +234,13 @@ mod tests {
         assert!(prompt.starts_with("# Bring this project's real places"), "{}", &prompt[..80]);
         // It is read far from this repository.
         assert!(!prompt.contains("](docs/") && !prompt.contains("](../"));
+    }
+
+    #[test]
+    fn the_use_prompt_starts_below_the_line() {
+        let use_prompt = prompt(include_str!("../../../USE.md")).unwrap();
+        assert!(use_prompt.starts_with("# Bring an area of many.town"), "{}", &use_prompt[..80]);
+        assert!(!use_prompt.contains("](docs/") && !use_prompt.contains("](../"));
     }
 
     #[test]

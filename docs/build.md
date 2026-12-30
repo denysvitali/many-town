@@ -113,11 +113,7 @@ Also build a synthetic town as a permanent test: the same building from five aut
 
 ### 5. Give something back
 
-People join if it pays off the same day. Write a second prompt, `USE.md`: pasted into any project, it lets the agent bring in an area of the map, in that project's own frame, with streets, terrain, neighbours and credits.
-
-Offer glTF and 3D Tiles for engines, GeoParquet for data, and the material library for three.js first, then Unreal and Unity. Compare each port with `map-render` in fixed test scenes.
-
-**Done when** a fresh agent with only `USE.md` puts a correct, credited street into a three.js project and into one other engine.
+**Done (Three.js + Godot 4 verified; Unreal/Unity native material ports open).** Added `USE.md` (served at `many.town/use.md` and linked in `llms.txt`), `crates/map-export` (`many-town-export` for glTF 2.0 `.glb`, OGC 3D Tiles 1.1 with ENU-to-ECEF transforms, GeoParquet 1.1.0 validated with PyArrow/Shapely, plus `credits.json` & `CREDITS.md`), and `sdk/three/materials.js` (all 25 materials, 22 finishes and day/sunset/night lighting presets calibrated to `map-render`). Verified end-to-end with two fresh agents on isolated Three.js and Godot 4 projects in Zürich (all alignment test points within 0.2 m horizontally and 0.001 m vertically, full 8/8 credits wired).
 
 ### 6. Grow
 

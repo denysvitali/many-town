@@ -986,6 +986,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "map-export"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "map-format",
+ "map-package",
+ "map-runtime",
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
 name = "map-format"
 version = "0.1.0"
 dependencies = [

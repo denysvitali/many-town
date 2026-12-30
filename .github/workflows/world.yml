@@ -131,6 +131,8 @@ jobs:
         with:
           path: .maps/osm
           key: osm-${{ needs.plan.outputs.extracts }}
+          # They change every day, but not all at once.
+          restore-keys: osm-
       - env:
           EXTRACTS: ${{ needs.plan.outputs.extracts }}
         run: |

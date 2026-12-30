@@ -29,6 +29,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt -p map-export -p map-package -p map-page -p object-page -p site -- --check
       - run: bash .github/world-sources.test.sh
+      - run: bash scripts/maps-release.test.sh
       - run: cargo test --locked --workspace
       - run: node --test worker/worker.test.mjs sdk/three/materials.test.mjs examples/skate/skate.test.mjs
 

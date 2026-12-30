@@ -118,7 +118,46 @@ publish() {
   fi
 }
 
+# merge replaces a whole region on seeing its first part. Only hand it
+# regions with every planned artifact, each uploaded after validation.
+merge() {
+  local job region file complete=true
+  local -a stores=()
+  local -A missing=()
+  jq -er '.[]' <<< "$JOBS" > jobs
+  while read -r job; do
+    region=${job%@*}
+    if [[ ! -s in/region-${job//\//-of-}.tar ]]; then
+      echo "::warning::Missing $job. Leaving $region unchanged."
+      missing[$region]=1
+      complete=false
+    fi
+  done < jobs
+  while read -r job; do
+    region=${job%@*}
+    if [[ -n ${missing[$region]:-} ]]; then continue; fi
+    file=in/region-${job//\//-of-}
+    mkdir "$file"
+    tar -C "$file" -xf "$file.tar"
+    rm "$file.tar"
+    stores+=("$file/maps")
+  done < jobs
+  if (( ! ${#stores[@]} )); then echo "::error::No complete regions"; exit 1; fi
+
+  # Immutable objects and atomically replaced channels make hard links safe.
+  if [[ -f maps/channels/rolling.pb ]]; then cp -al maps previous; fi
+  ./map-builder merge "${stores[@]}" --store maps | tee -a "$GITHUB_STEP_SUMMARY"
+  if [[ -d previous ]]; then
+    ./map-builder diff previous --store maps | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+    rm -r previous
+  fi
+  ./map-builder prune 2 --store maps
+  ./map-builder validate --store maps
+  echo "complete=$complete" >> "$GITHUB_OUTPUT"
+}
+
 case "${1:-}" in
+  merge) merge ;;
   restore) restore ;;
   publish) publish ;;
   *) exit 2 ;;

@@ -33,6 +33,38 @@ fn height(road: &Road, p: P) -> f64 {
 }
 
 #[test]
+fn named_motorway_spans_cross_the_channel_between_dry_banks() {
+    let mut place = Place::new(flat);
+    let road = "highway=motorway lanes=2 oneway=yes";
+    place.area("natural=water water=lake", &[[-10., -60.], [0., -60.], [10., 60.], [0., 60.]]);
+    for sign in [-1., 1.] {
+        let y = sign * 6.;
+        let x = sign * 20.;
+        place.way(road, &[[-3. * x, y], [-x, y]])
+            .way(&format!("{road} bridge:name=Melide"), &[[-x, y], [2., y], [x, y]])
+            .way(road, &[[x, y], [3. * x, y]]);
+    }
+    let (roads, _) = place.build();
+    assert_eq!(roads.decks.len(), 2);
+    for y in [-6., 6.] {
+        let p = P::new(0., y);
+        assert!(!roads.asphalt.contains(p));
+        assert!(roads.decks.iter().any(|d| d.structure == Structure::Bridge && d.layer == 1 && d.asphalt.contains(p)));
+        assert!(roads.asphalt.contains(P::new(30., y)));
+    }
+}
+
+#[test]
+fn a_bridge_name_alone_cannot_lift_a_road() {
+    let mut place = Place::new(flat);
+    place.area("natural=water", &[[-5., -20.], [5., -20.], [5., 20.], [-5., 20.]]);
+    for (y, tags) in [(0., "bridge=no"), (12., "ford=yes"), (32., ""), (-12., "layer=0")] {
+        place.way(&format!("highway=primary bridge:name=Dam {tags}"), &[[-20., y], [20., y]]);
+    }
+    assert!(place.build().0.decks.is_empty());
+}
+
+#[test]
 fn a_toll_roof_is_not_an_underground_road() {
     for (roof, barrier, tags, expected) in [
         (true, "toll_booth", "", Structure::Ground),

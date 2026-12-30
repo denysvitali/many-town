@@ -209,6 +209,19 @@ fn under_toll_roof(inputs: &Inputs, line: &[(u64, P)]) -> bool {
     })
 }
 
+/// A short named span may lack the bridge flag (both carriageways at
+/// Melide). Require a channel between dry approaches so the rest of
+/// a named causeway stays on the ground.
+fn crosses_water(inputs: &Inputs, nodes: &[(u64, P)]) -> bool {
+    let line: Vec<_> = nodes.iter().map(|n| n.1).collect();
+    let Some((middle, _)) = geom::at(&line, geom::length(&line) / 2.) else { return false };
+    inputs.features.iter().any(|f| {
+        let Geometry::Area(area) = &f.geometry else { return false };
+        f.is("natural", "water") && !f.is("covered", "yes") && !f.is("intermittent", "yes")
+            && area.contains(middle) && !area.contains(line[0]) && !area.contains(line[line.len() - 1])
+    })
+}
+
 fn ways(inputs: &Inputs) -> Vec<Cut> {
     let indoor = garages::indoor(inputs);
     let mut underground = HashSet::new();
@@ -233,6 +246,11 @@ fn ways(inputs: &Inputs) -> Vec<Cut> {
         let middle = nodes[nodes.len() / 2].1;
         let local = || nodes.windows(2).map(|w| w[0].1.distance(w[1].1)).sum::<f64>() <= WHOLE * inputs.frame.metre(middle);
         let mut structure = tags::structure(&f.tags);
+        if structure == Structure::Ground && f.tag("bridge:name").is_some_and(|name| !name.trim().is_empty())
+            && ["bridge", "tunnel", "ford", "layer"].iter().all(|key| f.tag(key).is_none())
+            && local() && crosses_water(inputs, &nodes) {
+            structure = Structure::Bridge;
+        }
         // Most building passages are at grade. A junction continuing a
         // tunnel on the same explicit negative layer stays below the street.
         if structure == Structure::Ground && f.is("tunnel", "building_passage") && local()

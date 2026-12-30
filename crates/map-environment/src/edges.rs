@@ -13,6 +13,8 @@ const DROP: f64 = 0.8;
 const STEP: f64 = 0.45;
 /// From the edge to a railing's posts.
 const INSET: f64 = 0.22;
+const COPING_INSET: f64 = 0.2;
+const COPING_WIDTH: f64 = 0.44;
 const PLANKS: u32 = 0x8b7a67;
 
 /// Lifts the ground just off a shore to the height of its bank: the grid is
@@ -270,7 +272,10 @@ fn shore(site: &Site, f: &Feature, ring: &[P], openings: &Openings, props: &mut 
         let drop = site.ground.at(m + land * 0.3) - level;
         if drop < STEP || site.keep.within(m, 0.5) || site.built(m + land * 0.4, 0.3, 2.) { return None; }
         let gap = paving(site, m, land)?;
-        let rail = if openings.at(m) { Rail::Open } else if drop < DROP || site.asphalt.within(m + land * INSET, 0.15) || openings.fences.nearest(m, 3.).is_some() { Rail::No } else { Rail::Yes };
+        // An unmarked crossing can still be ground asphalt. Keep the
+        // whole coping off it, including the ends of a skew panel.
+        if [m, a, b].into_iter().any(|p| site.asphalt.within(p + land * COPING_INSET, COPING_WIDTH / 2.)) { return None; }
+        let rail = if openings.at(m) { Rail::Open } else if drop < DROP || openings.fences.nearest(m, 3.).is_some() { Rail::No } else { Rail::Yes };
         Some((land, gap, rail))
     }).collect();
     let n = panels.len();
@@ -283,7 +288,7 @@ fn shore(site: &Site, f: &Feature, ring: &[P], openings: &Openings, props: &mut 
         let on = match rail(i) {
             Rail::Open => false,
             Rail::Yes => rail(i + 1) == Rail::Yes || rail(i + n - 1) == Rail::Yes,
-            Rail::No => rail(i + 1) == Rail::Yes && rail(i + n - 1) == Rail::Yes && !site.asphalt.within((a + b) / 2. + land * INSET, 0.15),
+            Rail::No => rail(i + 1) == Rail::Yes && rail(i + n - 1) == Rail::Yes,
         };
         let m = (a + b) / 2. + land * INSET;
         if !on || !site.owns_near(m) { continue; }
@@ -301,8 +306,8 @@ fn shore(site: &Site, f: &Feature, ring: &[P], openings: &Openings, props: &mut 
         let left = land.dot((line[1] - line[0]).perp()) > 0.;
         i += 1;
         while i < n && seen[i].is_some() && panels[i][0].distance(line[line.len() - 1]) < 0.01 { line.push(panels[i][1]); i += 1; }
-        let line = offset(&line, if left { 0.2 } else { -0.2 });
-        if line.len() > 1 { barriers.push(Barrier { id: f.id, material: Material::Concrete, line, height: 0.15, thickness: 0.44, tops: vec![] }); }
+        let line = offset(&line, if left { COPING_INSET } else { -COPING_INSET });
+        if line.len() > 1 { barriers.push(Barrier { id: f.id, material: Material::Concrete, line, height: 0.15, thickness: COPING_WIDTH, tops: vec![] }); }
     }
 }
 

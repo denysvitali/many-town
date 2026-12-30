@@ -386,6 +386,14 @@ fn a_promenade_ends_in_a_quay_with_a_railing() {
     let [fixed, floating] = &env.platforms[..] else { panic!("{:?}", env.platforms) };
     assert!((fixed.top - 401.6).abs() < 0.1 && (floating.top - 400.45).abs() < 0.1);
     assert!(env.barriers.iter().any(|b| b.height < 0.2 && map_core::geom::length(&b.line) > 190.));
+
+    // Where the shore crosses a road, even the low stone edging must stop.
+    let crossing = vec![(5, P::new(-45., 20.)), (6, P::new(-55., -20.))];
+    add(&mut inputs, 5, &[("highway", "primary")], Geometry::Line(crossing));
+    let (roads, env) = build_town(&inputs, 100.);
+    let kerbs: Vec<_> = env.barriers.iter().filter(|b| b.height < 0.2).collect();
+    assert!(kerbs.len() >= 2);
+    assert!(kerbs.iter().all(|b| roads.asphalt.buffer(b.thickness / 2.).clip(&b.line, true).is_empty()));
 }
 
 #[test]
@@ -748,6 +756,31 @@ fn station(rise: f64) -> Inputs {
     }
     add(&mut inputs, 200, &[("railway", "platform"), ("public_transport", "platform")], area(-60., 3., 90., 4.));
     inputs
+}
+
+#[test]
+fn a_channel_beside_a_road_bridge_does_not_break_the_tracks() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    inputs.terrain.heights.fill(400.);
+    add(&mut inputs, 1, &[("natural", "water")], area(-6., -60., 12., 120.));
+    let line = |id, y| Geometry::Line(vec![(id, P::new(-40., y)), (id + 1, P::new(25., y))]);
+    add(&mut inputs, 2, &[("highway", "motorway"), ("bridge:name", "Melide")], Geometry::Line(vec![(10, P::new(-20., 0.)), (11, P::new(20., 0.))]));
+    for (id, y) in [(3, 12.), (4, 16.), (5, 35.)] {
+        add(&mut inputs, id, &[("railway", "rail")], line(10 * id, y));
+    }
+    add(&mut inputs, 6, &[("railway", "rail"), ("bridge", "no")], line(60, -12.));
+    let (roads, mut ground) = map_roads::build(&inputs);
+    let env = build(&inputs, &roads, &mut ground);
+    let on = |material, p| env.platforms.iter().any(|s| s.material == material && s.polygon.contains(p));
+    for y in [12., 16.] {
+        for x in [-6., 0., 6.] {
+            assert!(on(Material::Ballast, P::new(x, y)));
+            assert!(on(Material::Rail, P::new(x, y + 0.7175)));
+        }
+        assert!(!on(Material::Ballast, P::new(-30., y)));
+    }
+    for y in [-12., 35.] { assert!(!on(Material::Ballast, P::new(0., y))); }
 }
 
 #[test]

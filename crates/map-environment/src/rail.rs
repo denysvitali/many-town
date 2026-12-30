@@ -65,6 +65,36 @@ fn bank(site: &Site, end: P, out: P, metre: f64) -> f64 {
     (heights[1] + heights[2]) / 2.
 }
 
+/// A short channel can cut through the ballast beside a road bridge
+/// even where the railway has no bridge tags. Span only the wet part,
+/// landing far enough back to sample the dry bank on each side.
+fn channel<'a>(site: &Site, f: &'a Feature) -> Option<Track<'a>> {
+    let line: Vec<_> = line_of(f)?.iter().map(|n| n.1).collect();
+    let m = site.inputs.frame.metre(line[0]);
+    let length = geom::length(&line);
+    if !(16. * m..(MARGIN - 20.) * m).contains(&length) { return None; }
+    let n = (length / (2. * m)).ceil() as usize;
+    let step = length / n as f64;
+    let wet = |i: usize| geom::at(&line, i as f64 * step).is_some_and(|(p, _)| site.wet.contains(p));
+    let first = (0..=n).find(|&i| wet(i))?;
+    let last = (first..=n).rfind(|&i| wet(i))?;
+    if first < 4 || last + 4 > n || !(2..=20).contains(&(last - first)) || !(first..=last).all(wet) { return None; }
+    let (middle, along) = geom::at(&line, (first + last) as f64 * step / 2.)?;
+    if !site.roads.decks.iter().any(|d| {
+        if d.structure != Structure::Bridge { return false; }
+        let (station, distance) = geom::project(&d.line, middle);
+        distance < 25. * m && geom::at(&d.line, station).is_some_and(|(_, dir)| along.dot(dir).abs() > 0.9)
+    }) { return None; }
+    let start = (first - 4) as f64 * step;
+    let end = (last + 4) as f64 * step;
+    let (a, u) = geom::at(&line, start)?;
+    let (b, v) = geom::at(&line, end)?;
+    let ends = [bank(site, a, -u, m), bank(site, b, v, m)].map(|h| h + 0.04);
+    if (ends[0] - ends[1]).abs() > (end - start) * 0.05 { return None; }
+    let line = geom::slice(&line, start, end);
+    Some(Track { ways: vec![(f, line.clone())], line, ends, leads: [None; 2] })
+}
+
 fn tracks<'a>(site: &Site<'a>) -> Vec<Track<'a>> {
     let ways: Vec<_> = site.inputs.features.iter().filter(|f| on_rails(f) && yes(f, "bridge") && !hidden(f)).filter_map(|f| Some((f, line_of(f)?))).collect();
     let mut at: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -106,6 +136,10 @@ fn tracks<'a>(site: &Site<'a>) -> Vec<Track<'a>> {
         };
         let leads = [lead(line[0], line[1], banks[0]), lead(line[last], line[last - 1], banks[1])];
         out.push(Track { ways: parts, line, ends: banks, leads });
+    }
+    if !site.water.is_empty() && site.roads.decks.iter().any(|d| d.structure == Structure::Bridge) {
+        out.extend(site.inputs.features.iter().filter(|f| f.is("railway", "rail") && is_track(f) && f.tag("bridge").is_none())
+            .filter_map(|f| channel(site, f)));
     }
     out
 }

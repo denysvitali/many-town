@@ -80,5 +80,34 @@
         "link": "#45.9523500,8.9630000,311,138,-23"
       }
     ]
+  },
+  {
+    "id": "venezia",
+    "name": "Venezia",
+    "country": "IT",
+    "about": "Venice in 3D. Explore the arcades of Piazza San Marco, the domes of the basilica and the Doge’s Palace on the lagoon.",
+    "start": "#45.4339025,12.3375715,39,66.8,1.1",
+    "scenes": [
+      {
+        "id": "piazza-san-marco",
+        "name": "Piazza San Marco",
+        "link": "#45.4339025,12.3375715,39,66.8,1.1"
+      },
+      {
+        "id": "palazzo-ducale",
+        "name": "Palazzo Ducale",
+        "link": "#45.4328975,12.3398240,19,22.3,-3.5"
+      },
+      {
+        "id": "torre-orologio",
+        "name": "Torre dell’Orologio",
+        "link": "#45.4341662,12.3393232,3.6,334.6,7.9"
+      },
+      {
+        "id": "molo-san-marco",
+        "name": "The waterfront at San Marco",
+        "link": "#45.4330165,12.3416077,66,306.8,-14.5"
+      }
+    ]
   }
 ]

@@ -80,7 +80,11 @@ pub fn build(inputs: &Inputs, roads: &Roads, ground: &Ground, asphalt: &Segments
         near.sort_by(f64::total_cmp);
         let near = (near.len() >= 3).then(|| near[near.len() / 2]);
         let building = describe(inputs, v, near);
-        if matches!(building.usage.as_str(), "parking" | "parking_garage") {
+        // Ground-relative package models need their single footprint for placement.
+        // Their mesh already defines the passages under arcades and through gates.
+        if modelled(&v.tags) {
+            out.push(building);
+        } else if matches!(building.usage.as_str(), "parking" | "parking_garage") {
             let bounds = building.polygon.bounds();
             let gates = passages.iter().filter(|p| overlaps(p.bounds, bounds)).map(|p| (&p.shape, p.clear));
             crate::garages::place(building, roads, ground, blocks, gates, &mut out);
@@ -133,6 +137,13 @@ fn standing(f: &Feature) -> bool {
     (f.tag("building").is_some_and(|b| !GONE.contains(&b)) || tower) && !hidden(f) && layer >= 0
 }
 
+/// A package supplies the entire structure over this ground footprint.
+fn modelled(tags: &Tags) -> bool {
+    tags.get("building").is_some_and(|v| v == "yes")
+        && tags.get("many_town:overlay").is_some_and(|v| v == "1")
+        && tags.contains_key("many_town:id")
+}
+
 /// Footprints without overlaps between a building and its parts.
 fn volumes(inputs: &Inputs) -> Vec<Volume> {
     let half = P::splat(inputs.frame.side / 2. + MARGIN);
@@ -165,7 +176,7 @@ fn volumes(inputs: &Inputs) -> Vec<Volume> {
     for (i, (_, polygons)) in parts.iter().enumerate() { index.area(polygons.iter().flat_map(|p| &p.rings), i as u32); }
     let mut parents: Vec<Option<&Feature>> = vec![None; parts.len()];
     let mut outlines: Vec<_> = outlines.into_values().collect();
-    outlines.sort_by_key(|o| o.0.id);
+    outlines.sort_by_key(|o| (!modelled(&o.0.tags), o.0.id));
     for (f, polygon) in outlines {
         let whole = Shape::union([polygon]);
         let mut inside = vec![];
@@ -176,7 +187,8 @@ fn volumes(inputs: &Inputs) -> Vec<Volume> {
                 inside.push(i as usize);
             }
         }
-        if inside.is_empty() {
+        // A landmark replaces both the outline and its mapped component volumes.
+        if inside.is_empty() || modelled(&f.tags) {
             out.extend(whole.0.into_iter().map(|p| volume(f, f.tags.clone(), p)));
             continue;
         }
@@ -204,6 +216,7 @@ fn volumes(inputs: &Inputs) -> Vec<Volume> {
         }
     }
     for ((f, polygons), parent) in parts.into_iter().zip(parents) {
+        if parent.is_some_and(|p| modelled(&p.tags)) { continue; }
         let mut tags = f.tags.clone();
         // Looks carry over from the building, sizes don't.
         for (key, value) in parent.iter().flat_map(|p| &p.tags) {
@@ -594,6 +607,22 @@ mod tests {
         let (edges, blocks) = (Segments::of(&inputs.frame, &asphalt), Blocks::new(&inputs.frame, &asphalt));
         let ground = Ground::new(&inputs.frame, &inputs.terrain);
         build(&inputs, &Roads { asphalt, ..Default::default() }, &ground, &edges, &blocks, 0., &[]).0
+    }
+
+    #[test]
+    fn modelled_arcade_keeps_its_ground_anchor() {
+        let tags = [("building", "yes"), ("many_town:overlay", "1"), ("many_town:id", "arcade")];
+        let street = Shape::from(Polygon::rectangle([P::new(6., -5.), P::new(12., 20.)]));
+        let b = run(vec![
+            feature(1, &tags, [0., 0., 20., 12.]),
+            feature(2, &[("building:part", "yes")], [0., 0., 10., 12.]),
+            feature(3, &[("building:part", "yes")], [10., 0., 10., 12.]),
+            feature(4, &[("building:part", "yes"), ("min_height", "12")], [3., 2., 8., 8.]),
+        ], street);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].min_height, 0.);
+        assert_eq!(b[0].polygon.area(), 240.);
+        assert_eq!(b[0].id, Id::new(Kind::OsmWay, 1));
     }
 
     #[test]

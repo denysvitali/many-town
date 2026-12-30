@@ -55,6 +55,18 @@ fn named_motorway_spans_cross_the_channel_between_dry_banks() {
 }
 
 #[test]
+fn a_bent_approach_meets_the_whole_bridge_width() {
+    let mut place = Place::new(flat);
+    place.way("highway=motorway lanes=2", &[[-40., -2.], [0., 0.]])
+        .way("highway=motorway lanes=2 bridge=yes", &[[0., 0.], [40., 0.]]);
+    let (roads, _) = place.build();
+    let (end, along) = geom::at(&roads.decks[0].line, 0.).unwrap();
+    for y in [-3., -1.8, 1.8, 3.] {
+        assert!(roads.asphalt.contains(end - along * 0.02 + along.perp() * y), "gap at {y}");
+    }
+}
+
+#[test]
 fn a_bridge_name_alone_cannot_lift_a_road() {
     let mut place = Place::new(flat);
     place.area("natural=water", &[[-5., -20.], [5., -20.], [5., 20.], [-5., 20.]]);

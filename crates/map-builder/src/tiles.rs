@@ -34,6 +34,7 @@ struct Cover {
 struct Banks {
     shore: shore::Banks,
     bridges: solid::Abutments,
+    approaches: Rows,
 }
 
 /// What a surface is made of where it is too steep for that.
@@ -284,7 +285,13 @@ impl<'a> World<'a> {
         let mut gantries = map_environment::toll_gantries(inputs, roads, ground);
         gantries.retain(|span| span.clear(environment));
         solid::Gallery::roofs(&mut galleries, &roads.decks, &mut hoods);
-        let banks = Banks { shore: shore::Banks::surveyed(inputs, roads, &environment.water), bridges: abutments };
+        // A coarse terrain triangle can span the channel under a bridge.
+        // Keep the detailed grade for the cell on the bank at each joint.
+        let reach = ground.step * 4. * std::f64::consts::SQRT_2;
+        let approaches = Rows::new(&Shape::union(roads.decks.iter()
+            .flat_map(|d| solid::paved_ends(d, ground, &roads.asphalt))
+            .map(|(p, _)| Polygon::rectangle([p - reach, p + reach]))));
+        let banks = Banks { approaches, shore: shore::Banks::surveyed(inputs, roads, &environment.water), bridges: abutments };
         let landings = solid::Landing::collect(&around, &surface, |b| !landmarks.replaces(b));
         Self { inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), around, landings, spans: solid::Span::collect(environment) }
     }
@@ -404,7 +411,8 @@ impl<'a> World<'a> {
         }
         for deck in self.roads.decks.iter().filter(|d| d.structure == Structure::Bridge) {
             let out = mesh(&mut meshes, Material::Asphalt);
-            cells(&deck.outline.and(&local.shape()), local.bounds, surface.step(), &mut |piece| out.fan(true, piece, |p| local.at(p, deck.height(p))));
+            let height = solid::deck_height(deck, self.ground, solid::paved_ends(deck, self.ground, &self.roads.asphalt));
+            cells(&deck.outline.and(&local.shape()), local.bounds, surface.step(), &mut |piece| out.fan(true, piece, |p| local.at(p, height(p))));
         }
         self.pools.draw(&mut meshes, &local, self.environment);
         self.landmarks.draw(&mut meshes, &local, &surface, &self.environment.buildings);
@@ -470,7 +478,10 @@ impl<'a> World<'a> {
     // the road itself over its roof. Keep the fitted height at the shared
     // vertices of the road and bank, including tile edges.
     fn surface_height(&self, surface: &Surface, p: P) -> f64 {
-        if surface.stride > 1 && self.shelters.on_grade(p) { self.ground.floor(p) } else { surface.at(p) }
+        if surface.stride == 1 { return surface.at(p); }
+        if self.shelters.on_grade(p) { return self.ground.floor(p); }
+        if self.banks.approaches.contains(p) { return self.ground.at(p); }
+        surface.at(p)
     }
 
     fn cover(&self, meshes: &mut Meshes, local: &Local, surface: &Surface, cover: &Cover, close: bool) {
@@ -1772,6 +1783,34 @@ mod tests {
         let paint = tile.meshes.iter().find(|m| m.kind() == Material::PaintWhite).unwrap();
         assert_eq!(paint.runs.iter().map(|r| r.rgb).collect::<Vec<_>>(), [0, 0x248abc, 0]);
         assert_eq!(world.semantic().paint.iter().map(|p| p.rgb).collect::<Vec<_>>(), [0, 0x248abc, 0]);
+    }
+
+    #[test]
+    fn overview_keeps_the_road_level_across_a_channel() {
+        let town = map_core::fixture::town();
+        let mut ground = Ground::new(&town.frame, &map_core::Terrain::default());
+        // The detailed road sits between two overview rows at water level.
+        let y = 2. * ground.step;
+        for i in 0..ground.heights.len() {
+            ground.heights[i] = if (ground.node(i).y - y).abs() < 1.5 * ground.step { 400. } else { 395. };
+        }
+        let strip = |a, b| Shape::from(Polygon::rectangle([P::new(a, y - 4.), P::new(b, y + 4.)]));
+        let deck = map_core::Deck {
+            structure: Structure::Bridge, layer: 1, line: vec![P::new(40., y), P::new(80., y)],
+            heights: vec![400.; 2], asphalt: strip(40., 80.), outline: strip(40., 80.),
+            roads: vec![], bore: map_core::Bore::STREET,
+        };
+        let roads = Roads { asphalt: strip(10., 40.).or(&strip(80., 110.)), decks: vec![deck], ..Default::default() };
+        let marks = Markings::default();
+        let mut env = Environment::default();
+        let world = World::new(&town, &roads, &ground, &marks, &mut env);
+        let faces = decoded(&world.overview(), town.frame.bounds(town.frame.tile));
+        for x in [39.5, 40.5, 79.5, 80.5] {
+            for dy in [-3., 0., 3.] {
+                let p = P::new(x, y + dy);
+                assert!(faces.iter().any(|(m, t)| *m == Material::Asphalt && hit(p.extend(399.9), p.extend(400.1), *t)), "{p}");
+            }
+        }
     }
 
     #[test]

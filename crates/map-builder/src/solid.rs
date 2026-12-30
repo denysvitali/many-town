@@ -941,6 +941,28 @@ fn shared_median(roads: &Roads, deck: &Deck, other: &Deck, middle: P, along: P) 
     id < neighbour && along.dot(a).abs() > 0.93 && a.dot(b) < -0.93
 }
 
+pub fn paved_ends(deck: &Deck, ground: &map_core::Ground, approach: &Shape) -> Vec<(P, P)> {
+    // Meet the bank at the very same vertices as its terrain grid. Only
+    // match ends with a paved continuation on this level.
+    if deck.structure == Structure::Bridge {
+        [0., length(&deck.line)].into_iter().filter_map(|s| {
+            let (p, along) = geom::at(&deck.line, s)?;
+            let inward = if s == 0. { along } else { -along };
+            (approach.contains(p - inward * 0.25) && (ground.at(p) - deck.height(p)).abs() < 0.75).then_some((p, inward))
+        }).collect()
+    } else { vec![] }
+}
+
+pub fn deck_height<'a>(deck: &'a Deck, ground: &'a map_core::Ground, ends: Vec<(P, P)>) -> impl Fn(P) -> f64 + 'a {
+    move |p: P| {
+        let h = deck.height(p);
+        // A skew joint can leave extra vertices within one rounded
+        // overview grid increment of the end. Match those to the bank too.
+        if ends.iter().any(|&(end, inward)| (p - end).dot(inward).abs() < 0.30)
+            && (ground.at(p) - h).abs() < 0.75 { ground.at(p) } else { h }
+    }
+}
+
 pub fn deck(meshes: &mut Meshes, local: &Local, surface: &Surface, deck: &Deck, (open, gallery): (&Shape, &Gallery), roads: &Roads, (approach, rails): (&Shape, &[[P; 2]])) -> Pavement {
     let mut pavement = Pavement::default();
     let decks = &roads.decks;
@@ -958,20 +980,7 @@ pub fn deck(meshes: &mut Meshes, local: &Local, surface: &Surface, deck: &Deck, 
         if !joint.is_empty() { asphalt = asphalt.or(&joint); }
     }
     let step = surface.step();
-    // Meet the bank at the very same vertices as its terrain grid. Only
-    // match ends with a paved continuation on this level.
-    let ends: Vec<_> = if deck.structure == Structure::Bridge {
-        [0., length(&deck.line)].into_iter().filter_map(|s| {
-            let (p, along) = geom::at(&deck.line, s)?;
-            let inward = if s == 0. { along } else { -along };
-            (approach.contains(p - inward * 0.25) && (surface.at(p) - deck.height(p)).abs() < 0.75).then_some((p, inward))
-        }).collect()
-    } else { vec![] };
-    let height = |p: P| {
-        let h = deck.height(p);
-        if ends.iter().any(|&(end, inward)| (p - end).dot(inward).abs() < 0.01)
-            && (surface.at(p) - h).abs() < 0.75 { surface.at(p) } else { h }
-    };
+    let height = deck_height(deck, surface.ground, paved_ends(deck, surface.ground, approach));
     let flat = |out: &mut Builder, shape: &Shape, raise: f64, up: bool| {
         out.edge();
         cells(shape, local.rim, step, &mut |piece| {
@@ -983,7 +992,7 @@ pub fn deck(meshes: &mut Meshes, local: &Local, surface: &Surface, deck: &Deck, 
     road.edge();
     cells(&asphalt, local.rim, step, &mut |piece| {
         let points = [piece[0], piece[1], piece[2]];
-        let levels = points.map(height);
+        let levels = points.map(&height);
         road.fan(true, piece, |p| local.at(p, height(p)));
         if deck.structure == Structure::Bridge { pavement.0.push((points, levels)); }
     });

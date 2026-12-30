@@ -538,6 +538,11 @@ fn junction(net: &Network, edges: &[[f64; 2]], arms: &[Arm], circles: &Circuits,
         let m = net.frame.metre(node);
         let straight = (gap - PI).abs() < 0.3;
         if abutment && !straight { return; }
+        // Even equal-width approaches need the wedge between their
+        // square ends. A taper only covers a change of width.
+        if abutment && gap > PI {
+            out.asphalt.extend(cap_gap(&b.2, &a.2, half[0].min(half[1])));
+        }
         let mut filled = false;
         // Between circulating arms this is a bend. Looking for the return
         // of a side street can take us all the way across a small island.

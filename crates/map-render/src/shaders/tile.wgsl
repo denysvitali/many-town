@@ -482,7 +482,7 @@ fn meadow(p: vec2f, foot: f32) -> f32 {
     return 0.75 * patches(q, 71.0, foot) + 0.6 * patches(p, 23.0, foot) + 0.45 * patches(r, 9.1, foot) + 0.35 * patches(q, 3.7, foot);
 }
 
-fn grass(p: vec2f, foot: f32) -> vec3f {
+fn grass(p: vec2f, foot: f32, broad: f32) -> vec3f {
     // Mix two scales of real blades and clover. Only use both within a
     // few metres, where the surface can resolve the smallest leaves.
     let turn = mat2x2f(0.8, 0.6, -0.6, 0.8);
@@ -493,7 +493,7 @@ fn grass(p: vec2f, foot: f32) -> vec3f {
         let local = smoothstep(-0.33, 0.34, patches(q, 0.67, foot));
         photo = mix(photo, small, local * (1.0 - smoothstep(0.025, 0.065, foot)));
     }
-    let dry = smoothstep(0.018, 0.91, meadow(p, foot) + 0.55 * patches(q, 1.3, foot) + 0.32 * patches(p, 0.31, foot));
+    let dry = smoothstep(0.018, 0.91, broad + 0.55 * patches(q, 1.3, foot) + 0.32 * patches(p, 0.31, foot));
     let shade = 1.0 + 0.43 * patches(q, 8.2, foot) + 0.26 * patches(p, 0.54, foot);
     relief = luma(photo) * 0.56;
     let blade = mix(vec3f(luma(photo)), photo, 0.66);
@@ -546,7 +546,7 @@ fn fs_lawn(in: Blade) -> @location(0) vec4f {
     host_cut(in_the_way(in.rel, in.clip.xy));
     across = vec2f(0.019, 0.0);
     down = vec2f(0.0, 0.019);
-    let albedo = grass(in.uv, 0.019) * in.tint;
+    let albedo = grass(in.uv, 0.019, meadow(in.uv, 0.019)) * in.tint;
     let n = in.normal;
     let up = vec3f(0.0, 1.0, 0.0);
     return finished(surface_light(albedo, up, n, in.rel, 1.0, 0.0), in.rel);
@@ -783,7 +783,6 @@ fn woodland(in: TileOut, foot: f32) -> vec3f {
 fn ground_albedo(in: TileOut, foot: f32) -> vec3f {
     let p = in.site.xz;
     switch in.kind.x {
-        case ASPHALT: { return asphalt(in, foot) * select(vec3f(1.0), in.rgb / 0.12, in.kind.y != 0u); }
         case PAVING: { return paving(in, foot); }
         case KERB: {
             // Blocks of a metre, each a little different.
@@ -796,7 +795,6 @@ fn ground_albedo(in: TileOut, foot: f32) -> vec3f {
             let stone = 0.67 + 1.5 * detail + 0.34 * hash(vec2f(floor(along), 3.0));
             return tint(in, vec3f(0.41, 0.383, 0.343)) * stain * stone * (1.0 - 0.67 * joint);
         }
-        case GRASS: { return grass(p, foot) * select(vec3f(1.0), in.rgb / 0.14, in.kind.y != 0u); }
         case WOODLAND: { return woodland(in, foot); }
         case FARMLAND: {
             let field = patches(p, 90.0, foot);
@@ -839,27 +837,17 @@ fn ground_albedo(in: TileOut, foot: f32) -> vec3f {
             }
             return vec3f(0.115, 0.235, 0.085) * (1.0 + 0.10 * sign(sin(p.x * 0.9)) * (1.0 - smoothstep(1.0, 3.0, foot)) + 0.25 * speckle(p, 0.04, foot));
         }
-        default: {
-            let broad = meadow(p, foot);
-            let fine = 1.0 + 0.22 * patches(p, 0.5, foot) + 0.4 * speckle(p, 0.04, foot);
-            if (in.kind.y != 0u) { return distant(in, p, foot) * fine; }
-            // Unclassified margins and verges. Let the ground show through
-            // the sparser blades, especially in the drier patches.
-            let soil = mix(vec3f(0.095, 0.091, 0.054), vec3f(0.196, 0.146, 0.084), saturate(0.47 + broad));
-            let bare = smoothstep(-0.23, 0.68, broad + 0.8 * patches(p, 0.41, foot));
-            return mix(grass(p, foot), soil * fine, 0.18 + 0.48 * bare);
-        }
+        default: { return grass(p, foot, meadow(p, foot)) * select(vec3f(1.0), in.rgb / 0.14, in.kind.y != 0u); }
     }
 }
 
-fn painted(in: TileOut, foot: f32) -> vec3f {
+fn painted(in: TileOut, foot: f32, under: vec3f) -> vec3f {
     let p = in.site.xz;
     var c = vec3f(0.62, 0.62, 0.58);
     if (in.kind.x == PAINT_YELLOW) { c = vec3f(0.68, 0.42, 0.075); }
     if (in.kind.x == PAINT_RED) { c = vec3f(0.36, 0.085, 0.060); }
     c = tint(in, c);
     // Traffic wears it down to the stones of the asphalt below.
-    let under = asphalt(in, foot);
     // Repainted repairs keep the full width of a line. Wear follows
     // the aggregate, independently of where the previous cut ended.
     let detail = grain(p, 2.4);
@@ -885,31 +873,89 @@ fn embossed(n: vec3f, rel: vec3f) -> vec3f {
     return normalize(n - sign(area) * scale * slope);
 }
 
-@fragment
-fn fs_ground(in: TileOut) -> @location(0) vec4f {
+// The height field accounts for most of the small triangles at the
+// horizon. Keep street materials out of its fragment program.
+fn land_colour(in: TileOut, foot: f32) -> vec3f {
+    let p = in.site.xz;
+    let fine = 1.0 + 0.22 * patches(p, 0.5, foot) + 0.4 * speckle(p, 0.04, foot);
+    let broad = meadow(p, foot);
+    let soil = mix(vec3f(0.095, 0.091, 0.054), vec3f(0.196, 0.146, 0.084), saturate(0.47 + broad));
+    let bare = smoothstep(-0.23, 0.68, broad + 0.8 * patches(p, 0.41, foot));
+    return mix(grass(p, foot, broad), soil * fine, 0.18 + 0.48 * bare);
+}
+
+fn ground_setup(in: TileOut) {
     dithered(in.clip);
-    let foot = footprint(in.rel);
     host_cut(frame.cut.x > 0.0 && opened(in.rel, 0.001) > grainy(in.clip.xy));
-    let n = upright(in);
     across = dpdx(in.site.xz);
     down = dpdy(in.site.xz);
     relief = 0.0;
+}
+
+@fragment
+fn fs_land(in: TileOut) -> @location(0) vec4f {
+    ground_setup(in);
+    let n = upright(in);
+    let albedo = land_colour(in, footprint(in.rel));
+    return finished(surface_light(albedo, n, embossed(n, in.rel), in.rel, 1.0, 0.0), in.rel);
+}
+
+@fragment
+fn fs_water(in: TileOut) -> @location(0) vec4f {
+    ground_setup(in);
+    let foot = footprint(in.rel);
+    let n = upright(in);
+    let lake = vec3f(0.009, 0.062, 0.078);
+    // Dark and perfectly level in the photo is a lake.
+    var wet = 1.0;
+    var colour = lake;
+    if (in.kind.x == WATER) {
+        colour = tint(in, lake);
+    } else if (in.kind.y != 0u) {
+        wet = smoothstep(0.9997, 0.99997, n.y) * (1.0 - smoothstep(0.06, 0.10, luma(in.rgb)));
+    } else {
+        wet = 0.0;
+    }
+    var c = vec3f(0.0);
+    if (in.kind.x != WATER) {
+        let p = in.site.xz;
+        var albedo: vec3f;
+        if (in.kind.y != 0u) {
+            let fine = 1.0 + 0.22 * patches(p, 0.5, foot) + 0.4 * speckle(p, 0.04, foot);
+            albedo = distant(in, p, foot) * fine;
+        } else {
+            albedo = land_colour(in, foot);
+        }
+        c = surface_light(albedo, n, embossed(n, in.rel), in.rel, 1.0, 0.0);
+    }
+    if (wet > 0.0) { c = mix(c, water(in, colour, foot), wet); }
+    return finished(c, in.rel);
+}
+
+@fragment
+fn fs_ground(in: TileOut) -> @location(0) vec4f {
+    ground_setup(in);
+    let foot = footprint(in.rel);
+    let n = upright(in);
     let alongside = follows(in.aside);
     aligned = straight(vec2f(in.along, in.aside));
-    let lake = vec3f(0.009, 0.062, 0.078);
-    if (in.kind.x == WATER) { return finished(water(in, tint(in, lake), foot), in.rel); }
     var albedo: vec3f;
     var beads = 0.0;
-    if (in.kind.x >= PAINT_WHITE && in.kind.x <= PAINT_RED) {
-        albedo = painted(in, foot);
-        // The car saw something else.
-        let gone = seen_at(in.rel).x;
-        if (gone > 0.0) { albedo = mix(albedo, asphalt(in, foot), gone); }
-        beads = 1.0 - gone;
+    let paint = in.kind.x >= PAINT_WHITE && in.kind.x <= PAINT_RED;
+    let verge = in.kind.x == PAVING || in.kind.x == KERB || in.kind.x == GRASS;
+    if (paint || in.kind.x == ASPHALT || (verge && driven_through(in.rel))) {
+        // The paint wears through to the same aggregate as the road.
+        let road = asphalt(in, foot);
+        albedo = road;
+        if (paint) {
+            let gone = seen_at(in.rel).x;
+            albedo = mix(painted(in, foot, road), road, gone);
+            beads = 1.0 - gone;
+        } else if (in.kind.x == ASPHALT && in.kind.y != 0u) {
+            albedo *= in.rgb / 0.12;
+        }
     } else {
         albedo = ground_albedo(in, foot);
-        // Where the car went is a road.
-        if ((in.kind.x == PAVING || in.kind.x == KERB || in.kind.x == GRASS) && driven_through(in.rel)) { albedo = asphalt(in, foot); }
     }
     // Bitumen shines between the stones. Keep the sparkle of its smaller
     // facets in a broad highlight when the camera is farther away.
@@ -944,11 +990,6 @@ fn fs_ground(in: TileOut) -> @location(0) vec4f {
     }
     var c = surface_light(albedo, n, embossed(n, in.rel), in.rel, 1.0, roughness);
     if (beads > 0.0) { c += albedo * beads * returned(in.rel); }
-    if (in.kind.x == 1u && in.kind.y != 0u) {
-        // Dark and perfectly level in the photo is a lake.
-        let wet = smoothstep(0.9997, 0.99997, n.y) * (1.0 - smoothstep(0.06, 0.10, luma(in.rgb)));
-        if (wet > 0.0) { c = mix(c, water(in, lake, foot), wet); }
-    }
     return finished(c, in.rel);
 }
 

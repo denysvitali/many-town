@@ -4,7 +4,7 @@ use crate::host::{Depth, Host, HostViews, Stripe, Uniform};
 use crate::lamps::{Lamps, Light as Lamp, Reach};
 use crate::light::Light;
 use crate::models::{Library, Part, LODS, MODELS};
-use crate::pack::Packed;
+use crate::pack::{Layer, Layers, Packed};
 use crate::pipelines::{Pipelines, DEPTH, REFLECTION};
 use crate::Post;
 use crate::shadow::{strength, Cascade, CASCADES, COVER};
@@ -115,11 +115,7 @@ struct GpuFronts {
 struct GpuTile {
     vertices: Buffer,
     indices: Buffer,
-    /// Facades, other solids, ground and translucent surfaces, in order.
-    built: u32,
-    ground: u32,
-    opaque: u32,
-    end: u32,
+    layers: Layers,
     base: f64,
     /// The corners of its bounds, Earth-centred.
     hull: [DVec3; 8],
@@ -176,15 +172,15 @@ struct TrimUniform {
 struct Shown {
     id: TileId,
     slot: u32,
-    crown: u64,
-    close: Option<u64>,
+    crown: u128,
+    close: Option<u128>,
 }
 
 /// What a pass draws: tiles with the place of their uniform, models, boxes.
 #[derive(Default)]
 struct Draws {
     /// Tile, dynamic uniform offset and the sectors outside the pass.
-    tiles: Vec<(TileId, u32, u64)>,
+    tiles: Vec<(TileId, u32, u128)>,
     batches: Vec<(Part, Range<u32>)>,
     trims: Vec<Shown>,
     lenses: u32,
@@ -505,7 +501,7 @@ impl GpuTile {
     // mesh, or even be the only thing in a tile.
     fn casts_into(&self, square: Cascade, sun: Vec3) -> bool {
         let frustum = Frustum::new(square.light(sun));
-        self.opaque > 0 && frustum.hull(&self.hull.map(|p| square.pose.relative(p)))
+        self.layers.opaque() > 0 && frustum.hull(&self.hull.map(|p| square.pose.relative(p)))
             || self.copies.as_ref().is_some_and(|c| c.visible_transform(&square.pose, &frustum).is_some())
     }
 
@@ -719,7 +715,7 @@ impl MapRenderer {
         let fronts = tile.fronts.as_ref().map(|f| GpuFronts::new(&self.device, &self.queue, &self.pipelines.designs, f, Site::new(tile.id, tile.base).pose, tile.id.z == map_format::LEVELS[map_format::LEVELS.len() - 1]));
         let bytes = tile.bytes();
         let old = self.tiles.insert(tile.id, GpuTile {
-            vertices, indices, built: tile.built, ground: tile.ground, opaque: tile.opaque, end: tile.indices.len() as u32 / 4, base: tile.base,
+            vertices, indices, layers: tile.layers, base: tile.base,
             pose: crate::batch::Site::new(tile.id, tile.base).pose,
             sectors: tile.sectors.clone(),
             hull: GpuTile::hull(tile.id, tile.base, if tile.vertices.is_empty() { [[0; 3]; 2] } else { tile.bounds }),
@@ -779,7 +775,7 @@ impl MapRenderer {
             indices: vec![0, 1, 2],
             runs: vec![Run { vertices: 3, rgb: 0, ..Default::default() }],
         };
-        let meshes = [Material::Asphalt, Material::Wall, Material::Facade, Material::Water, Material::Translucent, Material::Grass].map(|m| (m, triangle(m as i32)));
+        let meshes = [Material::Land, Material::Asphalt, Material::Wall, Material::Facade, Material::Water, Material::Translucent, Material::Grass].map(|m| (m, triangle(m as i32)));
         let copy = |i: i32| mesh::Copy { at: [i * 900, 9000, 0], yaw: 0, height: 0, width: 0, crown: 0 };
         let copies: Vec<_> = MODELS.iter().map(|m| (*m, (0..9).map(copy).collect())).collect();
         let tile = Packed::new(id, 0, meshes.to_vec(), &copies);
@@ -975,7 +971,7 @@ impl MapRenderer {
             for id in &tiles {
                 let tile = &this.tiles[id];
                 if let Some(c) = &tile.copies { this.lists.add(c, pose, &frustum, scale, hides(id)); }
-                if tile.end == 0 || !frustum.hull(&tile.hull.map(|p| pose.relative(p))) { continue; }
+                if tile.layers.end() == 0 || !frustum.hull(&tile.hull.map(|p| pose.relative(p))) { continue; }
                 let skip = if tile.sectors.is_empty() { 0 } else {
                     let local = Frustum::new(clip * tile.pose.to(pose));
                     sectors::culled(&tile.sectors, &local, hides(id))
@@ -1112,7 +1108,7 @@ impl MapRenderer {
             pass.set_bind_group(2, &self.slot_group, &[*slot]);
             pass.set_vertex_buffer(0, tile.vertices.slice(..));
             pass.set_index_buffer(tile.indices.slice(..), IndexFormat::Uint32);
-            sectors::ranges(&tile.sectors, *culled, 0..tile.opaque, |r| stats.draw(pass, r, 0..1));
+            sectors::ranges(&tile.sectors, *culled, 0..tile.layers.opaque(), |r| stats.draw(pass, r, 0..1));
         }
         let trims = draws.trims.iter().filter(|s| eye.is_none() || s.close.is_some());
         self.trims(pass, trims, stats, if eye.is_some() { &pipelines.trim_depth } else { &pipelines.trim_shadow }, false);
@@ -1144,7 +1140,8 @@ impl MapRenderer {
                 pass.set_pipeline(pipeline);
                 for (id, slot, culled) in &shown {
                     let tile = &self.tiles[id];
-                    let range = if facades { 0..tile.built } else { tile.built..tile.opaque };
+                    let walls = tile.layers.range(Layer::Facade);
+                    let range = if facades { walls } else { walls.end..tile.layers.opaque() };
                     if range.is_empty() { continue; }
                     if let (true, Some(f)) = (facades, &tile.fronts) { pass.set_bind_group(3, &f.designs, &[]); }
                     pass.set_bind_group(2, &self.slot_group, &[*slot]);
@@ -1192,8 +1189,8 @@ impl MapRenderer {
         pass.set_bind_group(0, &self.passes[0].group, &[]);
         pass.set_bind_group(1, &self.shadow.group, &[]);
         // Nearest first, and what hides the most: buildings before the ground.
-        for layer in 0..4 {
-            if layer == 3 {
+        for layer in Layer::ALL {
+            if layer == Layer::Translucent {
                 if self.tufts > 0 {
                     pass.set_pipeline(&self.pipelines.lawn);
                     pass.set_vertex_buffer(0, self.lawn.slice(..));
@@ -1210,15 +1207,15 @@ impl MapRenderer {
             pass.set_pipeline(self.surface(layer));
             for (id, slot, culled) in shown {
                 let Some(tile) = self.tiles.get(id) else { continue };
-                let range = [0..tile.built, tile.built..tile.ground, tile.ground..tile.opaque, tile.opaque..tile.end][layer].clone();
+                let range = tile.layers.range(layer);
                 if range.is_empty() { continue; }
-                if let (0, Some(f)) = (layer, &tile.fronts) { pass.set_bind_group(3, &f.designs, &[]); }
+                if let (Layer::Facade, Some(f)) = (layer, &tile.fronts) { pass.set_bind_group(3, &f.designs, &[]); }
                 pass.set_bind_group(2, &self.slot_group, &[*slot]);
                 pass.set_vertex_buffer(0, tile.vertices.slice(..));
                 pass.set_index_buffer(tile.indices.slice(..), IndexFormat::Uint32);
                 sectors::ranges(&tile.sectors, *culled, range, |r| stats.draw(pass, r, 0..1));
             }
-            if layer == 1 {
+            if layer == Layer::Built {
                 self.trims(pass, trims, &mut stats, &self.pipelines.trim, true);
                 if let (Some((_, trim)), Some(slot)) = (&self.stripes, stripes) {
                     pass.set_pipeline(&self.pipelines.trim);
@@ -1380,10 +1377,17 @@ impl MapRenderer {
         pass.set_bind_group(0, &frame.group, &[]);
     }
 
-    fn surface(&self, layer: usize) -> &RenderPipeline {
+    fn surface(&self, layer: Layer) -> &RenderPipeline {
         #[cfg(feature = "inspector")]
         if self.debug != Debug::Off { return &self.pipelines.debug; }
-        [&self.pipelines.facade, &self.pipelines.built, &self.pipelines.ground, &self.pipelines.translucent][layer]
+        match layer {
+            Layer::Facade => &self.pipelines.facade,
+            Layer::Built => &self.pipelines.built,
+            Layer::Land => &self.pipelines.land,
+            Layer::Water => &self.pipelines.water,
+            Layer::Ground => &self.pipelines.ground,
+            Layer::Translucent => &self.pipelines.translucent,
+        }
     }
 
     fn debug_mode(&self) -> f32 {
@@ -1411,7 +1415,7 @@ impl MapRenderer {
     }
 
     #[cfg(feature = "inspector")]
-    fn overlays(&self, pass: &mut RenderPass, shown: &[(TileId, u32, u64)]) {
+    fn overlays(&self, pass: &mut RenderPass, shown: &[(TileId, u32, u128)]) {
         if self.wireframe {
             pass.set_pipeline(&self.pipelines.wire);
             for (id, slot, _) in shown {

@@ -20,6 +20,8 @@ pub struct Pipelines {
     pub facade: RenderPipeline,
     pub trim: RenderPipeline,
     pub built: RenderPipeline,
+    pub land: RenderPipeline,
+    pub water: RenderPipeline,
     pub ground: RenderPipeline,
     pub lawn: RenderPipeline,
     pub translucent: RenderPipeline,
@@ -94,9 +96,9 @@ const MODULES: &[(&str, &[&str])] = &[
 fn source(parts: &[&str], hosted: bool) -> String {
     let mut code = parts.concat();
     code.push_str(if hosted {
-        "\nfn host_cut(hide: bool) { if (hide) { discard; } }\n"
+        "\nconst HOSTED = true;\nfn host_cut(hide: bool) { if (hide) { discard; } }\n"
     } else {
-        "\nfn host_cut(hide: bool) {}\n"
+        "\nconst HOSTED = false;\nfn host_cut(hide: bool) {}\n"
     });
     code
 }
@@ -290,6 +292,8 @@ impl Pipelines {
             facade: make(Look { label: "facade", layout: &facade_layout, module: &facade_module, entries: ["vs_facade", "fs_facade"], buffers: &tiles, cover: false }),
             trim: make(Look { label: "trim", layout: &tile_layout, module: &trim_module, entries: ["vs_trim", "fs_trim"], buffers: &slabs, cover: false }),
             built: make(Look { label: "built", layout: &tile_layout, module: &tile_module, entries: ["vs_tile", "fs_built"], buffers: &tiles, cover: false }),
+            land: make(Look { label: "land", layout: &tile_layout, module: &tile_module, entries: ["vs_tile", "fs_land"], buffers: &tiles, cover: false }),
+            water: make(Look { label: "water", layout: &tile_layout, module: &tile_module, entries: ["vs_tile", "fs_water"], buffers: &tiles, cover: false }),
             ground: make(Look { label: "ground", layout: &tile_layout, module: &tile_module, entries: ["vs_tile", "fs_ground"], buffers: &tiles, cover: false }),
             lawn: make(Look { label: "blades", layout: &model_layout, module: &tile_module, entries: ["vs_lawn", "fs_lawn"], buffers: &[Some(POINT)], cover: false }),
             solid: make(Look { label: "solid", layout: &model_layout, module: &model_module, entries: ["vs_model", "fs_model"], buffers: &copies, cover: false }),

@@ -95,7 +95,7 @@ fn deeper(rel: vec3f, by: f32) -> vec4f {
 // What the host's car knows better about a place: red for paint, green for
 // things that stand there.
 fn seen_at(rel: vec3f) -> vec2f {
-    if (frame.seen[0].w <= 0.0) { return vec2f(0.0); }
+    if (!HOSTED || frame.seen[0].w <= 0.0) { return vec2f(0.0); }
     let p = vec3f((frame.scene * vec4f(rel, 1.0)).xz, 1.0);
     let uv = vec2f(dot(p, frame.seen[0].xyz), dot(p, frame.seen[1].xyz));
     if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return vec2f(0.0); }
@@ -110,7 +110,7 @@ fn yields(rel: vec3f) -> f32 {
 
 // The same within `wide` metres of the line.
 fn opened(rel: vec3f, wide: f32) -> f32 {
-    if (frame.sight.w <= 0.0) { return 0.0; }
+    if (!HOSTED || frame.sight.w <= 0.0) { return 0.0; }
     var share = 0.0;
     let t = dot(rel, frame.sight.xyz) / dot(frame.sight.xyz, frame.sight.xyz);
     if (t < 0.93) {
@@ -131,7 +131,7 @@ fn opened(rel: vec3f, wide: f32) -> f32 {
 // those between it and the eye, well above it. It leaves the car straight on
 // and bends towards `path`.
 fn parted(rel: vec3f) -> f32 {
-    if (frame.path.w <= 0.0) { return 0.0; }
+    if (!HOSTED || frame.path.w <= 0.0) { return 0.0; }
     let to = frame.path.xyz;
     let far = length(to.xz);
     let slope = to.y * to.xz / (far * far);
@@ -159,7 +159,7 @@ fn in_the_way(rel: vec3f, pixel: vec2f) -> bool {
 
 // Whether something solid stands where the host's car drove.
 fn driven_through(rel: vec3f) -> bool {
-    if (frame.seen[0].w <= 0.0 || dot(rel, rel) > 8100.0) { return false; }
+    if (!HOSTED || frame.seen[0].w <= 0.0 || dot(rel, rel) > 8100.0) { return false; }
     let up = (frame.scene * vec4f(rel, 1.0)).y;
     return abs(up) < 2.6 && seen_at(rel).y > 0.5;
 }
@@ -345,7 +345,7 @@ fn sunlit(rel: vec3f, n: vec3f) -> f32 {
 // The shade of what the host draws.
 fn shaded_by_host(rel: vec3f, n: vec3f) -> f32 {
     let texel = frame.host.x;
-    if (texel <= 0.0) { return 1.0; }
+    if (!HOSTED || texel <= 0.0) { return 1.0; }
     let q = (frame.throws * vec4f(rel + n * 0.05, 1.0)).xyz;
     let rim = max(abs(q.x - 0.5), abs(q.y - 0.5)) * 2.0;
     if (rim > 0.98 || q.z > 1.0) { return 1.0; }
@@ -571,7 +571,7 @@ fn lamplight(rel: vec3f, n: vec3f) -> vec3f {
 }
 
 fn car_lights(rel: vec3f, n: vec3f) -> vec3f {
-    if (frame.beam.z <= 0.0) { return vec3f(0.0); }
+    if (!HOSTED || frame.beam.z <= 0.0) { return vec3f(0.0); }
     return own_lamps((frame.scene * vec4f(rel, 1.0)).xyz, normalize((frame.scene * vec4f(n, 0.0)).xyz));
 }
 
@@ -619,7 +619,7 @@ fn own_lamps(at: vec3f, n: vec3f) -> vec3f {
 // Glass beads in paint and the foil of signs send the beams back to the car,
 // also where they fall too flat to light the road.
 fn returned(rel: vec3f) -> vec3f {
-    if (frame.beam.z <= 0.0) { return vec3f(0.0); }
+    if (!HOSTED || frame.beam.z <= 0.0) { return vec3f(0.0); }
     let at = (frame.scene * vec4f(rel, 1.0)).xyz;
     let ahead = max(frame.beam.x - at.z, 0.0);
     return LED * (frame.beam.z * beams(at) * 0.55 * smoothstep(3.0, 25.0, ahead));

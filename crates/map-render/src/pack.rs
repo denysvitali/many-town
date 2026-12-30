@@ -45,19 +45,51 @@ fn built(material: Material) -> bool {
     matches!(material, Wall | RoofTile | RoofFlat | Concrete | Rail | TunnelLining | Metal | Translucent)
 }
 
+/// Opaque layers come first so the shadow and reflection passes can draw
+/// them together. The eye uses a smaller shader for each kind of surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layer { Facade, Built, Land, Water, Ground, Translucent }
+
+impl Layer {
+    pub(crate) const ALL: [Self; 6] = [Self::Facade, Self::Built, Self::Land, Self::Water, Self::Ground, Self::Translucent];
+
+    fn of(material: Material, mesh: &Triangles) -> Self {
+        match material {
+            Material::Facade => Self::Facade,
+            Material::Translucent => Self::Translucent,
+            Material::Water => Self::Water,
+            // A dark, level patch of a photograph can also be a lake.
+            Material::Land if mesh.runs.iter().any(|r| r.rgb != 0) => Self::Water,
+            Material::Land => Self::Land,
+            _ if built(material) => Self::Built,
+            _ => Self::Ground,
+        }
+    }
+}
+
+/// Index offsets shared by the worker, uploader and all render passes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Layers([u32; Layer::ALL.len() + 1]);
+
+impl Layers {
+    pub(crate) fn range(self, layer: Layer) -> Range<u32> {
+        let i = layer as usize;
+        self.0[i]..self.0[i + 1]
+    }
+
+    pub(crate) fn opaque(self) -> u32 { self.0[Layer::Translucent as usize] }
+    pub(crate) fn end(self) -> u32 { self.0[Layer::ALL.len()] }
+}
+
 /// A tile ready for [`crate::MapRenderer::upload`].
 pub struct Packed {
     pub(crate) id: TileId,
     pub(crate) base: f64,
-    /// Holds, as the GPU wants them, [`Vertex`] by [`Vertex`] and the indices:
-    /// facades first, from the `built`th on other solids, from the `ground`th
-    /// on what lies on the ground. Translucent wires follow the opaque range.
+    /// Holds, as the GPU wants them, [`Vertex`] by [`Vertex`] and the indices.
     pub(crate) blob: Vec<u8>,
     pub(crate) vertices: Range<usize>,
     pub(crate) indices: Range<usize>,
-    pub(crate) built: u32,
-    pub(crate) ground: u32,
-    pub(crate) opaque: u32,
+    pub(crate) layers: Layers,
     /// Lowest and highest corner in tile units and millimetres.
     pub(crate) bounds: [[i32; 3]; 2],
     pub(crate) water: Vec<Patch>,
@@ -78,31 +110,27 @@ impl Packed {
         let grass = grass::collect(of(Material::Grass), &site);
         let mut out = Vertices { lanes, site, all: Vec::with_capacity(meshes.iter().map(|m| m.1.vertices.len()).sum()), bounds: [[i32::MAX; 3], [i32::MIN; 3]], facades: vec![] };
         let mut indices: Vec<u32> = Vec::with_capacity(meshes.iter().map(|m| m.1.indices.len()).sum());
-        let mut ends = [0; 4];
-        for (pass, end) in ends.iter_mut().enumerate() {
-            let turn = |m| match m {
-                Material::Facade => 0,
-                Material::Translucent => 3,
-                _ if built(m) => 1,
-                _ => 2,
-            };
-            for (material, mesh) in meshes.iter().filter(|m| turn(m.0) == pass) {
+        let mut layers = Layers::default();
+        // Classify once, preserving input order within each layer.
+        let mut groups: [Vec<_>; Layer::ALL.len()] = Default::default();
+        for (material, mesh) in meshes {
+            groups[Layer::of(material, &mesh) as usize].push((material, mesh));
+        }
+        for (group, end) in groups.into_iter().zip(&mut layers.0[1..]) {
+            for (material, mesh) in group {
                 let first = out.all.len() as u32;
-                indices.extend(out.mesh(*material, mesh, metres).iter().map(|i| first + i));
+                indices.extend(out.mesh(material, &mesh, metres).iter().map(|i| first + i));
             }
             *end = indices.len() as u32;
         }
-        let [built, ground, opaque, _] = ends;
-        // Tens of megabytes: gone before the next as large.
-        drop(meshes);
-        let sectors = sectors::partition(&site, &out.all, &mut indices, [built, ground, opaque]);
+        let sectors = sectors::partition(&site, &out.all, &mut indices, &layers.0[1..=Layer::Translucent as usize]);
         let middle = out.all.len() * size_of::<Vertex>();
         let mut blob: Vec<u8> = Vec::with_capacity(middle + indices.len() * 4);
         blob.extend_from_slice(bytemuck::cast_slice(&out.all));
         out.all = vec![];
         blob.extend_from_slice(bytemuck::cast_slice(&indices));
         drop(indices);
-        Self { id, base, vertices: 0..middle, indices: middle..blob.len(), blob, built, ground, opaque, bounds: out.bounds, water, grass, sectors, copies: Copies::new(&site, instances), fronts: Fronts::new(&out.facades, &site) }
+        Self { id, base, vertices: 0..middle, indices: middle..blob.len(), blob, layers, bounds: out.bounds, water, grass, sectors, copies: Copies::new(&site, instances), fronts: Fronts::new(&out.facades, &site) }
     }
 
     pub fn id(&self) -> TileId {
@@ -116,7 +144,8 @@ impl Packed {
 
     /// For [`Self::read`], in another memory of the same program.
     pub fn write(&self, out: &mut Vec<u8>) {
-        put(out, &[u32::from(self.id.z), self.id.x, self.id.y, self.built, self.ground, self.opaque, u32::from(self.copies.is_some()) | u32::from(self.fronts.is_some()) << 1, self.vertices.len() as u32, self.indices.len() as u32]);
+        put(out, &[u32::from(self.id.z), self.id.x, self.id.y, u32::from(self.copies.is_some()) | u32::from(self.fronts.is_some()) << 1, self.vertices.len() as u32, self.indices.len() as u32]);
+        put(out, &self.layers.0);
         put(out, &[self.base]);
         put(out, &self.bounds);
         put(out, &self.water);
@@ -133,20 +162,22 @@ impl Packed {
     /// Keeps the bytes, in which it starts at `at` and ends at the end.
     pub fn read(blob: Vec<u8>, at: usize) -> Option<Self> {
         let mut rest = blob.get(at..)?;
-        let [z, x, y, built, ground, opaque, more, vertices, indices] = take(&mut rest)?.try_into().ok()?;
+        let [z, x, y, more, vertices, indices] = take(&mut rest)?.try_into().ok()?;
+        let layers = Layers(take(&mut rest)?.try_into().ok()?);
         let [base] = take(&mut rest)?.try_into().ok()?;
         let bounds = take(&mut rest)?.try_into().ok()?;
         let water = take(&mut rest)?;
         let grass = take(&mut rest)?;
         let sectors = take(&mut rest)?;
-        (built <= ground && ground <= opaque && opaque <= indices / 4).then_some(())?;
-        sectors::valid(&sectors, opaque).then_some(())?;
+        (layers.0[0] == 0 && layers.0.is_sorted() && layers.0.iter().all(|v| v.is_multiple_of(3))
+            && layers.end().checked_mul(4) == Some(indices)).then_some(())?;
+        sectors::valid(&sectors, layers.opaque()).then_some(())?;
         let copies = if more & 1 != 0 { Some(Copies::read(&mut rest)?) } else { None };
         let fronts = if more & 2 != 0 { Some(Fronts::read(&mut rest)?) } else { None };
         let start = blob.len() - rest.len();
         let middle = start + vertices as usize;
         (rest.len() == vertices as usize + indices as usize).then_some(())?;
-        Some(Self { id: TileId::new(u8::try_from(z).ok()?, x, y)?, base, vertices: start..middle, indices: middle..blob.len(), blob, built, ground, opaque, bounds, water, grass, sectors, copies, fronts })
+        Some(Self { id: TileId::new(u8::try_from(z).ok()?, x, y)?, base, vertices: start..middle, indices: middle..blob.len(), blob, layers, bounds, water, grass, sectors, copies, fronts })
     }
 }
 
@@ -696,6 +727,35 @@ mod tests {
     }
 
     #[test]
+    fn terrain_water_and_roads_keep_their_own_ranges_through_the_worker() {
+        let triangle = |rgb| Triangles {
+            vertices: vec![vertex(0, 0, 0, [0; 2]), vertex(0, 500, 0, [0; 2]), vertex(500, 0, 0, [0; 2])],
+            indices: vec![0, 1, 2], runs: vec![Run { vertices: 3, rgb, ..Default::default() }],
+        };
+        let mut p = Packed::new(TILE, 0, vec![
+            (Material::Asphalt, triangle(0)),
+            (Material::Land, triangle(0x573614)),
+            (Material::Water, triangle(0)),
+            (Material::Land, triangle(0)),
+        ], &[]);
+        let mut bytes = vec![];
+        p.write(&mut bytes);
+        let tile = Packed::read(bytes, 0).unwrap();
+        assert_eq!(tile.layers.range(Layer::Land), 0..3);
+        assert_eq!(tile.layers.range(Layer::Water), 3..9);
+        assert_eq!(tile.layers.range(Layer::Ground), 9..12);
+        let v: Vec<Vertex> = bytemuck::pod_collect_to_vec(&tile.blob[tile.vertices]);
+        assert_eq!((v[0][3], v[3][3]), (0, 0x573614));
+        assert_eq!(v[9][2] >> 20 & 31, Material::Asphalt as u32);
+
+        // The worker cannot hand over a layer ending inside a triangle.
+        p.layers.0[Layer::Water as usize] += 1;
+        let mut bytes = vec![];
+        p.write(&mut bytes);
+        assert!(Packed::read(bytes, 0).is_none());
+    }
+
+    #[test]
     fn translucent_meshes_follow_opaque_pitch_markings_through_the_worker() {
         let triangle = |uv| Triangles {
             vertices: vec![vertex(0, 0, 0, uv), vertex(0, 500, 0, uv), vertex(500, 0, 0, uv)],
@@ -708,7 +768,7 @@ mod tests {
         let mut bytes = vec![];
         p.write(&mut bytes);
         let p = Packed::read(bytes, 0).unwrap();
-        assert_eq!((p.built, p.ground, p.opaque, p.indices.len() / 4), (0, 0, 3, 6));
+        assert_eq!((p.layers.range(Layer::Built).start, p.layers.range(Layer::Ground).start, p.layers.opaque(), p.indices.len() / 4), (0, 0, 3, 6));
         let v: Vec<Vertex> = bytemuck::pod_collect_to_vec(&p.blob[p.vertices]);
         assert_eq!(v[0][3..], [0xf9986c37, 0x7f00e8c7]);
         assert_eq!(v[3][3..], [0x986c37, 0x81ff7f80]);
@@ -730,13 +790,13 @@ mod tests {
         let p = Packed::new(TILE, 27_000, vec![(Material::Grass, lawn), (Material::Facade, wall)], &[]);
         let vertices: Vec<Vertex> = bytemuck::pod_collect_to_vec(&p.blob[p.vertices.clone()]);
         let indices: Vec<u32> = bytemuck::pod_collect_to_vec(&p.blob[p.indices.clone()]);
-        assert_eq!((p.ground, indices.len(), indices[6]), (6, 9, 4));
+        assert_eq!((p.layers.range(Layer::Ground).start, indices.len(), indices[6]), (6, 9, 4));
         assert_eq!(p.bounds, [[-300, 0, -1500], [9000, 70_000, 7500]]);
         let (at, n) = unpack(vertices[0]);
         assert_eq!(at, [-300, 70_000, -1500]);
         assert!(n.distance(Vec3::Z) < 0.01, "{n}");
         assert_eq!(vertices[0][2] >> 20 & 31, Material::Facade as u32);
-        assert_eq!((p.built, vertices[2][3], vertices[2][4]), (6, 0, 990 | 1900 << 16));
+        assert_eq!((p.layers.range(Layer::Facade).end, vertices[2][3], vertices[2][4]), (6, 0, 990 | 1900 << 16));
         let (at, n) = unpack(vertices[4 + 2]);
         assert_eq!(at, [9000, 0, 4000]);
         assert!(n.y > 0.9 && n.x < -0.04 && n.z.abs() < 0.01, "{n}");

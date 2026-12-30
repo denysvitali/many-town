@@ -43,12 +43,12 @@ fn order(part: u32) -> usize {
     ((part & 9) | ((part >> 1) & 2) | ((part << 1) & 4)) as usize
 }
 
-pub(crate) fn partition(site: &Site, vertices: &[Vertex], indices: &mut [u32], layers: [u32; 3]) -> Vec<Sector> {
+pub(crate) fn partition(site: &Site, vertices: &[Vertex], indices: &mut [u32], layers: &[u32]) -> Vec<Sector> {
     let mut out = vec![];
     let mut last = 0;
     let mut tmp = vec![];
     let mut cells = vec![];
-    for end in layers {
+    for &end in layers {
         let start = last;
         last = end;
         // Avoid extra draws for small meshes.
@@ -104,7 +104,7 @@ pub(crate) fn partition(site: &Site, vertices: &[Vertex], indices: &mut [u32], l
 
 /// Trims are already in spatial order by street block. Bound consecutive
 /// instances without changing the draw order or splitting a small buffer.
-/// Leave half of the 64 bits for each of the two ranges.
+/// Cap each range at 32 groups to limit extra draws.
 pub(crate) fn trims(step: f32, solid: &[Slab], bars: &[Slab]) -> Vec<Sector> {
     let mut out = vec![];
     for (mut start, slabs) in [(0, solid), (solid.len() as u32, bars)] {
@@ -128,12 +128,16 @@ pub(crate) fn trims(step: f32, solid: &[Slab], bars: &[Slab]) -> Vec<Sector> {
     out
 }
 
+// Sixteen cells per opaque layer. The last layer can use bits above 63.
+const MAX_SECTORS: usize = crate::pack::Layer::Translucent as usize * 16;
+const _: () = assert!(MAX_SECTORS <= u128::BITS as usize);
+
 pub(crate) fn valid(sectors: &[Sector], opaque: u32) -> bool {
-    sectors.len() <= 48 && sectors.iter().all(|s| s.start < s.end && s.end <= opaque && s.start.is_multiple_of(3) && s.end.is_multiple_of(3))
+    sectors.len() <= MAX_SECTORS && sectors.iter().all(|s| s.start < s.end && s.end <= opaque && s.start.is_multiple_of(3) && s.end.is_multiple_of(3))
         && sectors.windows(2).all(|w| w[0].end <= w[1].start)
 }
 
-pub(crate) fn culled(sectors: &[Sector], frustum: &Frustum, hidden: u16) -> u64 {
+pub(crate) fn culled(sectors: &[Sector], frustum: &Frustum, hidden: u16) -> u128 {
     let mut skip = 0;
     for (i, s) in sectors.iter().enumerate() {
         if s.hide & u32::from(hidden) != 0 || !frustum.bounds(Vec3::from_array(s.centre), Vec3::from_array(s.half)) {
@@ -145,7 +149,7 @@ pub(crate) fn culled(sectors: &[Sector], frustum: &Frustum, hidden: u16) -> u64 
 
 /// Cut out the skipped spans, leaving each visible run as one draw.
 /// Many small tiles and the entire translucent layer have no sectors.
-pub(crate) fn ranges(sectors: &[Sector], mut skip: u64, mut range: Range<u32>, mut draw: impl FnMut(Range<u32>)) {
+pub(crate) fn ranges(sectors: &[Sector], mut skip: u128, mut range: Range<u32>, mut draw: impl FnMut(Range<u32>)) {
     while skip != 0 {
         let s = &sectors[skip.trailing_zeros() as usize];
         if s.start >= range.end { break; }
@@ -195,7 +199,7 @@ mod tests {
             parts |= 1 << part;
         }
         let end = indices.len() as u32;
-        let sectors = partition(&site, &vertices, &mut indices, [end; 3]);
+        let sectors = partition(&site, &vertices, &mut indices, &[end]);
         assert!(valid(&sectors, end));
         assert_eq!(sectors.len(), 16);
         let entire = Frustum::new(Mat4::from_scale(Vec3::splat(0.0001)));
@@ -208,6 +212,21 @@ mod tests {
         for t in indices.chunks_exact(3) { assert_eq!(t, [t[0], t[0] + 1, t[0] + 2]); }
         indices.sort_unstable();
         assert!(indices.into_iter().eq(0..end));
+    }
+
+    #[test]
+    fn last_ground_sector_can_be_culled_independently() {
+        let mut sectors: Vec<_> = (0..MAX_SECTORS as u32).map(|i| Sector {
+            start: 3 * i, end: 3 * i + 3, ..bytemuck::Zeroable::zeroed()
+        }).collect();
+        let end = sectors.last().unwrap().end;
+        assert!(valid(&sectors, end));
+        sectors.last_mut().unwrap().hide = 1;
+        let skip = culled(&sectors, &Frustum::new(Mat4::IDENTITY), 1);
+        assert_eq!(skip, 1 << (MAX_SECTORS - 1));
+        let mut kept = vec![];
+        ranges(&sectors, skip, 0..end, |r| kept.extend(r));
+        assert!(kept.into_iter().eq(0..end - 3));
     }
 
     #[test]

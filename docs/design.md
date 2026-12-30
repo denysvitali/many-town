@@ -7,7 +7,7 @@ A proposal, as of 29 December 2026. Nothing here is built unless it says so. [ma
 1. **Paste a prompt, join the map.** People already build cities with agents. The same agent brings the work over: it knows the code, the frame and the sources, and can ask the author. [The prompt](#the-prompt) is the product.
 2. **Blend features, not cities, and draw them all alike.** Finished models share no frame, height datum, format, IDs or licence. The agent takes them apart into buildings, facts and sources, the map picks the best of each, and [one renderer](#one-look-for-the-whole-world) gives them one look.
 3. **Aim where incumbents can't follow:** a map to own, use offline, put into a game or a car, and correct, in which each object says how it is known. Photoreal global coverage and live traffic are out of reach.
-4. **Clear licences from the start.** fsdviz has none yet, so nothing moves from there before it does.
+4. **Clear licences from the start.** What came from fsdviz is under MIT here.
 
 ## What people are building
 
@@ -137,7 +137,7 @@ The part that can sink the project. Not legal advice: ask OSMF's Licensing Worki
 
 - Contributors keep their copyright and grant the licence for good. A record of who agreed to what comes with each change.
 - Buildings themselves can be protected, for example in France and Italy. That needs a way to take down a model from day one, and no logos by default.
-- **fsdviz needs sorting first.** It has no licence, and some of its landmarks derive from swisstopo's survey, which asks for credit.
+- **fsdviz's landmarks** are a package now, many-town-ch. Some derive from swisstopo's survey, which asks for credit: it names it.
 
 ### The prompt
 

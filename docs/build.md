@@ -19,7 +19,7 @@ The repository should already contain the files below. If `PROMPT.md` is missing
 
 Read all of it first. It was written before any code ran against a real project, so treat it as a well-founded proposal: where a test proves it wrong, change it and say why.
 
-[fsdviz](https://github.com/denysvitali/fsdviz), also mine, has a working map platform in Rust: `crates/`, `proto/` and `regions/`, described in its `docs/maps.md`. It turns open geodata into tiles with true streets, terrain, façades and landmarks, and `map-render` draws them alike in the browser and natively. **Build on it, don't write a second one.** In the end fsdviz only consumes this map.
+The map platform in `crates/map-*`, `proto/` and `regions/` ([maps.md](maps.md)) came from [fsdviz](https://github.com/denysvitali/fsdviz), also mine. It turns open geodata into tiles with true streets, terrain, façades and landmarks, and `map-render` draws them alike in the browser and natively. **Build on it, don't write a second one.** fsdviz only shows this map, in the replay and the car.
 
 ## Decided
 

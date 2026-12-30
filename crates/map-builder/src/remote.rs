@@ -36,7 +36,7 @@ impl Area {
         }
     }
 
-    fn touches(&self, id: TileId) -> bool {
+    pub(super) fn touches(&self, id: TileId) -> bool {
         let at = |lat: f64, lon: f64| id.fraction(lat.to_radians(), lon.to_radians());
         match *self {
             Self::Box([w, s, e, n]) => {

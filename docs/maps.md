@@ -335,6 +335,26 @@ mise exec -- cargo run --release -p map-explorer --bin map-shot -- --maps "$STOR
   --at 46.7238488,8.6208426,1.7,28,0 --out /tmp/gallery.png
 ```
 
+### Checking pavement peaks
+
+`map-builder paving` looks for pyramid-shaped spikes in the finished sidewalks and squares. Run it on a built store, or pull a neighbourhood first. Use the same area flags for both commands. They select whole tiles, including any that only partly overlap the area.
+
+```sh
+store=$(mktemp -d)
+area=47.3703986,8.5431464,1.8
+mise exec -- cargo run --locked -p map-builder -- pull https://many-town.denys-358.workers.dev/rolling.fsdmap --around "$area" --to "$store"
+mise exec -- cargo run --locked -p map-builder -- paving --store "$store" --around "$area"
+```
+
+Each line gives the rise, the higher of the two foot elevations and the peak elevation in metres, the detail tile and an overhead view on the live map. Use `map-shot` on the same store to check a particular version. For example, look south along Limmatquai at the shops below Grossmünsterterrasse.
+
+```sh
+mise exec -- cargo run --locked -p map-explorer --bin map-shot -- --maps "$store" \
+  --at 47.3703986,8.5431464,420.7,139.6,-15 --out /tmp/limmatquai.png
+```
+
+The check looks within each detail tile for two paved edges descending from a local high point at least 120° apart. Both must fall at least 1.5 m at a grade of 35% or more and end within 75 cm of the same elevation. It keeps the strongest finding within 10 m. A peak split between tiles or a long straight wall can escape detection. Steps, bridges and real terraces can trigger it. Check the surrounding ground and street photos before changing a grade.
+
 ### Road marking checks
 
 Run the compiler on the actual sources before reviewing the render. The `look` example puts the aerial photo beside the same photo with the compiled polygons outlined. Green shows detections, orange shows other paint and blue follows the asphalt. Each triple is latitude, longitude and side length in metres. Keep the output outside the checkout.

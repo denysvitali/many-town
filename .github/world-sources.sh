@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Check the inputs to world.yml against the last published map.
+set -euo pipefail
+
+# Compare Git tree entries, including file modes and archive attributes.
+# Keep this list in sync with is_allowed_package_path in towns.rs.
+package() {
+  gh api "repos/${1#https://github.com/}/git/trees/$2" |
+    jq -ce 'select(.truncated == false) | [.tree[] |
+      select(.path == "manifest.json" or .path == "features.jsonl" or
+             .path == "models" or .path == ".gitattributes") |
+      [.path, .mode, .sha]] | sort | select(length > 0)'
+}
+
+follow() {
+  local moved=false refresh_osm=false id repo branch shown now before after
+  gh release download maps -p towns.json
+  jq -r '.[] | select(.branch) | [.id, .repository, .branch, .commit] | @tsv' towns.json > branches
+  while IFS=$'\t' read -r id repo branch shown; do
+    now=$(git ls-remote --exit-code "$repo" "refs/heads/$branch" | cut -f1) || {
+      echo "::warning title=$id::could not read $repo"; continue
+    }
+    echo "$id: $branch is at ${now:0:7}, the map shows ${shown:0:7}"
+    [[ $now != "$shown" ]] || continue
+    if before=$(package "$repo" "$shown") && after=$(package "$repo" "$now") && [[ $before == "$after" ]]; then
+      echo "$id: package unchanged"
+      continue
+    fi
+    moved=true
+    break
+  done < branches
+  if [[ $CHECK_OSM == true ]]; then
+    if gh release download maps -p osm.json; then
+      refresh_osm=$(probe)
+    else
+      refresh_osm=true
+    fi
+  fi
+  if [[ $moved == true || $refresh_osm == true ]]; then
+    gh workflow run world.yml --ref main -f refresh="$refresh_osm"
+  fi
+}
+
+checksum() {
+  local line
+  [[ $1 =~ ^https://download\.geofabrik\.de/[a-zA-Z0-9_./-]+\.osm\.pbf$ ]] || return 1
+  line=$(curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 "$1.md5") || return 1
+  [[ $line =~ ^([0-9a-f]{32})[[:space:]] ]] || return 1
+  echo "${BASH_REMATCH[1]}"
+}
+
+# The clock advances only on a successful refresh, never on a town-only build.
+probe() {
+  local age refreshed url shown latest
+  refreshed=$(jq -er '.refreshed | numbers' osm.json)
+  age=$(( $(date +%s)/86400 - refreshed/86400 ))
+  # Periodically revisit the index, surveys and imagery without sidecars.
+  if (( age >= 28 )); then echo true; return; fi
+  if (( age >= 7 )); then
+    while read -r url shown; do
+      if ! latest=$(checksum "$url"); then
+        echo "::warning::Could not check $url" >&2
+      elif [[ $shown != "$latest" ]]; then
+        echo "$url changed since publication" >&2
+        echo true
+        return
+      fi
+    done < <(jq -r '.extracts | to_entries[] | "\(.key) \(.value)"' osm.json)
+  fi
+  echo false
+}
+
+prepare() {
+  local url file cached latest
+  mkdir -p .maps/osm
+  while read -r url; do
+    file=".maps/osm/${url##*/}"
+    cached=
+    if [[ -f $file ]]; then cached=$(md5sum < "$file" | cut -d' ' -f1); fi
+    if [[ -z $cached || $REFRESH == true ]]; then
+      latest=$(checksum "$url") || latest=
+      if [[ -z $latest || $latest != "$cached" ]]; then
+        if [[ -n $latest ]] &&
+          curl -fsSL --connect-timeout 10 --retry 4 --retry-all-errors -o new.pbf "$url" &&
+          echo "$latest  new.pbf" | md5sum --check --status; then
+          mv new.pbf "$file"
+          cached=$latest
+        else
+          echo "::warning::Could not refresh $url" >&2
+          [[ -n $cached ]] || return 1
+          echo "complete=false" >> "$GITHUB_OUTPUT"
+        fi
+      fi
+    fi
+    echo "$url $cached"
+  done < extracts.txt > md5.txt
+  jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' md5.txt > md5.json
+}
+
+case "$1" in
+  follow) follow ;;
+  probe) probe ;;
+  prepare) prepare ;;
+  *) exit 2 ;;
+esac

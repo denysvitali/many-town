@@ -1,11 +1,10 @@
-# Keeps the map at the latest commit of the packages that name a branch: every
-# half hour it compares the branches with the commits on the live map, which
-# world.yml leaves in the `maps` release, and starts world.yml if one moved.
-name: Follow packages
+# Compare the live map with followed branches every half hour and open data daily.
+name: Follow map sources
 
 on:
   schedule:
     - cron: "13,43 * * * *"
+    - cron: "28 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -22,7 +21,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - run: |
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - env:
+          CHECK_OSM: ${{ github.event.schedule != '13,43 * * * *' }}
+        run: |
           set -euo pipefail
           # A running build may already have the change. If not, the next look finds it.
           for status in queued in_progress pending waiting; do
@@ -34,11 +39,4 @@ jobs:
           failed=$(gh run list -w world.yml -b main -L 1 --json conclusion,updatedAt \
             --jq '.[] | select(.conclusion == "failure" and (.updatedAt | fromdate) > now - 7200) | .updatedAt')
           if [ -n "$failed" ]; then echo "::warning::The last map failed at $failed. Trying again two hours after that."; exit 0; fi
-          gh release download maps -p towns.json
-          moved=
-          while IFS=$'\t' read -r id repo branch shown; do
-            now=$(git ls-remote --exit-code "$repo" "refs/heads/$branch" | cut -f1) || { echo "::warning title=$id::could not read $repo"; continue; }
-            echo "$id: $branch is at ${now:0:7}, the map shows ${shown:0:7}"
-            [ "$now" = "$shown" ] || moved=1
-          done < <(jq -r '.[] | select(.branch) | [.id, .repository, .branch, .commit] | @tsv' towns.json)
-          if [ -n "$moved" ]; then gh workflow run world.yml --ref main; fi
+          bash .github/world-sources.sh follow

@@ -19,19 +19,27 @@ on:
       - "regions/**"
       - "decisions.toml"
       - "proto/**"
+      - "assets/landscape/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "mise.toml"
       - "crates/map-*/**"
+      - "!crates/map-export/**"
       - "!crates/map-page/**"
       - "!crates/map-explorer/**"
       - "!crates/map-render/**"
       - "scripts/maps-release.sh"
       - ".github/fetch-towns.sh"
+      - ".github/world-sources.sh"
       - ".github/workflows/world.yml"
   pull_request:
     paths: *paths
-  schedule:
-    # Open data changes too: a fresh map every Monday. follow.yml looks after the packages.
-    - cron: "41 4 * * 1"
   workflow_dispatch:
+    inputs:
+      refresh:
+        description: Check for newer Geofabrik extracts
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -56,6 +64,8 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs }}
       extracts: ${{ steps.plan.outputs.extracts }}
       towns: ${{ steps.plan.outputs.towns }}
+      checksums: ${{ steps.plan.outputs.checksums }}
+      refreshed: ${{ steps.plan.outputs.complete != 'false' && steps.plan.outputs.refreshed || '0' }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,55 +74,42 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked --release -p map-package --bin many-town
-      - &extracts
-        id: osm
+      - id: osm
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .maps/osm
-          key: osm-${{ needs.plan.outputs.extracts || 'latest' }}
-          restore-keys: osm-
+          key: world-osm-latest
+          restore-keys: world-osm-
       - id: plan
+        env:
+          REFRESH: ${{ inputs.refresh || !steps.osm.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
           many=target/release/many-town
           .github/fetch-towns.sh $many pkgs
-          # The index, and the checksum of each extract used. New extracts come with the weekly map:
-          # one a day would build every tile again, and not every runner reaches Geofabrik.
+          if [[ $REFRESH == true ]]; then echo "refreshed=$(date +%s)" >> "$GITHUB_OUTPUT"; fi
           curl -fsSL --retry 6 --retry-all-errors -o geofabrik.json https://download.geofabrik.de/index-v1.json
           $many extracts pkgs geofabrik.json > extracts.txt
           cat extracts.txt
-          mkdir -p .maps/osm
-          while read -r url; do
-            file=".maps/osm/${url##*/}"
-            if [ ! -f "$file" ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
-              if curl -fsSL --connect-timeout 10 --retry 4 --retry-all-errors -o new.pbf "$url" &&
-                echo "$(curl -fsSL --retry 6 --retry-all-errors "$url.md5" | cut -d' ' -f1)  new.pbf" | md5sum --check --status; then
-                mv new.pbf "$file"
-              else
-                echo "::warning::No new ${url##*/}, keeping the one we have" >&2
-                [ -f "$file" ]
-              fi
-            fi
-            echo "$url $(md5sum < "$file" | cut -d' ' -f1)"
-          done < extracts.txt > md5.txt
-          jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' md5.txt > md5.json
+          bash .github/world-sources.sh prepare
+          echo "checksums=$(jq -c . md5.json)" >> "$GITHUB_OUTPUT"
           $many plan pkgs geofabrik.json md5.json world > /dev/null
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
             echo "towns=$(cat towns.json)"
-            echo "extracts=$(jq -r '[.extracts[] | "\(.md5) \(.url)"] | join(";")' world/plan.json)"
+            echo "extracts=$(sha256sum md5.json | cut -d' ' -f1)"
           } | tee -a "$GITHUB_OUTPUT"
           {
             echo "### World plan"
             jq -r '"\(.regions | length) regions, \(.landmarks) landmarks, \(.overlays) overlays, \(.jobs | length) jobs"' world/plan.json
             jq -r '.ambiguous[] | "- ambiguous: \(.key): \(.detail)"' world/blend-report.json
           } >> "$GITHUB_STEP_SUMMARY"
-      - if: github.event_name != 'pull_request' && steps.osm.outputs.cache-matched-key != format('osm-{0}', steps.plan.outputs.extracts)
+      - if: github.event_name != 'pull_request' && steps.osm.outputs.cache-matched-key != format('world-osm-{0}', steps.plan.outputs.extracts)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .maps/osm
-          key: osm-${{ steps.plan.outputs.extracts }}
+          key: world-osm-${{ steps.plan.outputs.extracts }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: world
@@ -158,7 +155,10 @@ jobs:
         with:
           name: world
           path: world
-      - *extracts
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .maps/osm
+          key: world-osm-${{ needs.plan.outputs.extracts }}
       # Unchanged units and what was made of big downloads come from the last
       # run. Photos and extracts would fill the whole cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -175,6 +175,7 @@ jobs:
           set -euo pipefail
           cp -r world/regions world/assets .
           # Pinned by checksum, so the builder never needs to download them.
+          mkdir -p .maps/osm
           cp world/osm/*.osm.pbf .maps/osm/
       - run: |
           set -euo pipefail
@@ -253,9 +254,16 @@ jobs:
           ./map-builder prune 2 --store maps
           ./map-builder validate --store maps
           bash maps-release.sh publish
-      # Which commits the map now shows: follow.yml compares them with the branches.
+      # Record the inputs only after the new map is live.
       - env:
           TOWNS: ${{ needs.plan.outputs.towns }}
+          CHECKSUMS: ${{ needs.plan.outputs.checksums }}
+          REFRESHED: ${{ needs.plan.outputs.refreshed }}
         run: |
           printf '%s\n' "$TOWNS" > towns.json
-          gh release upload maps towns.json --clobber
+          if [[ $REFRESHED == 0 ]] && gh release download maps -p osm.json; then
+            REFRESHED=$(jq -er '.refreshed | numbers' osm.json)
+          fi
+          jq -n --argjson extracts "$CHECKSUMS" --argjson refreshed "$REFRESHED" \
+            '{extracts: $extracts, refreshed: $refreshed}' > osm.json
+          gh release upload maps towns.json osm.json --clobber

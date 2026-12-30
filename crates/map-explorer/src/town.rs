@@ -223,6 +223,11 @@ impl Town {
         })
     }
 
+    /// Whether a building, obstacle or tree crown blocks standing there at eye height.
+    pub fn blocked(&self, lat: f64, lon: f64) -> bool {
+        self.blocks.values().any(|(_, b)| b.blocked(b.local(lat, lon)))
+    }
+
     /// Shortest horizontal displacement `[east_m, south_m]` that pushes a circle of `radius`
     /// metres out of any building standing at `above` metres over the ground.
     pub fn wall_push(&self, lat: f64, lon: f64, above: f64, radius: f64) -> Option<[f64; 2]> {

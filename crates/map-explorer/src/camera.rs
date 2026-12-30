@@ -618,7 +618,7 @@ impl Camera {
             let ahead = if over <= ROOFS { 0. } else { GAZE };
             if (x - s * ahead).hypot(y + c * ahead) < 30. {
                 if !world.town.knows(home.lat, home.lon) { return None; }
-                if !world.town.solid(home.lat, home.lon, EYE) { return Some(home); }
+                if !world.town.blocked(home.lat, home.lon) { return Some(home); }
                 return self.clear_site(home.lat, home.lon, home.heading, world);
             }
         }

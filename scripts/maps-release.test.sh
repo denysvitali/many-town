@@ -34,3 +34,47 @@ tar -cf in/region-a@2-of-2.tar maps
 bash "$script" merge > log
 grep -Fxq 'merge in/region-a@1-of-2/maps in/region-a@2-of-2/maps --store maps' calls
 grep -Fxq 'complete=true' output
+
+# The channel is live by the time we retire old packs. GitHub can return
+# an error either before or after it has actually deleted an asset.
+export PATH="$tmp:$PATH" GH_REPO=owner/repo
+mkdir release before
+echo old >before/rolling.fsdmap
+echo new >release/rolling.fsdmap
+touch release/snapshot-00000000000000000000.pb release/regions-v1-00000000000000000000-0.zst
+old=$(sha256sum before/rolling.fsdmap)
+export OLD="archive-v1-${old%% *}.sha256"
+export PACK=regions-v1-11111111111111111111-0.zst
+(cd release && sha256sum regions-*.zst) >"before/$OLD"
+printf '%064d  %s\n' 0 "$PACK" >>"before/$OLD"
+cat > gh <<'GITHUB'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "api repos/owner/repo/releases/tags/maps --jq .id") echo 1 ;;
+  "api --paginate repos/owner/repo/releases/1/assets?per_page=100 --jq .[].name")
+    echo rolling.fsdmap
+    if [[ $MODE != gone ]]; then echo "$PACK"; fi ;;
+  "api --paginate "*)
+    while read -r hash file; do printf '%s\tsha256:%s\n' "$file" "$hash"; done < <(cd release && sha256sum snapshot-*.pb *.zst *.sha256) ;;
+  "release upload maps release/rolling.fsdmap --clobber") echo publish >> actions ;;
+  "release delete-asset maps $PACK --yes")
+    echo delete >> actions
+    [[ $MODE == retry && $(grep -c delete actions) -gt 1 ]] ;;
+  "release delete-asset maps $OLD --yes") echo inventory >> actions ;;
+  *) echo "Unexpected gh command: $*" >&2; exit 1 ;;
+esac
+GITHUB
+printf '#!/usr/bin/env bash\nexit 0\n' > sleep
+chmod +x gh sleep
+for mode in retry gone; do
+  : > actions
+  MODE=$mode bash "$script" publish
+  expected=(publish delete)
+  if [[ $mode == retry ]]; then expected+=(delete); fi
+  diff -u <(printf '%s\n' "${expected[@]}" inventory) actions
+done
+: > actions
+if MODE=broken bash "$script" publish >failure; then exit 1; fi
+grep -Fq "could not retire $PACK" failure
+diff -u <(printf '%s\n' publish delete delete delete) actions

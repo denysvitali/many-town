@@ -62,6 +62,22 @@ probe() {
   cmp sample <(dd if="$asset" bs=1 skip="$start" count=$((end - start + 1)) status=none)
 }
 
+# An error deleting a retired asset can also mean GitHub lost the reply
+# after deleting it. Recheck the release before retrying just that asset.
+retire() {
+  local endpoint=$1 name=$2 delay
+  for delay in 2 8 0; do
+    if gh release delete-asset maps "$name" --yes; then return 0; fi
+    if gh api --paginate "$endpoint" --jq '.[].name' > remaining &&
+       grep -qxF "$head" remaining && ! grep -qxF "$name" remaining; then
+      return 0
+    fi
+    if ((delay)); then sleep "$delay"; fi
+  done
+  echo "::error::Published the map but could not retire $name"
+  return 1
+}
+
 publish() {
   ./map-builder pack --store maps --to release
   local list id file digest count old
@@ -103,7 +119,7 @@ publish() {
   du -sh release | tee -a "$GITHUB_STEP_SUMMARY"
   # Retire the former Pages download only after publishing the verified packs.
   if grep -qF site.tar$'\t' existing; then
-    gh release delete-asset maps site.tar --yes
+    retire "$endpoint" site.tar
   fi
   # Same retention as prune 2. Only retire assets from our verified prior
   # inventory, never unrelated assets or anything still used by a rollback.
@@ -111,9 +127,9 @@ publish() {
     old=$(inventory before)
     if [[ "$old" != "$list" ]]; then
       while read -r digest file; do
-        if ! test -f "release/$file"; then gh release delete-asset maps "$file" --yes; fi
+        if ! test -f "release/$file"; then retire "$endpoint" "$file"; fi
       done < "before/$old"
-      gh release delete-asset maps "$old" --yes
+      retire "$endpoint" "$old"
     fi
   fi
 }

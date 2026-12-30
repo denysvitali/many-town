@@ -76,6 +76,22 @@ fn make_glb(quads: &[([[f32; 3]; 4], &str)]) -> Vec<u8> {
     out
 }
 
+#[test]
+fn fountain_spray_and_the_pool_below_use_different_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = [[-1., 0., 1.], [1., 0., 1.], [1., 0., -1.], [-1., 0., -1.]];
+    // The returning jet has an underside facing down towards the pool.
+    let spray = [[0., 2., 0.], [0., 1., -1.], [1., 1., -1.], [1., 2., 0.]];
+    for material in ["water.aerated", "water.spray", "water.foam", "water.stream", "water.cascade_93cce6"] {
+        let model = make_glb(&[(pool, "water.51accd"), (spray, material)]);
+        fs::write(dir.path().join("fountain.glb"), model).unwrap();
+        let obj = map_package::compile::glb_to_obj(dir.path(), "fountain.glb", 0.0).unwrap();
+        assert!(obj.contains("usemtl cascade_"), "{material}: {obj}");
+        assert!(obj.contains("usemtl water_"), "{material}: {obj}");
+        assert_eq!(obj.lines().filter(|l| l.starts_with("f ")).count(), 4);
+    }
+}
+
 /// Asymmetric L-shaped roof + base at height `h`, optionally mirrored on X.
 fn l_shape_glb(h: f32, mirror_x: bool) -> Vec<u8> {
     let sx = if mirror_x { -1.0 } else { 1.0 };

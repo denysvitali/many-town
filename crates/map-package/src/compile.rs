@@ -964,7 +964,9 @@ fn map_material_to_finish(name: &str) -> &'static str {
         ("metal", "ribbed") => "ribbed",
         ("lamp", "backlit") => "backlit",
         ("rubble", "riprap") => "riprap",
-        ("water", "cascade") => "cascade",
+        // Fountain jets have visible undersides. Keep their spray in the
+        // two-sided cascade pass and the pool in the water surface pass.
+        ("water", "cascade" | "aerated" | "spray" | "foam" | "stream") => "cascade",
         ("stone", _) => "ashlar",
         ("rubble", _) => "riprap",
         ("marble", _) => "marble",

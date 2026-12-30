@@ -83,11 +83,11 @@ function buildSkater() {
 
   const armGeo = new THREE.CapsuleGeometry(0.052, 0.38, 4, 8);
   const armL = new THREE.Mesh(armGeo, hoodieMat);
-  armL.position.set(-0.22, 0.88, -0.08);
-  armL.rotation.z = 0.45;
+  armL.position.set(-0.22, 0.78, -0.06);
+  armL.rotation.z = -0.35;
   const armR = new THREE.Mesh(armGeo, hoodieMat);
-  armR.position.set(0.22, 0.88, 0.08);
-  armR.rotation.z = -0.45;
+  armR.position.set(0.22, 0.78, 0.06);
+  armR.rotation.z = 0.35;
   body.add(armL, armR);
 
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 10), skinMat);
@@ -235,57 +235,86 @@ function applyLighting(nextTime) {
   ui.btnTime.textContent = TIME_LABELS[timeOfDay];
 }
 
-// Pick a smooth downhill street spawn point + scatter golden rings along real roads!
+// Pick a wide, sunny street spawn with clear sightline (e.g. Limmatquai / plaza)
+// and scatter golden rings along open streets!
 function populateCourse() {
   const spots = collider.roadSpots;
-  // Find highest open street spot near center so players immediately get a fun downhill line!
+  // Prefer wide open asphalt/paving spots with clear street ahead (no wall in front).
+  const isClearAhead = (s, heading) => {
+    const fx = -Math.sin(heading), fz = -Math.cos(heading);
+    let score = 0;
+    for (let dist = 4; dist <= 28; dist += 4) {
+      const px = s.x + fx * dist, pz = s.z + fz * dist;
+      const g = collider.sampleGround(px, pz, s.y + 4);
+      if (!g || Math.abs(g.y - s.y) > 4.5) return -1e6;
+      const probePos = { x: px, y: g.y, z: pz };
+      const probeVel = { x: fx, y: 0, z: fz };
+      if (collider.resolveWall(probePos, probeVel, 2.2)) return -1e6;
+      score += g.kind === "asphalt" ? 3 : g.kind === "paving" ? 2 : 0.5;
+      // Bonus for gentle downhill slope ahead
+      score += Math.max(0, (s.y - g.y) * 1.5);
+    }
+    return score;
+  };
+
   let bestSpawn = null;
+  let bestHeading = 0;
   let bestScore = -Infinity;
-  for (const s of spots) {
+  const stride = Math.max(1, Math.floor(spots.length / 220));
+  for (let i = 0; i < spots.length; i += stride) {
+    const s = spots[i];
+    if (s.kind !== "asphalt" && s.kind !== "paving") continue;
     const r = Math.hypot(s.x, s.z);
-    if (r > 70) continue;
-    // Prefer higher elevation near center so you carve downhill toward the river.
-    const sc = s.y * 2.0 - r * 0.15;
-    if (sc > bestScore) {
-      bestScore = sc;
-      bestSpawn = s;
+    if (r > 95) continue;
+    for (let k = 0; k < 8; k++) {
+      const h = (k / 8) * Math.PI * 2;
+      const ahead = isClearAhead(s, h);
+      if (ahead < 0) continue;
+      // Prefer sunlit open streets (asphalt) close to center looking toward landmarks.
+      const sc = ahead + (s.kind === "asphalt" ? 8 : 0) - r * 0.08;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestSpawn = s;
+        bestHeading = h;
+      }
     }
   }
   if (bestSpawn) {
     state.spawnPos.set(bestSpawn.x, bestSpawn.y + 0.05, bestSpawn.z);
-    // Aim downhill toward lower elevation (e.g. toward Limmatquai / negative X).
-    let lowX = 0, lowZ = 0, count = 0;
-    for (const s of spots) {
-      if (s.y < bestSpawn.y - 2) {
-        lowX += s.x - bestSpawn.x;
-        lowZ += s.z - bestSpawn.z;
-        count++;
-      }
-    }
-    state.spawnHeading = count ? Math.atan2(-lowX, -lowZ) : Math.PI * 0.5;
+    state.spawnHeading = bestHeading;
   } else {
     const g = collider.sampleGround(0, 0);
     state.spawnPos.set(0, (g?.y ?? 0) + 0.1, 0);
     state.spawnHeading = 0;
   }
 
-  // Place 16 golden checkpoint rings well-spaced across real streets & plazas.
+  // Place 16 golden checkpoint rings: first 3 directly along the opening line so
+  // you immediately see glowing rings right ahead of you!
   const ringGeo = new THREE.TorusGeometry(1.15, 0.12, 10, 24);
   const ringMat = new THREE.MeshStandardMaterial({
     color: 0xffbe3b, emissive: 0xff8c1a, emissiveIntensity: 0.65, roughness: 0.25, metalness: 0.75,
   });
   const chosen = [];
-  // Deterministic stride across road spots sorted by elevation (high -> low = downhill flow!).
-  const sorted = [...spots].sort((a, b) => b.y - a.y);
-  for (const s of sorted) {
-    if (chosen.length >= 16) break;
-    if (Math.hypot(s.x - state.spawnPos.x, s.z - state.spawnPos.z) < 10) continue;
-    if (chosen.some((c) => Math.hypot(c.x - s.x, c.z - s.z) < 20)) continue;
+  const addRing = (x, y, z) => {
     const mesh = new THREE.Mesh(ringGeo, ringMat.clone());
-    mesh.position.set(s.x, s.y + 1.55, s.z);
+    mesh.position.set(x, y + 1.55, z);
     mesh.castShadow = false;
     scene.add(mesh);
-    chosen.push({ x: s.x, y: s.y + 1.55, z: s.z, mesh, collected: false });
+    chosen.push({ x, y: y + 1.55, z, mesh, collected: false });
+  };
+  const fx = -Math.sin(state.spawnHeading), fz = -Math.cos(state.spawnHeading);
+  for (const dist of [14, 30, 46]) {
+    const rx = state.spawnPos.x + fx * dist;
+    const rz = state.spawnPos.z + fz * dist;
+    const g = collider.sampleGround(rx, rz, state.spawnPos.y + 5);
+    if (g && (g.kind === "asphalt" || g.kind === "paving")) addRing(rx, g.y, rz);
+  }
+  const sorted = [...spots].sort((a, b) => (b.kind === "asphalt" ? 1 : 0) - (a.kind === "asphalt" ? 1 : 0) || b.y - a.y);
+  for (const s of sorted) {
+    if (chosen.length >= 16) break;
+    if (Math.hypot(s.x - state.spawnPos.x, s.z - state.spawnPos.z) < 12) continue;
+    if (chosen.some((c) => Math.hypot(c.x - s.x, c.z - s.z) < 20)) continue;
+    addRing(s.x, s.y, s.z);
   }
   state.rings = chosen;
 
@@ -749,8 +778,8 @@ function updateSkaterVisuals(dt, time) {
 
   // Arms balance wave during grind/manual
   const wave = state.grinding || state.manual ? Math.sin(time * 10) * 0.25 + state.balance * 0.5 : 0;
-  skater.armL.rotation.z = 0.45 + wave;
-  skater.armR.rotation.z = -0.45 + wave;
+  skater.armL.rotation.z = -0.35 + wave;
+  skater.armR.rotation.z = 0.35 + wave;
 
   // Rotate golden rings
   for (const r of state.rings) {

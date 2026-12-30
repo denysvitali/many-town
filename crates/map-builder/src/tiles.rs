@@ -310,7 +310,7 @@ impl<'a> World<'a> {
         self.cover(&mut meshes, &local, &surface, &self.covers[&tile], true);
         let cover = &self.covers[&tile];
         let walks = Rows::new(&Shape(cover.cuts.iter().map(|c| &c.1).chain([&cover.ground]).flat_map(|l| l[WALKS].2.0.iter().cloned()).collect()));
-        solid::retain(&mut meshes, &local, &surface, self.roads, &self.banks.bridges.beds, &self.landings, &self.spans, |p| if walks.contains(p) { RAISED } else { 0. });
+        solid::retain(&mut meshes, &local, &surface, self.roads, &self.banks.bridges.beds, &self.landings, &self.spans, |p| self.around.closes_cut(p), |p| if walks.contains(p) { RAISED } else { 0. });
         self.banks.bridges.draw(&mut meshes, &local, &surface, self.roads);
         let area = local.shape();
         let pavement: Vec<_> = self.roads.decks.iter().zip(&self.hoods).zip(&self.galleries).map(|((deck, open), gallery)| {

@@ -139,14 +139,22 @@ impl<'a> Around<'a> {
         Self { inputs, buildings, near, shops, frontages: BTreeMap::new(), streets }
     }
 
+    fn inside(&self, p: P, accept: impl Fn(&Building) -> bool) -> bool {
+        self.near.get(&cell(p)).is_some_and(|l| l.iter().map(|&i| &self.buildings[i as usize])
+            .any(|o| accept(o) && o.polygon.contains(p)))
+    }
+
+    pub fn closes_cut(&self, p: P) -> bool {
+        self.inside(p, |b| b.min_height == 0. && !garages::parking(b))
+    }
+
     /// At how many of three places along a wall another building stands before
     /// it and is so high at least.
     fn covered(&self, a: P, c: P, high: f64) -> usize {
         let out = -(c - a).normalize_or_zero().perp();
         [0.2, 0.5, 0.8].into_iter().filter(|&t| {
             let p = a.lerp(c, t) + out * 0.5;
-            self.near.get(&cell(p)).is_some_and(|l| l.iter().map(|&i| &self.buildings[i as usize])
-                .any(|o| o.min_height < 0.5 && o.height - o.roof_height > high && o.polygon.contains(p)))
+            self.inside(p, |o| o.min_height < 0.5 && o.height - o.roof_height > high)
         }).count()
     }
 
@@ -221,6 +229,11 @@ pub fn building(meshes: &mut Meshes, local: &Local, surface: &Surface, around: &
             front: front as i32, levels: b.levels, built: b.built[1], ground: use_at_street as i32, ..looks
         } } else { looks });
     }
+    // A lower sidewalk can run right up to the facade. Extend the
+    // foundation to it without moving the storeys or lowering a bridge.
+    let floor = if !decks && b.min_height == 0. && part == 0 {
+        b.polygon.rings[0].iter().map(|&p| surface.ground.floor(p) - 0.3).fold(floor, f64::min).max(foot - 10.)
+    } else { floor };
     let rings = if decks && planes.len() == 1 { &[][..] } else { b.polygon.rings.as_slice() };
     for ring in rings {
         let floor = if decks { eaves } else { floor };
@@ -510,7 +523,7 @@ fn split(cuts: &mut Vec<P>, start: P, p: P) {
 /// What a wall keeps back: beyond it, the ground or another cut. `raised` says
 /// how high the paving at a place is above either.
 #[expect(clippy::too_many_arguments)]
-pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roads, beds: &[BridgeBed], landings: &[Landing], spans: &[Span], raised: impl Fn(P) -> f64) {
+pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roads, beds: &[BridgeBed], landings: &[Landing], spans: &[Span], inside: impl Fn(P) -> bool, raised: impl Fn(P) -> f64) {
     let ground = surface.ground;
     let area = [local.rim[0] - 1., local.rim[1] + 1.];
     let decks: Vec<&Deck> = roads.decks.iter().filter(|d| geom::overlaps(d.outline.bounds(), area)).collect();
@@ -555,6 +568,10 @@ pub fn retain(meshes: &mut Meshes, local: &Local, surface: &Surface, roads: &Roa
                     let [mine, theirs] = [-0.1, 0.1].map(|d| raised((w[0] + w[1]) / 2. + out * d));
                     let step = (high[0] + high[1] - floor[0] - floor[1]) / 2.;
                     if step.abs() + mine + theirs < 0.02 { continue; }
+                    // A shop built into the bank closes the cut itself.
+                    // A second wall inside it can stick through the roof.
+                    if step > 0. && below.is_none() && other.is_none()
+                        && inside(middle) && inside(w[0]) && inside(w[1]) { continue; }
                     // A pavement can follow the edge of a cut back to level
                     // ground. Its riser belongs to this seam, not either
                     // surface's own curtain. Rounding the bare heights must
@@ -1325,7 +1342,7 @@ mod tests {
         let surface = Surface { ground: &ground, stride: 1 };
         for inside in [false, true] {
             let mut meshes = Meshes::new();
-            retain(&mut meshes, &local, &surface, &Roads::default(), &[], &[], &[], |p| if (p.x > 60.) == inside { map_core::RAISED } else { 0. });
+            retain(&mut meshes, &local, &surface, &Roads::default(), &[], &[], &[], |_| false, |p| if (p.x > 60.) == inside { map_core::RAISED } else { 0. });
             let kerb = meshes.remove(&(Material::Kerb as i32)).unwrap().finish();
             let mut length = 0;
             for t in kerb.indices.chunks_exact(3) {
@@ -1334,6 +1351,25 @@ mod tests {
             }
             assert_eq!(length, 65536);
         }
+    }
+
+    #[test]
+    fn the_shop_closes_a_cut_but_the_exposed_bank_still_has_a_wall() {
+        let frame = map_core::Frame::new(TileId { z: 14, x: 8580, y: 5737 });
+        let mut ground = Ground::new(&frame, &Terrain::default());
+        ground.heights.fill(5.);
+        let bounds = [P::ZERO, P::splat(64.)];
+        let local = Local { tile: frame.tile, bounds, rim: bounds, base: 0., grain: [1.; 2] };
+        let cut = Polygon::rectangle([P::new(32., -1.), P::new(70., 70.)]);
+        let street = (0..ground.heights.len()).map(|i| (i, 0.)).collect();
+        ground.cuts.push(Cut::new(0, cut.into(), street));
+        let surface = Surface { ground: &ground, stride: 1 };
+        let mut meshes = Meshes::new();
+        retain(&mut meshes, &local, &surface, &Roads::default(), &[], &[], &[], |p| p.y > 32., |_| 0.);
+        let wall = meshes.remove(&(Material::Concrete as i32)).unwrap().finish();
+        // Tile Y increases to the south. Allow for the panel straddling the corner.
+        assert!(wall.vertices.iter().all(|v| v.at[1] > 20000));
+        assert!(wall.vertices.iter().any(|v| v.at[1] > 50000 && v.at[2] > 5000));
     }
 
     #[test]
@@ -1350,7 +1386,7 @@ mod tests {
         let deck = Deck { structure: Structure::Bridge, layer: 1, heights: vec![2.; 2], asphalt: outline.clone(), outline, line, roads: vec![], bore: Bore::STREET };
         let roads = Roads { decks: vec![deck], ..Default::default() };
         let mut meshes = Meshes::new();
-        retain(&mut meshes, &local, &surface, &roads, &[], &[], &[], |_| 0.);
+        retain(&mut meshes, &local, &surface, &roads, &[], &[], &[], |_| false, |_| 0.);
         let wall = meshes.remove(&(Material::Concrete as i32)).unwrap().finish();
         // Across the road there is only the supporting wall. The side
         // parapets still rise above the approach.

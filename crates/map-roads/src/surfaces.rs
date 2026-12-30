@@ -37,6 +37,16 @@ pub(super) fn surveyed<'a>(inputs: &'a Inputs, kind: &'a str) -> impl Iterator<I
     })
 }
 
+pub(super) fn footprints(inputs: &Inputs) -> impl Iterator<Item = &Polygon> {
+    inputs.features.iter().filter_map(|f| {
+        let raised = ["min_height", "building:min_level", "layer"].iter().any(|k| f.tag(k).is_some_and(|v| v != "0"));
+        match &f.geometry {
+            Geometry::Area(p) if tags::set(&f.tags, "building") && !raised && !matches!(f.tag("building"), Some("roof" | "carport")) => Some(p),
+            _ => None,
+        }
+    })
+}
+
 impl Survey {
     fn new(inputs: &Inputs, net: &Network, circles: &Circuits, cycles: &Shape) -> Self {
         let [island, walk, road] = ["island", "walk", "road"].map(|kind| Shape::union(surveyed(inputs, kind)));
@@ -721,13 +731,7 @@ fn photo_edges(inputs: &Inputs, net: &Network, survey: &Survey) -> Vec<[f64; 2]>
     const FLANK: usize = 5;
     let mut edges: Vec<[f64; 2]> = net.roads.iter().map(|r| [r.width / 2., r.width / 2.]).collect();
     let Some(photo) = &inputs.photo else { return edges };
-    let buildings: Vec<([P; 2], &Polygon)> = inputs.features.iter().filter_map(|f| {
-        let raised = ["min_height", "building:min_level", "layer"].iter().any(|k| f.tag(k).is_some_and(|v| v != "0"));
-        match &f.geometry {
-            Geometry::Area(p) if tags::set(&f.tags, "building") && !raised && !matches!(f.tag("building"), Some("roof" | "carport")) => Some((p.bounds(), p)),
-            _ => None,
-        }
-    }).collect();
+    let buildings: Vec<_> = footprints(inputs).map(|p| (p.bounds(), p)).collect();
 
     for (i, road) in net.roads.iter().enumerate() {
         let m = net.frame.metre(road.line[0]);
@@ -1015,13 +1019,7 @@ pub fn build(inputs: &Inputs, net: &Network, sites: &[Site], out: &mut Roads) {
     let walks = Shape::union(paved.sidewalk).or(&paths).minus(&Shape::union(between.apart));
     let walks = walks.or(&survey.walk);
     let seams = close(&walks.or(&asphalt), &paths, paths.bounds());
-    let buildings = inputs.features.iter().filter_map(|f| {
-        let raised = ["min_height", "building:min_level", "layer"].iter().any(|k| f.tag(k).is_some_and(|v| v != "0"));
-        match &f.geometry {
-            Geometry::Area(p) if tags::set(&f.tags, "building") && !raised && !matches!(f.tag("building"), Some("roof" | "carport")) => Some(p),
-            _ => None,
-        }
-    });
+    let buildings = footprints(inputs);
     // In one step: each overlay goes over the whole unit.
     let taken = Shape(asphalt.0.iter().chain(&island.0).chain(buildings).cloned().collect());
     let sidewalk = Shape(walks.0.into_iter().chain(seams).collect()).minus(&taken);

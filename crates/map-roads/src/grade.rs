@@ -89,6 +89,8 @@ pub struct Profile {
     /// How far the ground has to give way for a bridge or tunnel.
     cuts: Vec<f64>,
     walks: geom::Rows,
+    buildings: geom::Rows,
+    frontage_area: Shape,
     terrain: Terrain,
     frame: Frame,
 }
@@ -155,10 +157,15 @@ impl Profile {
 
     pub fn new(net: &Network, inputs: &Inputs, bare: &Ground) -> Self {
         let height = |p: P| inputs.terrain.at(p).unwrap_or_else(|| bare.at(p));
+        let walks = Shape(crate::surfaces::surveyed(inputs, "walk").collect());
+        let buildings = if walks.is_empty() { Shape::default() } else {
+            Shape::union(crate::surfaces::footprints(inputs).cloned())
+        };
         let mut it = Self {
             samples: vec![], links: vec![], runs: vec![], shared: vec![], spans: vec![],
             roads: vec![vec![]; net.roads.len()], nodes: BTreeMap::new(), cuts: vec![],
-            walks: geom::Rows::new(&Shape(crate::surfaces::surveyed(inputs, "walk").collect())),
+            walks: geom::Rows::new(&walks), buildings: geom::Rows::new(&buildings),
+            frontage_area: Shape(walks.0.into_iter().chain(buildings.0).collect()),
             terrain: inputs.terrain.clone(), frame: inputs.frame,
         };
         for (i, road) in net.roads.iter().enumerate() {
@@ -758,18 +765,59 @@ impl Profile {
         ground
     }
 
-    /// Surveyed asphalt can be wider than its road. A cut takes in what
-    /// belongs to it, up to other roads.
+    /// Extend the lower surface through a continuous surveyed walk to a
+    /// building against a higher terrace. The DEM smears the last metres
+    /// of the wall into the walk. Before that it must be at street level.
+    fn frontage(&self, s: &Sample, level: f64, side: f64) -> Option<[P; 2]> {
+        let out = s.along.perp() * side;
+        let start = s.at + out * s.reach;
+        let at = start + out * (EDGE + 0.3) * s.metre;
+        if !self.walks.contains(at) || (self.terrain.at(at)? - level).abs() > LEVEL { return None; }
+        let ray = [at, at + out * (SHOULDER + WALL) * s.metre];
+        let t = self.walks.edges(geom::bounds(&ray))
+            .filter_map(|edge| crate::index::cross(ray, edge).map(|c| c.0)).reduce(f64::min)?;
+        let end = at.lerp(ray[1], t);
+        // Put the retaining face just behind the frontage, inside the
+        // building. Do not widen onto an open bank or a separate path.
+        let behind = end + out * s.metre;
+        if !self.buildings.contains(behind) || self.terrain.at(end + out * WALL * s.metre)? - level < DROP { return None; }
+        let stop = at.distance(end) / s.metre - WALL;
+        for i in 1..=stop as usize {
+            if (self.terrain.at(at + out * i as f64 * s.metre)? - level).abs() > LEVEL { return None; }
+        }
+        Some([start, behind])
+    }
+
+    /// Surveyed asphalt and walks can be wider than their road. A cut
+    /// takes in what belongs to it, up to other roads.
     pub fn widen(&self, ground: &mut Ground, asphalt: &Shape) {
         if ground.cuts.is_empty() { return; }
-        let (sunk, _) = self.sunk(&self.levels());
+        let levels = self.levels();
+        let (sunk, _) = self.sunk(&levels);
         // A highway can leave its own cut through the side. Moving
         // that boundary across the pavement after fitting the grades
         // would put a wall back in the lane.
         let lanes = self.strips(|i| self.samples[i].highway, |s| s.half);
+        let mut walks = vec![vec![]; sunk.ends.len()];
+        for (i, s) in self.samples.iter().enumerate() {
+            let Some(id) = sunk.cut[i] else { continue };
+            for side in [-1., 1.] {
+                if let Some(line) = self.frontage(s, levels[i], side) {
+                    walks[id].extend(geom::stroke(&line, 2. * STEP * s.metre, geom::Cap::Butt).0);
+                }
+            }
+        }
         for k in 0..ground.cuts.len() {
             let id = ground.cuts[k].id;
-            let beside = self.bands(|i| sunk.cut[i] == Some(id), BESIDE).and(asphalt).minus(&ground.cuts[k].shape).minus(&lanes);
+            let mut extra = self.bands(|i| sunk.cut[i] == Some(id), BESIDE).and(asphalt);
+            if !walks[id].is_empty() {
+                // Stop at the ends of the surveyed frontage, allowing
+                // for small offsets between survey and building edges.
+                let strip = Shape::union(std::mem::take(&mut walks[id])).and(&self.frontage_area).close(0.4);
+                let joined = strip.0.into_iter().filter(|p| !ground.cuts[k].shape.and(&Shape::from(p.clone())).is_empty());
+                extra = extra.or(&Shape(joined.collect()));
+            }
+            let beside = extra.minus(&ground.cuts[k].shape).minus(&lanes);
             // Piece by piece: only few other roads are near each.
             let more = beside.0.into_iter().filter(|p| p.area() > 0.05 * self.frame.metre(p.rings[0][0]).powi(2)).flat_map(|piece| {
                 let [lo, hi] = piece.bounds();
@@ -849,6 +897,17 @@ impl Profile {
                 (p + out * reach, out)
             });
             visit(s.at, s.half, s.reach, s.weight * s.priority, head, levels[id]);
+            // The corner carrying the last bit of walk can be a grid
+            // diagonal away, underneath the building. Keep it at road
+            // grade on the cut only. The upper terrace keeps its height.
+            if !open {
+                for side in [-1., 1.] {
+                    if let Some([_, end]) = self.frontage(s, levels[id], side) {
+                        let reach = (ground.step * std::f64::consts::SQRT_2 - SHOULDER * s.metre).max(0.);
+                        visit(end, s.half, reach, s.weight * s.priority, None, levels[id]);
+                    }
+                }
+            }
             // Halfway to the next, so that the sum hardly depends on where
             // the samples are.
             for &(next, d) in &self.links[id] {
@@ -1132,7 +1191,7 @@ fn a_terrace_behind_a_surveyed_walk_does_not_lift_the_walk() {
     use map_core::{fixture, Evidence, Feature, Geometry, Id, Kind, Polygon, Terrain};
     // The guessed edge of the road cut falls inside a wide sidewalk.
     // The terrain goes up five metres either there or behind the walk.
-    let build = |wall: f64, surveyed: bool| {
+    let build = |wall: f64, surveyed: bool, shop: bool| {
         let mut inputs = fixture::town();
         let centre = -5.8;
         inputs.features = vec![Feature {
@@ -1144,7 +1203,14 @@ fn a_terrace_behind_a_surveyed_walk_does_not_lift_the_walk() {
             inputs.features.push(Feature {
                 id: Id::new(Kind::OsmWay, 2), source: 0, evidence: Evidence::Mapped,
                 tags: [("survey:surface".into(), "walk".into())].into(),
-                geometry: Geometry::Area(Polygon::rectangle([P::new(-2.4, -100.), P::new(4., 100.)])),
+                geometry: Geometry::Area(Polygon::rectangle([P::new(-2.4, -100.), P::new(4., if shop { 8.5 } else { 100. })])),
+            });
+        }
+        if shop {
+            inputs.features.push(Feature {
+                id: Id::new(Kind::OsmWay, 3), source: 0, evidence: Evidence::Mapped,
+                tags: [("building".into(), "kiosk".into())].into(),
+                geometry: Geometry::Area(Polygon::rectangle([P::new(4., -100.), P::new(9., 8.5)])),
             });
         }
         inputs.terrain = Terrain {
@@ -1152,12 +1218,28 @@ fn a_terrace_behind_a_surveyed_walk_does_not_lift_the_walk() {
             heights: (0..41 * 41).map(|i| if f64::from(i % 41) - 20. >= wall { 414. } else { 409. }).collect(),
         };
         let bare = Ground::new(&inputs.frame, &inputs.terrain);
-        Profile::new(&crate::graph::build(&inputs), &inputs, &bare).shape(&bare)
+        let profile = Profile::new(&crate::graph::build(&inputs), &inputs, &bare);
+        let mut ground = profile.shape(&bare);
+        profile.widen(&mut ground, &Shape::default());
+        ground
     };
-    let ground = build(4., true);
+    let ground = build(4., true, false);
     assert!(!ground.cuts.is_empty());
     assert!((ground.at(P::ZERO) - 409.).abs() < 0.1);
     assert!(ground.at(P::X * 10.) > 413.);
-    assert!(build(0., true).at(P::ZERO) > 413.);
-    assert!(build(4., false).at(P::ZERO) > 413.);
+    assert!(build(0., true, true).floor(P::X * 3.) > 413.);
+    assert!(build(4., false, true).at(P::ZERO) > 413.);
+
+    // Check the full walk, including the last triangle whose far corner
+    // lies underneath the shop. The terrace behind it stays up.
+    let shops = build(4., true, true);
+    // Do not extend the cut past the end of the surveyed frontage.
+    assert!(!shops.cuts.iter().any(|c| c.contains(P::new(3., 9.))));
+    for y in [-7., -3., 0., 3., 7.] {
+        for x in [-2., 0., 2., 3.95] {
+            let height = shops.floor(P::new(x, y));
+            assert!((height - 409.).abs() < 0.1, "({x}, {y}): {height}");
+        }
+        assert!(shops.floor(P::new(10., y)) > 413.);
+    }
 }

@@ -88,6 +88,7 @@ pub struct Profile {
     nodes: BTreeMap<u64, usize>,
     /// How far the ground has to give way for a bridge or tunnel.
     cuts: Vec<f64>,
+    walks: geom::Rows,
     terrain: Terrain,
     frame: Frame,
 }
@@ -157,6 +158,7 @@ impl Profile {
         let mut it = Self {
             samples: vec![], links: vec![], runs: vec![], shared: vec![], spans: vec![],
             roads: vec![vec![]; net.roads.len()], nodes: BTreeMap::new(), cuts: vec![],
+            walks: geom::Rows::new(&Shape(crate::surfaces::surveyed(inputs, "walk").collect())),
             terrain: inputs.terrain.clone(), frame: inputs.frame,
         };
         for (i, road) in net.roads.iter().enumerate() {
@@ -586,6 +588,11 @@ impl Profile {
                 let run = profile.windows(2).skip_while(|w| !steep(w)).take_while(steep).last();
                 let level = run.map_or(near, |w| w[1]);
                 let at = s.at + s.along.perp() * side * (s.reach + (EDGE + 0.3) * s.metre);
+                // A terrace can start behind a wide sidewalk. The wall
+                // search sees its top several metres away, but the bank
+                // here is still on the surveyed walk at street level.
+                let level = if level - near > DROP && (near - levels[i]).abs() < LEVEL
+                    && self.walks.contains(at) { levels[i] } else { level };
                 // Not on another road, which has a level of its own.
                 let taken = index.within(at, 12. * s.metre).any(|j| {
                     let o = &self.samples[j];
@@ -1118,4 +1125,39 @@ fn a_short_cycle_path_seam_leaves_the_next_lane_level() {
     assert!((path(0.04) - path(0.06)).abs() < 0.005);
     let lane = |y| ground.floor(P::new(0.9, y) * step);
     assert!((lane(0.75) - lane(0.25)).abs() < 0.075 * step / 2.);
+}
+
+#[test]
+fn a_terrace_behind_a_surveyed_walk_does_not_lift_the_walk() {
+    use map_core::{fixture, Evidence, Feature, Geometry, Id, Kind, Polygon, Terrain};
+    // The guessed edge of the road cut falls inside a wide sidewalk.
+    // The terrain goes up five metres either there or behind the walk.
+    let build = |wall: f64, surveyed: bool| {
+        let mut inputs = fixture::town();
+        let centre = -5.8;
+        inputs.features = vec![Feature {
+            id: Id::new(Kind::OsmWay, 1), source: 0, evidence: Evidence::Mapped,
+            tags: [("highway".into(), "residential".into()), ("width".into(), "6.8".into()), ("sidewalk".into(), "both".into())].into(),
+            geometry: Geometry::Line(vec![(1, P::new(centre, -100.)), (2, P::new(centre, 100.))]),
+        }];
+        if surveyed {
+            inputs.features.push(Feature {
+                id: Id::new(Kind::OsmWay, 2), source: 0, evidence: Evidence::Mapped,
+                tags: [("survey:surface".into(), "walk".into())].into(),
+                geometry: Geometry::Area(Polygon::rectangle([P::new(-2.4, -100.), P::new(4., 100.)])),
+            });
+        }
+        inputs.terrain = Terrain {
+            origin: P::splat(-20.), step: 1., columns: 41,
+            heights: (0..41 * 41).map(|i| if f64::from(i % 41) - 20. >= wall { 414. } else { 409. }).collect(),
+        };
+        let bare = Ground::new(&inputs.frame, &inputs.terrain);
+        Profile::new(&crate::graph::build(&inputs), &inputs, &bare).shape(&bare)
+    };
+    let ground = build(4., true);
+    assert!(!ground.cuts.is_empty());
+    assert!((ground.at(P::ZERO) - 409.).abs() < 0.1);
+    assert!(ground.at(P::X * 10.) > 413.);
+    assert!(build(0., true).at(P::ZERO) > 413.);
+    assert!(build(4., false).at(P::ZERO) > 413.);
 }

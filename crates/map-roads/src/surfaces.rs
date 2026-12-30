@@ -3,7 +3,7 @@ use crate::graph::{opposite, Arm, Network};
 use crate::index::{cross, Index};
 use crate::tags;
 use map_core::geom::{at, offset, stroke, Cap};
-use map_core::{geom, Evidence, Feature, Frame, Geometry, Inputs, Photo, Polygon, Roads, Shape, Site, Structure, P};
+use map_core::{geom, Evidence, Frame, Geometry, Inputs, Photo, Polygon, Roads, Shape, Site, Structure, P};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
@@ -30,13 +30,16 @@ struct Survey {
     island: Shape,
 }
 
+pub(super) fn surveyed<'a>(inputs: &'a Inputs, kind: &'a str) -> impl Iterator<Item = Polygon> + 'a {
+    inputs.features.iter().filter_map(move |f| match &f.geometry {
+        Geometry::Area(p) if f.is("survey:surface", kind) && tags::structure(&f.tags) == Structure::Ground => Some(p.clone()),
+        _ => None,
+    })
+}
+
 impl Survey {
     fn new(inputs: &Inputs, net: &Network, circles: &Circuits, cycles: &Shape) -> Self {
-        let of = |kind: &str| {
-            let ground = |f: &&Feature| f.is("survey:surface", kind) && tags::structure(&f.tags) == Structure::Ground;
-            Shape::union(inputs.features.iter().filter(ground).filter_map(|f| match &f.geometry { Geometry::Area(p) => Some(p.clone()), _ => None }))
-        };
-        let (island, walk, road) = (of("island"), of("walk"), of("road"));
+        let [island, walk, road] = ["island", "walk", "road"].map(|kind| Shape::union(surveyed(inputs, kind)));
         let walk = walk.minus(&island);
         // Surveys count footpaths and yards as roads too.
         let driven = net.roads.iter().filter(|r| r.structure == Structure::Ground).flat_map(|r| stroke(&r.line, r.width + 6., Cap::Round).0);

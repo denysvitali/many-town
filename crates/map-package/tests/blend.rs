@@ -437,6 +437,17 @@ fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
     assert!(plan_dir.join("osm/overlay-ch-zurich.osm.pbf").is_file());
 }
 
+const SWITZERLAND: &str = "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf";
+
+/// The index of extracts, with one that is large enough for the tests.
+fn geofabrik() -> Value {
+    json!({ "type": "FeatureCollection", "features": [{
+        "type": "Feature",
+        "properties": { "id": "switzerland", "name": "Switzerland", "iso3166-1:alpha2": ["CH"], "urls": { "pbf": SWITZERLAND } },
+        "geometry": { "type": "Polygon", "coordinates": [[[5.9, 45.8], [10.6, 45.8], [10.6, 47.9], [5.9, 47.9], [5.9, 45.8]]] }
+    }] })
+}
+
 /// A bridge names the tracks it carries. The map builder must not look for a building there.
 #[test]
 fn a_bridge_gets_a_footprint_of_its_own() {
@@ -451,14 +462,9 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     });
     let pkg = write_pkg(tmp.path(), "rail", "Ada", &[feature], &[("models/bridge.glb", rect_glb(10.0, 40.0, 7.0))]);
     let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
-    let url = "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf";
-    let geofabrik = json!({ "type": "FeatureCollection", "features": [{
-        "type": "Feature",
-        "properties": { "id": "switzerland", "name": "Switzerland", "iso3166-1:alpha2": ["CH"], "urls": { "pbf": url } },
-        "geometry": { "type": "Polygon", "coordinates": [[[5.9, 45.8], [10.6, 45.8], [10.6, 47.9], [5.9, 47.9], [5.9, 45.8]]] }
-    }] });
+    let geofabrik = geofabrik();
     let out = tmp.path().join("plan");
-    let md5s = BTreeMap::from([(url.to_owned(), "0".repeat(32))]);
+    let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
     let with_bounds = |bounds: &str| {
         let decisions = BTreeMap::from([("bbox:ch-zurich".to_owned(), bounds.to_owned())]);
         plan_world(&blended, &geofabrik, &md5s, &decisions, &out)
@@ -474,6 +480,41 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
     assert!(catalog.contains("way: [9000000000000]"), "{catalog}");
     assert!(!catalog.contains("way: [77]"), "{catalog}");
+}
+
+/// OSM has a church as an outline and parts, which hide it. The map builder shows only some of
+/// them as buildings, and would leave out a model that names the others.
+#[test]
+fn a_building_in_several_ways_gets_one_footprint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let feature = |id: &str, same: Value| {
+        json!({
+            "id": id, "kind": "building", "at": AT, "same": same,
+            "outline": rect_outline(&Plane::new(AT[0], AT[1]), 0.0, 0.0, 20.0, 40.0), "outline_source": "osm",
+            "model": {
+                "file": "models/church.glb", "at": AT, "heading": 0, "base": { "height": 414.0, "datum": "LN02" },
+                "licence": "CC0-1.0", "evidence": "inferred", "source": "me", "observed": "2024"
+            }
+        })
+    };
+    let catalog = |name: &str, same: Value| {
+        let models = [("models/church.glb", rect_glb(20.0, 40.0, 30.0))];
+        let pkg = write_pkg(tmp.path(), name, "Ada", &[feature("church", same)], &models);
+        let out = tmp.path().join(format!("{name}-plan"));
+        let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
+        let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
+        let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &out).unwrap();
+        (plan.overlays, fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap())
+    };
+    // The outline and the tower make way for one footprint.
+    let (overlays, text) = catalog("parts", json!(["osm:way/77", "osm:way/78"]));
+    assert_eq!(overlays, 3);
+    assert!(text.contains("way: [9000000000000]") && !text.contains("77"), "{text}");
+    // A single way stays, and so does what a relation holds together.
+    let (overlays, text) = catalog("whole", json!(["osm:way/77"]));
+    assert!(overlays == 0 && text.contains("way: [77]"), "{text}");
+    let (overlays, text) = catalog("relation", json!(["osm:relation/5", "osm:way/77", "osm:way/78"]));
+    assert!(overlays == 0 && text.contains("relation: [5] way: [77, 78]"), "{text}");
 }
 
 #[test]

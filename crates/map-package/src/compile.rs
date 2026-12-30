@@ -206,14 +206,18 @@ pub fn plan_world(
                 // Ground-based models in fsdviz require a single-way `building=yes` with `min_height == 0`.
                 // Also, unlinked models (without OSM ways/relations) need a synthetic `building=yes` footprint,
                 // and so do bridges and the like: their ways are tracks or streets, not buildings.
+                // A building that OSM has in several ways may have parts, which hide its outline. fsdviz
+                // leaves a model out unless every way it names is shown, so one footprint replaces them.
+                let in_ways = ways.len() > 1 && rels.is_empty() && feat.outline.is_some();
                 let needs_synth_or_override = (ways.is_empty() && rels.is_empty())
+                    || in_ways
                     || feat.kind != "building"
                     || (matches!(model.base, ModelBase::Ground) && (ways.len() != 1 || !rels.is_empty()));
 
                 if needs_synth_or_override {
                     // The model stands in for the tracks, walls and platforms it names. Under their IDs
                     // go ways without a meaning, or the builder would draw both.
-                    if let (true, Some(ring)) = (feat.kind != "building", &feat.outline) {
+                    if let (true, Some(ring)) = (feat.kind != "building" || in_ways, &feat.outline) {
                         for &w in &ways {
                             let tags = vec![("many_town:replaced_by".into(), feat.id.clone())];
                             add_subdivided_way(

@@ -64,20 +64,39 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked --release -p map-package --bin many-town
+      - &extracts
+        id: osm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .maps/osm
+          key: osm-${{ needs.plan.outputs.extracts || 'latest' }}
+          restore-keys: osm-
       - id: plan
         run: |
           set -euo pipefail
           many=target/release/many-town
           .github/fetch-towns.sh $many pkgs
-          # What to download: the index, and the checksum of each extract used.
+          # The index, and the checksum of each extract used. New extracts come with the weekly map:
+          # one a day would build every tile again, and not every runner reaches Geofabrik.
           curl -fsSL --retry 6 --retry-all-errors -o geofabrik.json https://download.geofabrik.de/index-v1.json
           $many extracts pkgs geofabrik.json > extracts.txt
           cat extracts.txt
+          mkdir -p .maps/osm
           while read -r url; do
-            echo "$url $(curl -fsSL --retry 6 --retry-all-errors "$url.md5" | cut -d' ' -f1)"
-          done < extracts.txt | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' > md5.json
+            file=".maps/osm/${url##*/}"
+            if [ ! -f "$file" ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              if curl -fsSL --connect-timeout 10 --retry 4 --retry-all-errors -o new.pbf "$url" &&
+                echo "$(curl -fsSL --retry 6 --retry-all-errors "$url.md5" | cut -d' ' -f1)  new.pbf" | md5sum --check --status; then
+                mv new.pbf "$file"
+              else
+                echo "::warning::No new ${url##*/}, keeping the one we have" >&2
+                [ -f "$file" ]
+              fi
+            fi
+            echo "$url $(md5sum < "$file" | cut -d' ' -f1)"
+          done < extracts.txt > md5.txt
+          jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' md5.txt > md5.json
           $many plan pkgs geofabrik.json md5.json world > /dev/null
-          $many catalogue pkgs towns.json objects
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
@@ -89,15 +108,15 @@ jobs:
             jq -r '"\(.regions | length) regions, \(.landmarks) landmarks, \(.overlays) overlays, \(.jobs | length) jobs"' world/plan.json
             jq -r '.ambiguous[] | "- ambiguous: \(.key): \(.detail)"' world/blend-report.json
           } >> "$GITHUB_STEP_SUMMARY"
+      - if: github.event_name != 'pull_request' && steps.osm.outputs.cache-matched-key != format('osm-{0}', steps.plan.outputs.extracts)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .maps/osm
+          key: osm-${{ steps.plan.outputs.extracts }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: world
           path: world
-          retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: objects
-          path: objects
           retention-days: 5
 
   build:
@@ -118,33 +137,8 @@ jobs:
             target/release/maps-release.sh
           retention-days: 5
 
-  # One download for all jobs, which would otherwise ask for it at once.
-  extracts:
-    needs: plan
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - &extracts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .maps/osm
-          key: osm-${{ needs.plan.outputs.extracts }}
-          # They change every day, but not all at once.
-          restore-keys: osm-
-      - env:
-          EXTRACTS: ${{ needs.plan.outputs.extracts }}
-        run: |
-          mkdir -p .maps/osm && cd .maps/osm
-          tr ';' '\n' <<< "$EXTRACTS" | while read -r md5 url; do
-            file="${url##*/}"
-            echo "$md5  $file" | md5sum --check --status 2>/dev/null && continue
-            curl -fsSL --retry 10 --retry-all-errors --retry-max-time 1800 -o "$file" "$url"
-            echo "$md5  $file" | md5sum --check
-          done
-
   region:
-    needs: [plan, build, extracts]
+    needs: [plan, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
@@ -246,10 +240,6 @@ jobs:
           pattern: region-*
           path: in
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: objects
-          path: objects
       - name: Merge the regions and move the rolling channel
         run: |
           set -euo pipefail
@@ -264,11 +254,9 @@ jobs:
           ./map-builder prune 2 --store maps
           ./map-builder validate --store maps
           bash maps-release.sh publish
-      # Which commits the map now shows: follow.yml compares them with the branches. And its
-      # objects, for the site.
+      # Which commits the map now shows: follow.yml compares them with the branches.
       - env:
           TOWNS: ${{ needs.plan.outputs.towns }}
         run: |
           printf '%s\n' "$TOWNS" > towns.json
-          tar -C objects -cf objects.tar .
-          gh release upload maps objects.tar towns.json --clobber
+          gh release upload maps towns.json --clobber

@@ -1,0 +1,71 @@
+[
+  {
+    "id": "zurich",
+    "name": "Zürich",
+    "about": "Zürich in 3D: the Limmat, the old town and its churches, the main station and the streets between them, built from open data.",
+    "start": "#47.3672000,8.5440000,500,345,-22",
+    "scenes": [
+      {
+        "id": "limmat",
+        "name": "Limmat and old town",
+        "link": "#47.3683000,8.5423000,455,32,-6"
+      },
+      {
+        "id": "wasserkirche",
+        "name": "Wasserkirche and Fraumünster",
+        "link": "#47.3694000,8.5441000,442,290,-4"
+      },
+      {
+        "id": "opernhaus",
+        "name": "Opernhaus",
+        "link": "#47.3659000,8.5452000,432,130,-5"
+      },
+      {
+        "id": "landesmuseum",
+        "name": "Landesmuseum",
+        "link": "#47.3788000,8.5421000,450,297,-12"
+      },
+      {
+        "id": "letzigraben",
+        "name": "Fountain at the Letzigraben",
+        "link": "#47.3799000,8.5014700,413.5,326,-6"
+      }
+    ]
+  },
+  {
+    "id": "lugano",
+    "name": "Lugano",
+    "about": "Lugano in 3D: the lake front, the Lido, the harbour and the streets of the centre, built from open data.",
+    "start": "#45.9975000,8.9570000,420,345,-14",
+    "scenes": [
+      {
+        "id": "lido",
+        "name": "Lido and harbour",
+        "link": "#46.0022000,8.9640000,330,330,-18"
+      },
+      {
+        "id": "lac",
+        "name": "LAC on the lake front",
+        "link": "#45.9990000,8.9503000,291,290,-3"
+      },
+      {
+        "id": "cassarate",
+        "name": "The boats of Cassarate",
+        "link": "#46.0052000,8.9660000,290,240,-10"
+      }
+    ]
+  },
+  {
+    "id": "bissone",
+    "name": "Bissone",
+    "about": "Bissone in 3D: the lido on Lake Lugano, built from open data.",
+    "start": "#45.9505000,8.9662000,310,310,-15",
+    "scenes": [
+      {
+        "id": "bissone",
+        "name": "Between motorway and lake",
+        "link": "#45.9505000,8.9662000,310,310,-15"
+      }
+    ]
+  }
+]

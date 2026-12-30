@@ -216,6 +216,8 @@ fn roof(site: &Site, deck: &Deck, p: P) -> f64 {
 /// There a bed carries them at the surveyed height.
 pub fn beds(site: &Site, out: &mut Vec<Platform>) {
     const APART: f64 = 2.;
+    /// Of a rack railway.
+    const STEEPEST: f64 = 0.3;
     let mut taken = Shape::union(out.iter().filter(|p| p.material == Material::Ballast).map(|p| p.polygon.clone()));
     let mut parts = vec![];
     let tunnels = roofs(site);
@@ -238,7 +240,9 @@ pub fn beds(site: &Site, out: &mut Vec<Platform>) {
             let near = [k.saturating_sub(1), k, (k + 1).min(n)].map(|k| terrain(site, at(k)));
             near.iter().sum::<f64>() / 3. + 0.04
         };
-        let sag: Vec<f64> = (0..=n).map(|k| if free(at(k)) { level(k) - site.ground.at(at(k)) } else { 0. }).collect();
+        // Where the survey dives, it shows a channel or a street and not the track.
+        let dives = |k: usize| [k.saturating_sub(1), (k + 1).min(n)].iter().any(|&j| (level(j) - level(k)).abs() > STEEPEST * APART);
+        let sag: Vec<f64> = (0..=n).map(|k| if free(at(k)) && !dives(k) { level(k) - site.ground.at(at(k)) } else { 0. }).collect();
         let mut k = 0;
         while k <= n {
             if sag[k] < SAG { k += 1; continue; }

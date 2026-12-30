@@ -707,6 +707,25 @@ fn two_tracks_share_one_railway_span_over_water() {
     assert!(build_town(&inputs, 0.).1.platforms.is_empty());
 }
 
+#[test]
+fn a_flight_climbs_from_a_street_in_a_cut_to_the_top_of_its_wall() {
+    for (from, to) in [(-3., 4.), (4., -3.)] {
+        let mut inputs = fixture::town();
+        inputs.features.clear();
+        inputs.terrain.heights.fill(402.);
+        add(&mut inputs, 1, &[("highway", "steps"), ("width", "2")], Geometry::Line(vec![(1, P::new(0., from)), (2, P::new(0., to))]));
+        let mut ground = Ground::new(&inputs.frame, &inputs.terrain);
+        let heights = (0..ground.heights.len()).map(|i| (i, 400.)).collect();
+        ground.cuts.push(map_core::Cut::new(0, Polygon::rectangle([P::new(-50., -9.), P::new(50., 0.)]).into(), heights));
+        let env = compile(&inputs, &Roads::default(), &mut ground, 0., &[], &[]);
+        let mut steps: Vec<_> = env.platforms.iter().collect();
+        steps.sort_by(|a, b| a.polygon.centroid().y.total_cmp(&b.polygon.centroid().y));
+        assert!(steps.len() > 8 && steps[0].top < 400.4 && (steps[steps.len() - 1].top - 402.).abs() < 0.1, "{steps:?}");
+        assert!(steps.windows(2).all(|w| (-0.01..0.35).contains(&(w[1].top - w[0].top))));
+        assert!(steps.iter().filter(|s| s.polygon.centroid().y < 0.).all(|s| s.bottom < 400.), "they stand on the street");
+    }
+}
+
 /// A street 6 m below an embankment with two tracks and a platform.
 fn station(rise: f64) -> Inputs {
     let mut inputs = fixture::town();
@@ -776,6 +795,15 @@ fn tracks_on_a_narrow_embankment_keep_their_surveyed_height() {
         assert!(env.platforms.iter().any(|r| r.material == Material::Rail && r.polygon.contains(p + P::X * 0.6875)));
     }
     assert!(!env.platforms.iter().any(|b| b.id == Id::new(Kind::OsmWay, 2)));
+    // Nobody mapped the bridge over a channel through it. The bed ends there
+    // and doesn't follow the survey down to the water.
+    for (i, h) in inputs.terrain.heights.iter_mut().enumerate() {
+        if ((i / columns) as f64 * 2. - 800.).abs() < 7. { *h = 400.; }
+    }
+    let (_, env) = build_town(&inputs, 0.);
+    let beds: Vec<_> = env.platforms.iter().filter(|b| b.material == Material::Ballast).collect();
+    assert!(beds.iter().any(|b| b.polygon.centroid().y > 20.) && beds.iter().any(|b| b.polygon.centroid().y < -20.));
+    assert!(beds.iter().all(|b| b.top > 405.3), "{:?}", beds.iter().map(|b| (b.polygon.centroid().y, b.top)).collect::<Vec<_>>());
 }
 
 #[test]

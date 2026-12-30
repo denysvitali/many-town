@@ -126,7 +126,8 @@ fn steps(site: &Site, out: &mut Vec<Platform>) {
         let (Some((_, width)), Some(line)) = (path(f), line_of(f)) else { continue };
         let total = map_core::geom::length(&line);
         if !(0.6..=200.).contains(&total) || line.iter().all(|p| p.abs().max_element() > site.half + 30.) { continue; }
-        let height = |s: f64| at(&line, s).map_or(0., |a| site.ground.at(a.0));
+        let foot = foot(site, &line);
+        let height = |s: f64| foot.iter().flatten().find_map(|f| f.height(s)).unwrap_or_else(|| at(&line, s).map_or(0., |a| site.ground.at(a.0)));
         // By stretches: a landing or a slope between two flights has no steps.
         let m = site.inputs.frame.metre(line[0]);
         let parts = (total / m / 4.).ceil();
@@ -142,11 +143,44 @@ fn steps(site: &Site, out: &mut Vec<Platform>) {
                 let (u, v) = (along * (b - a) / 2., along.perp() * width / 2.);
                 let corners = [p - u - v, p + u - v, p + u + v, p - u + v];
                 let ground = corners.map(|q| site.ground.at(q));
-                let (low, high) = (ground.into_iter().fold(f64::INFINITY, f64::min), ground.into_iter().fold(f64::NEG_INFINITY, f64::max));
+                let (mut low, mut high) = (ground.into_iter().fold(f64::INFINITY, f64::min), ground.into_iter().fold(f64::NEG_INFINITY, f64::max));
+                if foot.iter().flatten().any(|f| f.height((a + b) / 2.).is_some()) {
+                    high = height(a).max(height(b));
+                    low = corners.map(|q| site.ground.floor(q)).into_iter().fold(high, f64::min);
+                }
                 out.push(Platform { id: f.id, material: Material::Concrete, rgb: 0, polygon: Polygon::quad(corners), top: high + 0.015 + if site.walks.contains(p) { RAISED } else { 0. }, bottom: low - 0.05, piles: None });
             }
         }
     }
+}
+
+/// Where a flight begins or ends on a street that lies below the ground beside
+/// it. From there it climbs to where the ground begins.
+struct Foot {
+    /// Metres along the flight, on the street and at the wall.
+    at: [f64; 2],
+    heights: [f64; 2],
+}
+
+impl Foot {
+    fn height(&self, s: f64) -> Option<f64> {
+        let k = (s - self.at[0]) / (self.at[1] - self.at[0]);
+        (0. ..=1.).contains(&k).then(|| self.heights[0] + (self.heights[1] - self.heights[0]) * k)
+    }
+}
+
+fn foot(site: &Site, line: &[P]) -> [Option<Foot>; 2] {
+    let total = map_core::geom::length(line);
+    let place = |s: f64| at(line, s).map_or(line[0], |a| a.0);
+    let sunk = |p: P| (site.ground.floor(p) - site.ground.at(p)).abs() > 0.3;
+    let steps = (total / 0.25).ceil();
+    [0., total].map(|end| {
+        if !sunk(place(end)) { return None; }
+        let wall = (1..=steps as u32).map(|k| (end - total * f64::from(k) / steps).abs()).find(|&s| !sunk(place(s))).unwrap_or(total - end);
+        // Along the street without leaving it, on its surface.
+        let height = |s| if sunk(place(s)) { site.ground.floor(place(s)) } else { site.ground.at(place(s)) };
+        Some(Foot { at: [end, wall], heights: [end, wall].map(height) })
+    })
 }
 
 /// Gaps in a railing, and what stands there already.

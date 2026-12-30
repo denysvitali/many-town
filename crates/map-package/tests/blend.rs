@@ -1,7 +1,7 @@
 use flate2::{write::GzEncoder, Compression};
 use map_package::blend::{blend, PackageInput};
 use map_package::catalogue;
-use map_package::compile::plan_world;
+use map_package::compile::{needed_extracts, plan_world};
 use map_package::geo::Plane;
 use map_package::towns::{discover, parse_decisions, parse_town, unpack_tar_gz, Pin};
 use serde_json::{json, Value};
@@ -456,6 +456,47 @@ fn geofabrik() -> Value {
         "properties": { "id": "switzerland", "name": "Switzerland", "iso3166-1:alpha2": ["CH"], "urls": { "pbf": SWITZERLAND } },
         "geometry": { "type": "Polygon", "coordinates": [[[5.9, 45.8], [10.6, 45.8], [10.6, 47.9], [5.9, 47.9], [5.9, 45.8]]] }
     }] })
+}
+
+#[test]
+fn standing_and_package_regions_share_one_indexed_extract() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("regions/ch");
+    fs::create_dir_all(&dir).unwrap();
+    let pinned = SWITZERLAND.replace("-latest", "-261226");
+    fs::write(
+        dir.join("bern.toml"),
+        format!("id = \"ch-bern\"\npublish = true\nbbox = [7.4, 46.9, 7.5, 47.0]\n[[osm]]\nurl = \"{pinned}\"\n"),
+    )
+    .unwrap();
+    let standing = map_package::regions::read(&tmp.path().join("regions")).unwrap();
+    let feature = json!({
+        "id": "ch/zh/zurich/hall", "kind": "building", "at": AT,
+        "outline": rect_outline(&Plane::new(AT[0], AT[1]), 0.0, 0.0, 20.0, 10.0), "outline_source": "osm",
+        "model": {
+            "file": "models/hall.glb", "at": AT, "heading": 0, "base": "ground",
+            "licence": "CC0-1.0", "evidence": "inferred", "source": "me"
+        }
+    });
+    let pkg = write_pkg(tmp.path(), "ch", "Ada", &[feature], &[("models/hall.glb", rect_glb(20.0, 10.0, 7.0))]);
+    let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
+    let mut index = geofabrik();
+    let url = "https://download.geofabrik.de/europe/switzerland/switzerland-latest.osm.pbf";
+    index["features"][0]["properties"]["urls"]["pbf"] = json!(url);
+    assert_eq!(needed_extracts(&blended, &index, &standing).unwrap(), [url]);
+    let md5s = BTreeMap::from([(url.to_owned(), "0".repeat(32))]);
+    let out = tmp.path().join("plan");
+    let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
+    assert_eq!(plan.regions.len(), 2);
+    assert_eq!(plan.extracts.len(), 1);
+    for name in ["bern", "zurich"] {
+        let file = fs::read_to_string(out.join(format!("regions/ch/{name}.toml"))).unwrap();
+        assert!(file.contains(url), "{file}");
+    }
+
+    // Different directories can also name genuinely different extracts (e.g. the two Georgias).
+    index["features"][0]["properties"]["urls"]["pbf"] = json!(url.replace("europe", "other"));
+    assert!(needed_extracts(&blended, &index, &standing).unwrap_err().contains("switzerland-latest.osm.pbf"));
 }
 
 /// A bridge names the tracks it carries. The map builder must not look for a building there.

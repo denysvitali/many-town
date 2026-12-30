@@ -374,7 +374,7 @@ pub fn plan_world(
 
         let overlay_url = format!("https://many.town/overlays/{overlay_name}");
         let region_toml = match cluster.standing {
-            Some(s) => s.text(osm_md5s, (&overlay_url, &overlay_md5))?,
+            Some(s) => s.text(&cluster.pbf_urls, osm_md5s, (&overlay_url, &overlay_md5))?,
             None => render_region_toml(&cluster, &blended.features, &osm_md5, &overlay_url, &overlay_md5),
         };
         let cc_lower = cluster.country.to_ascii_lowercase();
@@ -463,7 +463,7 @@ fn build_clusters<'a>(
     standing: &'a [Standing],
 ) -> Result<Vec<Cluster<'a>>, String> {
     // Those stand also without a package.
-    let mut clusters: Vec<Cluster> = standing.iter().map(Cluster::standing).collect();
+    let mut clusters: Vec<Cluster> = standing.iter().map(|s| Cluster::standing(s, extracts)).collect();
 
     struct Item {
         fi: usize,
@@ -581,12 +581,20 @@ fn build_clusters<'a>(
         });
     }
 
+    // Both the download cache and the world artifact store extracts by filename.
+    let mut files = BTreeMap::new();
+    for url in clusters.iter().flat_map(|c| &c.pbf_urls) {
+        let file = url.rsplit('/').next().unwrap();
+        if let Some(other) = files.insert(file, url).filter(|other| *other != url) {
+            return Err(format!("different extracts share the filename {file}: {other} and {url}"));
+        }
+    }
     clusters.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(clusters)
 }
 
 impl<'a> Cluster<'a> {
-    fn standing(s: &'a Standing) -> Self {
+    fn standing(s: &'a Standing, extracts: &[GeoExtract]) -> Self {
         let [west, north, east, south] = s.tiles;
         let (bbox, _) = tile_bounds([west, north], [east, south]);
         let (country, place) = s.id.split_once('-').unwrap_or(("xx", &s.id));
@@ -597,12 +605,25 @@ impl<'a> Cluster<'a> {
             place_slug: place.to_owned(),
             display_name: title_case(&place.replace('-', " ")),
             country: country.to_ascii_uppercase(),
-            pbf_urls: s.extracts(),
+            pbf_urls: s.extracts().into_iter().map(|url| indexed_url(url, extracts)).collect(),
             bbox,
             start: [0.0; 3],
             unit_count: s.units.len(),
             feature_indices: Vec::new(),
         }
+    }
+}
+
+/// Geofabrik moved `…/name-latest.osm.pbf` into `…/name/`. Follow that move
+/// only when the index lists the new path under the same parent.
+fn indexed_url(url: String, extracts: &[GeoExtract]) -> String {
+    let Some((parent, file)) = url.rsplit_once('/') else { return url };
+    let Some(name) = file.strip_suffix("-latest.osm.pbf") else { return url };
+    let nested = format!("{parent}/{name}/{file}");
+    if extracts.iter().any(|e| e.pbf_url == nested) {
+        nested
+    } else {
+        url
     }
 }
 

@@ -107,15 +107,20 @@ impl Standing {
     }
 
     /// The region file for this build: with today's extracts and our overlay.
-    pub fn text(&self, md5s: &BTreeMap<String, String>, overlay: (&str, &str)) -> Result<String, String> {
+    pub fn text(
+        &self,
+        urls: &[String],
+        md5s: &BTreeMap<String, String>,
+        overlay: (&str, &str),
+    ) -> Result<String, String> {
         let mut file = self.file.clone();
         let entry = |url: &str, md5: &str| {
             Value::Table(Table::from_iter([("url".to_owned(), url.into()), ("md5".to_owned(), md5.into())]))
         };
         let mut osm = vec![];
-        for url in self.extracts() {
-            let md5 = md5s.get(&url).ok_or_else(|| format!("missing MD5 checksum for {url}"))?;
-            osm.push(entry(&url, md5));
+        for url in urls {
+            let md5 = md5s.get(url).ok_or_else(|| format!("missing MD5 checksum for {url}"))?;
+            osm.push(entry(url, md5));
         }
         osm.push(entry(overlay.0, overlay.1));
         file.insert("osm".into(), Value::Array(osm));
@@ -147,8 +152,9 @@ mod tests {
         assert!(r.holds([46.0, 8.95]) && !r.holds([47.37, 8.54]));
         let url = "https://x/switzerland-latest.osm.pbf";
         assert_eq!(r.extracts(), [url]);
-        assert!(r.text(&BTreeMap::new(), ("o", "1")).is_err());
-        let text = r.text(&BTreeMap::from([(url.to_owned(), "abc".to_owned())]), ("https://o", "1")).unwrap();
+        assert!(r.text(&r.extracts(), &BTreeMap::new(), ("o", "1")).is_err());
+        let text =
+            r.text(&r.extracts(), &BTreeMap::from([(url.to_owned(), "abc".to_owned())]), ("https://o", "1")).unwrap();
         assert!(
             text.contains("publish = true") && text.contains("md5 = \"abc\"") && text.contains("https://o"),
             "{text}"

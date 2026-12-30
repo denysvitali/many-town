@@ -47,7 +47,7 @@ Run the exporter from a checkout of [many-town](https://github.com/denysvitali/m
 ```sh
 cargo run --release -p map-export --bin many-town-export -- glb \
   --lat <LAT> --lon <LON> --radius <METRES> \
-  --url https://many.town/maps/ \
+  --url https://github.com/denysvitali/many-town/releases/download/maps/rolling.fsdmap \
   --elevation <ground|sea> \
   --out <OUTPUT_DIR>
 ```
@@ -59,7 +59,7 @@ Useful flags:
 - `--zoom 14` for lighter overview meshes (default `16` for full street detail)
 - `--no-props` to omit stylized tree/lamp proxy boxes (the exact prop positions remain in `area.glb`'s `asset.extras.manyTown.props` and `props.parquet`)
 
-The exporter fetches open tiles directly from `https://many.town/maps/` (no account or API key needed) and verifies every tile's SHA-256 hash.
+The exporter fetches open tiles directly from our [GitHub release](https://github.com/denysvitali/many-town/releases/tag/maps) (no account or API key needed) and verifies every tile's SHA-256 hash.
 
 ## Step 3. Place it in this project's frame
 

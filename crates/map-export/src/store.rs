@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
-/// Default public map store URL.
-pub const DEFAULT_URL: &str = "https://many.town/maps/";
+/// The published map. Only web pages need the Worker in front of it.
+pub const DEFAULT_URL: &str = "https://github.com/denysvitali/many-town/releases/download/maps/rolling.fsdmap";
 
 /// Axis-aligned WGS84 bounding box in degrees.
 #[derive(Clone, Copy, Debug)]

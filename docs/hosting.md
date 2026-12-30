@@ -54,9 +54,9 @@ It deletes nothing. Before removing old objects from a host remember that a runn
 
 ### Deploying with external hosting
 
-GitHub Pages caps the site at 1 GB (and `maps-release.sh` caps `site.tar` at 700 MB). To host larger maps on S3, Cloudflare R2, or a CORS-enabled `.fsdmap` host:
+GitHub Pages caps the site at 1 GB. To host larger maps on S3, Cloudflare R2, or a CORS-enabled `.fsdmap` host:
 
-- Any page can read `https://many.town/maps/`, the loose store of the latest map, as fsdviz does with `VITE_MAPS_URL` in its [site.yml](https://github.com/denysvitali/fsdviz/blob/main/.github/workflows/site.yml). Another host takes its place there, as a store root or a `<channel>.fsdmap`, and `?maps=` overrides it.
+- Any page can read `https://many-town.denys-358.workers.dev/rolling.fsdmap`, the latest map through our Worker (below), as fsdviz does with `VITE_MAPS_URL` in its [site.yml](https://github.com/denysvitali/fsdviz/blob/main/.github/workflows/site.yml). Another host takes its place there, as a store root or a `<channel>.fsdmap`, and `?maps=` overrides it.
 - Optionally set secrets `MAPS_S3_BUCKET`, `AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` (and optional variable `MAPS_AWS_REGION`, default `auto`) so [maps.yml](../.github/workflows/maps.yml) uploads each published snapshot to object storage with `map-builder upload`.
 
 ### For web pages

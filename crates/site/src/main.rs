@@ -15,8 +15,8 @@ use std::process::Command;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// Where the browser reads the map: the copy of it that main.yml takes along.
-const MAPS: &str = "https://many.town/maps/";
+/// Where the browser reads the map: our `maps` release, through worker/.
+const MAPS: &str = "https://many-town.denys-358.workers.dev/rolling.fsdmap";
 
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;

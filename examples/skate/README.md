@@ -11,7 +11,6 @@ A small downhill street-skating & trick-combo demo built directly on [many.town]
    ```sh
    cargo run --release -p map-export --bin many-town-export -- glb \
      --lat 47.3701 --lon 8.5441 --radius 180 \
-     --url https://many.town/maps/ \
      --elevation ground \
      --out examples/skate/map
    ```

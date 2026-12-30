@@ -222,7 +222,7 @@ A tier is shown on the map, so tier 1 never passes for tier 2.
 
 **GitHub Releases first.** They are free, keep each file by its hash, and files can really be deleted. fsdviz already publishes its map there as packs that are read by byte range. The limits: 2 GiB for a file, 1,000 files for a release, and **no CORS headers, so a web page can't read them directly**. Native programs, games and downloads can.
 
-For now the site carries a copy of the whole map, which GitHub Pages allows up to 1 GB. Beyond that there are two ways out, both for the same packs: fsdviz's small Cloudflare Worker, which adds the headers, or a copy on R2. Start with the Worker. Move to R2 when its free quota or the 1,000 files run out. Nothing but an address changes.
+So web pages read the packs through a small Cloudflare Worker, which adds the headers. Move to a copy on R2 when its free quota (100,000 requests a day) or the 1,000 files run out. Nothing but an address changes.
 
 ### Cost
 

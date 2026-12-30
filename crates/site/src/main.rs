@@ -24,6 +24,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// Where the browser reads the map: our `maps` release, through worker/.
 const MAPS: &str = "https://many-town.denys-358.workers.dev/rolling.fsdmap";
+const RELEASE: &str = "https://github.com/denysvitali/many-town/releases/download/maps";
 
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
@@ -51,7 +52,7 @@ fn main() -> Result<()> {
         fs::copy(scene.path(), assets.join("scenes").join(scene.file_name()))?;
     }
     catalogue(&root, &assets)?;
-    let snapshot = live_snapshot(MAPS)?;
+    let snapshot = live_snapshot(fetch)?;
     let coverage = Coverage::from_snapshot(&snapshot)?;
     let all_objects: Vec<Object> = serde_json::from_slice(&fs::read(assets.join("objects.json"))?)?;
     let total_objects = all_objects.len();
@@ -141,10 +142,19 @@ fn main() -> Result<()> {
 
 /// Reads the live map channel and snapshot so the site never publishes a town
 /// or object whose tiles are not yet on the map.
-fn live_snapshot(maps_url: &str) -> Result<Snapshot> {
-    let channel = fetch(maps_url)?;
-    let (id, url) = snapshot_url(maps_url, &channel)?;
-    let bytes = fetch(&url)?;
+fn live_snapshot(mut get: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Snapshot> {
+    // Only the browser needs the Worker's CORS headers. After a failed
+    // download the site builder can read the same asset from the release.
+    let mut download = |url: &str| {
+        get(url).or_else(|error| {
+            let (_, file) = url.rsplit_once('/').ok_or("missing asset name")?;
+            eprintln!("{error}. Trying the maps release directly.");
+            get(&format!("{RELEASE}/{file}"))
+        })
+    };
+    let channel = download(MAPS)?;
+    let (id, url) = snapshot_url(MAPS, &channel)?;
+    let bytes = download(&url)?;
     if snapshot_id(&bytes) != id {
         return Err(format!("{url}: snapshot checksum does not match {id}").into());
     }
@@ -373,6 +383,32 @@ mod tests {
     #[test]
     fn the_prompt_cannot_end_its_page() {
         assert_eq!(escape("</pre> & <name>"), "&lt;/pre&gt; &amp; &lt;name&gt;");
+    }
+
+    #[test]
+    fn a_worker_outage_still_loads_the_exact_published_snapshot() {
+        let bytes = Snapshot { format: FORMAT, ..Default::default() }.encode_to_vec();
+        let id = snapshot_id(&bytes);
+        let channel = Channel { snapshot: id.clone(), previous: vec![] }.encode_to_vec();
+        let read = |url: &str| -> Result<Vec<u8>> {
+            if url == format!("{RELEASE}/rolling.fsdmap") {
+                Ok(channel.clone())
+            } else if url == format!("{RELEASE}/snapshot-{id}.pb") {
+                Ok(bytes.clone())
+            } else {
+                Err("HTTP 502".into())
+            }
+        };
+        assert_eq!(live_snapshot(read).unwrap().format, FORMAT);
+        let wrong =
+            live_snapshot(|url| if url.starts_with(RELEASE) && url.ends_with(".pb") { Ok(vec![]) } else { read(url) });
+        assert!(wrong.unwrap_err().to_string().contains("checksum"));
+        // A corrupt channel must not trigger a second lookup.
+        assert!(live_snapshot(|url| {
+            assert_eq!(url, MAPS);
+            Ok(vec![])
+        })
+        .is_err());
     }
 
     #[test]

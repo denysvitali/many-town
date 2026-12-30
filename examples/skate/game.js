@@ -11,7 +11,7 @@ import { SkateAudio } from "./audio.js";
 import { CityCollider } from "./collider.js";
 
 const TIME_ORDER = ["day", "sunset", "night"];
-const TIME_LABELS = { day: "☀️ Day", sunset: "🌅 Sunset", night: "🌙 Night" };
+const TIME_LABELS = { day: '☀️<span class="txt"> Day</span>', sunset: '🌅<span class="txt"> Sunset</span>', night: '🌙<span class="txt"> Night</span>' };
 
 const params = new URLSearchParams(location.search);
 const MAP_DIR = (params.get("map") ?? "./map").replace(/\/+$/, "");
@@ -183,6 +183,7 @@ const ui = {
   finalScore: $("final-score"), finalCombo: $("final-combo"), finalRings: $("final-rings"),
   btnPlay: $("btn-play"), btnFree: $("btn-free"), btnTime: $("btn-time"),
   btnMode: $("btn-mode"), btnMute: $("btn-mute"), btnReset: $("btn-reset"),
+  btnCredits: $("btn-credits"),
 };
 
 // Game state
@@ -232,27 +233,34 @@ function applyLighting(nextTime) {
   scene.fog = new THREE.FogExp2(lightingRig.haze, 1 / (lightingRig.sight * 0.25));
   renderer.toneMappingExposure = lightingRig.exposure;
   if (cityRoot) applyManyTownMaterials(THREE, cityRoot, { timeOfDay });
-  ui.btnTime.textContent = TIME_LABELS[timeOfDay];
+  ui.btnTime.innerHTML = TIME_LABELS[timeOfDay];
 }
 
-// Pick a wide, sunny street spawn with clear sightline (e.g. Limmatquai / plaza)
-// and scatter golden rings along open streets!
+// Pick a wide, sunny asphalt street spawn with clear sightline (e.g. Limmatquai)
+// and scatter golden rings cleanly along open streets!
 function populateCourse() {
   const spots = collider.roadSpots;
-  // Prefer wide open asphalt/paving spots with clear street ahead (no wall in front).
-  const isClearAhead = (s, heading) => {
+  // Measure how wide & wall-free a street is along `heading` for 40 m ahead.
+  const scoreLine = (s, heading) => {
     const fx = -Math.sin(heading), fz = -Math.cos(heading);
+    const rx = Math.cos(heading), rz = -Math.sin(heading);
     let score = 0;
-    for (let dist = 4; dist <= 28; dist += 4) {
+    for (let dist = 4; dist <= 40; dist += 4) {
       const px = s.x + fx * dist, pz = s.z + fz * dist;
       const g = collider.sampleGround(px, pz, s.y + 4);
-      if (!g || Math.abs(g.y - s.y) > 4.5) return -1e6;
+      if (!g || Math.abs(g.y - s.y) > 5.0) return -1e6;
       const probePos = { x: px, y: g.y, z: pz };
       const probeVel = { x: fx, y: 0, z: fz };
-      if (collider.resolveWall(probePos, probeVel, 2.2)) return -1e6;
-      score += g.kind === "asphalt" ? 3 : g.kind === "paving" ? 2 : 0.5;
-      // Bonus for gentle downhill slope ahead
-      score += Math.max(0, (s.y - g.y) * 1.5);
+      if (collider.resolveWall(probePos, probeVel, 3.0)) return -1e6;
+      score += g.kind === "asphalt" ? 5 : g.kind === "paving" ? 2 : 0.2;
+      // Reward wide open boulevards (check 4 m to left and right for openness / river).
+      for (const side of [-4, 4]) {
+        const sx = px + rx * side, sz = pz + rz * side;
+        const sg = collider.sampleGround(sx, sz, s.y + 4);
+        const sw = collider.sampleWater(sx, sz);
+        if (sg && (sg.kind === "asphalt" || sg.kind === "paving")) score += 1.2;
+        if (sw !== null) score += 2.0; // Bonus for scenic waterfront boulevard!
+      }
     }
     return score;
   };
@@ -260,18 +268,18 @@ function populateCourse() {
   let bestSpawn = null;
   let bestHeading = 0;
   let bestScore = -Infinity;
-  const stride = Math.max(1, Math.floor(spots.length / 220));
-  for (let i = 0; i < spots.length; i += stride) {
-    const s = spots[i];
-    if (s.kind !== "asphalt" && s.kind !== "paving") continue;
+  const asphaltSpots = spots.filter((s) => s.kind === "asphalt");
+  const pool = asphaltSpots.length > 20 ? asphaltSpots : spots;
+  const stride = Math.max(1, Math.floor(pool.length / 260));
+  for (let i = 0; i < pool.length; i += stride) {
+    const s = pool[i];
     const r = Math.hypot(s.x, s.z);
-    if (r > 95) continue;
-    for (let k = 0; k < 8; k++) {
-      const h = (k / 8) * Math.PI * 2;
-      const ahead = isClearAhead(s, h);
+    if (r > 105) continue;
+    for (let k = 0; k < 12; k++) {
+      const h = (k / 12) * Math.PI * 2;
+      const ahead = scoreLine(s, h);
       if (ahead < 0) continue;
-      // Prefer sunlit open streets (asphalt) close to center looking toward landmarks.
-      const sc = ahead + (s.kind === "asphalt" ? 8 : 0) - r * 0.08;
+      const sc = ahead - r * 0.06;
       if (sc > bestScore) {
         bestScore = sc;
         bestSpawn = s;
@@ -288,8 +296,7 @@ function populateCourse() {
     state.spawnHeading = 0;
   }
 
-  // Place 16 golden checkpoint rings: first 3 directly along the opening line so
-  // you immediately see glowing rings right ahead of you!
+  // Place 16 golden checkpoint rings: first 3 directly along the opening boulevard!
   const ringGeo = new THREE.TorusGeometry(1.15, 0.12, 10, 24);
   const ringMat = new THREE.MeshStandardMaterial({
     color: 0xffbe3b, emissive: 0xff8c1a, emissiveIntensity: 0.65, roughness: 0.25, metalness: 0.75,
@@ -303,13 +310,13 @@ function populateCourse() {
     chosen.push({ x, y: y + 1.55, z, mesh, collected: false });
   };
   const fx = -Math.sin(state.spawnHeading), fz = -Math.cos(state.spawnHeading);
-  for (const dist of [14, 30, 46]) {
+  for (const dist of [14, 28, 42]) {
     const rx = state.spawnPos.x + fx * dist;
     const rz = state.spawnPos.z + fz * dist;
     const g = collider.sampleGround(rx, rz, state.spawnPos.y + 5);
     if (g && (g.kind === "asphalt" || g.kind === "paving")) addRing(rx, g.y, rz);
   }
-  const sorted = [...spots].sort((a, b) => (b.kind === "asphalt" ? 1 : 0) - (a.kind === "asphalt" ? 1 : 0) || b.y - a.y);
+  const sorted = [...pool].sort((a, b) => b.y - a.y);
   for (const s of sorted) {
     if (chosen.length >= 16) break;
     if (Math.hypot(s.x - state.spawnPos.x, s.z - state.spawnPos.z) < 12) continue;
@@ -317,21 +324,6 @@ function populateCourse() {
     addRing(s.x, s.y, s.z);
   }
   state.rings = chosen;
-
-  // Add 6 wooden street kicker ramps on open plazas for big-air combos!
-  const rampGeo = new THREE.BoxGeometry(3.2, 0.9, 4.4);
-  const rampMat = new THREE.MeshStandardMaterial({ color: 0xd89b48, roughness: 0.72 });
-  for (let i = 0; i < Math.min(6, chosen.length); i++) {
-    const r = chosen[(i * 2 + 1) % chosen.length];
-    const ramp = new THREE.Mesh(rampGeo, rampMat);
-    const yaw = (i * 1.1) % Math.PI;
-    ramp.position.set(r.x, r.y - 1.55 + 0.18, r.z);
-    ramp.rotation.set(0.22, yaw, 0);
-    ramp.receiveShadow = true;
-    ramp.castShadow = true;
-    scene.add(ramp);
-    state.ramps.push({ x: r.x, y: r.y - 1.55, z: r.z, radius: 2.6 });
-  }
 }
 
 function respawn() {
@@ -360,7 +352,7 @@ function startRun(freeSkate) {
     r.collected = false;
     r.mesh.visible = true;
   }
-  ui.btnMode.textContent = freeSkate ? "♾ Free" : "⏱ Timed";
+  ui.btnMode.innerHTML = freeSkate ? '♾<span class="txt"> Free</span>' : '⏱<span class="txt"> Timed</span>';
   ui.overlay.classList.add("hidden");
   respawn();
   syncHud();
@@ -464,27 +456,7 @@ window.addEventListener("keydown", (e) => {
 
 window.addEventListener("keyup", (e) => {
   keys.delete(e.code);
-  // Release Space to Ollie!
-  if (e.code === "Space" && state.playing && (state.grounded || state.grinding) && state.bailTimer <= 0) {
-    const power = 0.45 + 0.55 * state.crouch;
-    const rampBoost = state.ramps.some((r) => Math.hypot(r.x - state.pos.x, r.z - state.pos.z) < r.radius) ? 3.2 : 0;
-    state.vel.y = 6.2 + power * 4.4 + rampBoost;
-    state.grounded = false;
-    state.grinding = false;
-    state.manual = false;
-    state.crouch = 0;
-    state.airTime = 0;
-    state.airSpinAcc = 0;
-    audio.playOllie(power);
-    if (rampBoost > 0) addTrick("Kicker Launch", 300);
-    for (let i = 0; i < 8; i++) {
-      particles.emit(
-        state.pos.clone().add(new THREE.Vector3(0, 0.1, 0)),
-        new THREE.Vector3((Math.random() - 0.5) * 3, Math.random() * 2.5, (Math.random() - 0.5) * 3),
-        0xd8d8d0, 0.28,
-      );
-    }
-  }
+  if (e.code === "Space") triggerOllieRelease();
 });
 
 ui.btnPlay.onclick = () => startRun(false);
@@ -496,6 +468,77 @@ ui.btnMute.onclick = () => {
   ui.btnMute.textContent = audio.muted ? "🔇" : "🔊";
 };
 ui.btnReset.onclick = () => { if (state.ready) respawn(); };
+ui.btnCredits.onclick = () => ui.credits.classList.toggle("open");
+
+// Touch controls for phones & tablets
+function triggerOllieRelease() {
+  if (!state.playing || (!state.grounded && !state.grinding) || state.bailTimer > 0) return;
+  const power = 0.45 + 0.55 * state.crouch;
+  state.vel.y = 6.4 + power * 4.6;
+  state.grounded = false;
+  state.grinding = false;
+  state.manual = false;
+  state.crouch = 0;
+  state.airTime = 0;
+  state.airSpinAcc = 0;
+  audio.playOllie(power);
+  for (let i = 0; i < 8; i++) {
+    particles.emit(
+      state.pos.clone().add(new THREE.Vector3(0, 0.1, 0)),
+      new THREE.Vector3((Math.random() - 0.5) * 3, Math.random() * 2.5, (Math.random() - 0.5) * 3),
+      0xd8d8d0, 0.28,
+    );
+  }
+}
+
+let flipCycle = 0;
+const FLIPS = [
+  { name: "Kickflip", axis: "z", turns: 1, duration: 0.42, pts: 250 },
+  { name: "360 Shuvit", axis: "y", turns: 1, duration: 0.46, pts: 350 },
+  { name: "Backflip", axis: "bodyX", turns: 1, duration: 0.62, pts: 650 },
+];
+function bindHold(id, code, onRelease) {
+  const el = $(id);
+  if (!el) return;
+  const down = (e) => {
+    e.preventDefault();
+    audio.unlock();
+    keys.add(code);
+    el.classList.add("active");
+  };
+  const up = (e) => {
+    e.preventDefault();
+    if (!keys.has(code)) return;
+    keys.delete(code);
+    el.classList.remove("active");
+    if (onRelease) onRelease();
+  };
+  el.addEventListener("pointerdown", down);
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+  el.addEventListener("pointerleave", up);
+}
+bindHold("t-left", "KeyA");
+bindHold("t-right", "KeyD");
+bindHold("t-push", "KeyW");
+bindHold("t-grind", "KeyE");
+bindHold("t-ollie", "Space", triggerOllieRelease);
+const flipBtn = $("t-flip");
+if (flipBtn) {
+  flipBtn.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    audio.unlock();
+    flipBtn.classList.add("active");
+    if (state.playing && !state.grounded && !state.grinding && !state.trickAnim && state.bailTimer <= 0) {
+      const f = FLIPS[flipCycle++ % FLIPS.length];
+      state.trickAnim = { ...f, elapsed: 0 };
+      audio.playTrick();
+    }
+  });
+  const endFlip = () => flipBtn.classList.remove("active");
+  flipBtn.addEventListener("pointerup", endFlip);
+  flipBtn.addEventListener("pointercancel", endFlip);
+}
 
 // ------------------------------------------------------------ Physics step
 const forward = new THREE.Vector3();

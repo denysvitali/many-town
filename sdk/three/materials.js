@@ -114,6 +114,176 @@ export function parseMaterialTag(mat) {
   return { material, finish: FINISHES[finish] ? finish : "default" };
 }
 
+// Procedural tileable CanvasTexture cache (browser only; skipped cleanly in headless Node tests).
+const textureCache = new WeakMap();
+
+function makeCanvasTexture(THREE, size, repeatX, repeatY, drawFn, isColor = true) {
+  if (typeof document === "undefined" || !THREE.CanvasTexture) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  drawFn(ctx, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  if (isColor && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function getProceduralTextures(THREE) {
+  if (typeof document === "undefined" || !THREE.CanvasTexture) return null;
+  if (textureCache.has(THREE)) return textureCache.get(THREE);
+  // Deterministic PRNG for clean repeatable grain.
+  let seed = 1337;
+  const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+
+  // 1. European building facade: 4 window bays wide (10.4 m) × 4 storeys tall (12.8 m)
+  const facadeMap = makeCanvasTexture(THREE, 512, 1 / 10.4, 1 / 12.8, (ctx, S) => {
+    ctx.fillStyle = "#e8e4dc";
+    ctx.fillRect(0, 0, S, S);
+    // Subtle plaster grain & horizontal storey cornices
+    for (let i = 0; i < 6000; i++) {
+      const v = 215 + Math.floor(rand() * 28);
+      ctx.fillStyle = `rgb(${v},${v - 2},${v - 6})`;
+      ctx.fillRect(rand() * S, rand() * S, 2, 2);
+    }
+    const cols = 4, rows = 4;
+    const cw = S / cols, rh = S / rows;
+    for (let r = 0; r < rows; r++) {
+      // Subtle floor cornice band
+      ctx.fillStyle = "rgba(120,112,98,0.22)";
+      ctx.fillRect(0, r * rh, S, 4);
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cw + cw * 0.23;
+        const wy = r * rh + rh * 0.19;
+        const ww = cw * 0.54;
+        const wh = rh * 0.62;
+        // Recessed stone trim + sill
+        ctx.fillStyle = "rgba(95,88,78,0.45)";
+        ctx.fillRect(wx - 4, wy - 4, ww + 8, wh + 10);
+        ctx.fillStyle = "#f2efe8";
+        ctx.fillRect(wx - 5, wy + wh + 3, ww + 10, 5);
+        // Dark reflective glass pane with subtle interior sky/room gradient
+        const grad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+        const tint = rand();
+        grad.addColorStop(0, tint > 0.5 ? "#35495c" : "#2c3c4c");
+        grad.addColorStop(0.55, "#1f2a36");
+        grad.addColorStop(1, "#2a333c");
+        ctx.fillStyle = grad;
+        ctx.fillRect(wx, wy, ww, wh);
+        // Crisp window frame & cross mullions
+        ctx.strokeStyle = "rgba(235,232,225,0.78)";
+        ctx.lineWidth = 3;
+        ctx.strokeRect(wx + 1, wy + 1, ww - 2, wh - 2);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(wx + ww * 0.5, wy);
+        ctx.lineTo(wx + ww * 0.5, wy + wh);
+        ctx.moveTo(wx, wy + wh * 0.38);
+        ctx.lineTo(wx + ww, wy + wh * 0.38);
+        ctx.stroke();
+      }
+    }
+  });
+
+  // Warm lit apartment windows for night/sunset emissive
+  const facadeEmissive = makeCanvasTexture(THREE, 512, 1 / 10.4, 1 / 12.8, (ctx, S) => {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, S, S);
+    const cols = 4, rows = 4;
+    const cw = S / cols, rh = S / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (rand() < 0.42) continue;
+        const wx = c * cw + cw * 0.25;
+        const wy = r * rh + rh * 0.21;
+        const ww = cw * 0.50;
+        const wh = rh * 0.58;
+        ctx.fillStyle = rand() > 0.25 ? "#ffd494" : "#d4e6ff";
+        ctx.fillRect(wx, wy, ww, wh);
+      }
+    }
+  });
+
+  // 2. Scalloped roof tiles (2.4 m × 2.4 m)
+  const roofTileMap = makeCanvasTexture(THREE, 256, 1 / 2.4, 1 / 2.4, (ctx, S) => {
+    ctx.fillStyle = "#d8d0c8";
+    ctx.fillRect(0, 0, S, S);
+    const rows = 8, cols = 10;
+    const rh = S / rows, cw = S / cols;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = ((c + (r % 2) * 0.5) * cw) % S;
+        const shade = 190 + Math.floor(rand() * 48);
+        ctx.fillStyle = `rgb(${shade},${Math.floor(shade * 0.94)},${Math.floor(shade * 0.90)})`;
+        ctx.fillRect(x, r * rh, cw - 1, rh - 2);
+        ctx.fillStyle = "rgba(40,25,18,0.28)";
+        ctx.fillRect(x, (r + 1) * rh - 3, cw, 3);
+      }
+    }
+  });
+
+  // 3. Asphalt aggregate grain (4 m × 4 m)
+  const asphaltMap = makeCanvasTexture(THREE, 256, 1 / 4.0, 1 / 4.0, (ctx, S) => {
+    ctx.fillStyle = "#d4d6da";
+    ctx.fillRect(0, 0, S, S);
+    for (let i = 0; i < 14000; i++) {
+      const v = 165 + Math.floor(rand() * 70);
+      ctx.fillStyle = `rgb(${v},${v},${v + 2})`;
+      ctx.fillRect(rand() * S, rand() * S, 2, 2);
+    }
+  });
+
+  // 4. Zürich stone paving / cobbles (2.5 m × 2.5 m)
+  const pavingMap = makeCanvasTexture(THREE, 256, 1 / 2.5, 1 / 2.5, (ctx, S) => {
+    ctx.fillStyle = "#9e9a92";
+    ctx.fillRect(0, 0, S, S);
+    const rows = 8, cols = 6;
+    const rh = S / rows, cw = S / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (cw * 0.5);
+      for (let c = -1; c <= cols; c++) {
+        const v = 200 + Math.floor(rand() * 38);
+        ctx.fillStyle = `rgb(${v},${v - 2},${v - 5})`;
+        ctx.fillRect(c * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
+      }
+    }
+  });
+
+  // 5. Organic grass / turf (6 m × 6 m)
+  const grassMap = makeCanvasTexture(THREE, 256, 1 / 6.0, 1 / 6.0, (ctx, S) => {
+    ctx.fillStyle = "#cfd8c0";
+    ctx.fillRect(0, 0, S, S);
+    for (let i = 0; i < 10000; i++) {
+      const g = 175 + Math.floor(rand() * 65);
+      ctx.fillStyle = `rgb(${Math.floor(g * 0.86)},${g},${Math.floor(g * 0.78)})`;
+      ctx.fillRect(rand() * S, rand() * S, 3, 3);
+    }
+  });
+
+  // 6. Stone / plaster wall courses (4 m × 4 m)
+  const wallMap = makeCanvasTexture(THREE, 256, 1 / 4.0, 1 / 4.0, (ctx, S) => {
+    ctx.fillStyle = "#e2ded6";
+    ctx.fillRect(0, 0, S, S);
+    for (let i = 0; i < 6000; i++) {
+      const v = 202 + Math.floor(rand() * 36);
+      ctx.fillStyle = `rgb(${v},${v - 2},${v - 5})`;
+      ctx.fillRect(rand() * S, rand() * S, 2, 2);
+    }
+    ctx.fillStyle = "rgba(80,74,66,0.14)";
+    for (let r = 0; r < 6; r++) ctx.fillRect(0, (r * S) / 6, S, 2);
+  });
+
+  const maps = { facadeMap, facadeEmissive, roofTileMap, asphaltMap, pavingMap, grassMap, wallMap };
+  textureCache.set(THREE, maps);
+  return maps;
+}
+
 /** Creates a calibrated Three.js material for `(material, finish)`. */
 export function createMaterial(THREE, material, finish = "default", options = {}) {
   const base = MATERIALS[material] ?? MATERIALS.land;
@@ -121,6 +291,7 @@ export function createMaterial(THREE, material, finish = "default", options = {}
   const merged = { ...base, ...over };
   const preset = LIGHTS[options.timeOfDay ?? "day"] ?? LIGHTS.day;
   const useVertexColors = options.vertexColors ?? true;
+  const textures = options.textures !== false ? getProceduralTextures(THREE) : null;
 
   const params = {
     name: finish === "default" ? `many-town:${material}` : `many-town:${material}.${finish}`,
@@ -132,6 +303,28 @@ export function createMaterial(THREE, material, finish = "default", options = {}
     opacity: merged.opacity ?? 1.0,
     side: merged.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
   };
+  if (textures) {
+    if (material === "facade" && finish === "default") {
+      params.map = textures.facadeMap;
+      if (preset.lamps > 0.05) {
+        params.emissive = new THREE.Color(1, 0.92, 0.78);
+        params.emissiveMap = textures.facadeEmissive;
+        params.emissiveIntensity = preset.lamps * 1.1;
+      }
+    } else if (material === "roof-tiles") {
+      params.map = textures.roofTileMap;
+    } else if (material === "asphalt") {
+      params.map = textures.asphaltMap;
+    } else if (material === "paving" || material === "kerb") {
+      params.map = textures.pavingMap;
+    } else if (material === "grass" || material === "land" || material === "woodland" || material === "pitch") {
+      params.map = textures.grassMap;
+    } else if ((material === "wall" || material === "concrete") && finish === "default") {
+      params.map = textures.wallMap;
+    } else if (finish === "ashlar" || finish === "quay") {
+      params.map = textures.wallMap;
+    }
+  }
   if (merged.polygonOffset) {
     params.polygonOffset = true;
     params.polygonOffsetFactor = -1;
@@ -221,7 +414,7 @@ export function createManyTownLighting(THREE, options = {}) {
 
   const sky = new THREE.Color().setRGB(...preset.sky);
   const ground = new THREE.Color().setRGB(...preset.ground);
-  const hemi = new THREE.HemisphereLight(sky, ground, options.hemiScale ?? 1.6);
+  const hemi = new THREE.HemisphereLight(sky, ground, options.hemiScale ?? 2.3);
   group.add(hemi);
 
   const haze = new THREE.Color().setRGB(...preset.haze);

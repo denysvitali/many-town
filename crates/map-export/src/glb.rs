@@ -72,6 +72,7 @@ pub struct GlbSummary {
 struct PrimitiveBuf {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
     colors: Vec<[f32; 3]>,
     indices: Vec<u32>,
     tinted: bool,
@@ -82,11 +83,25 @@ impl PrimitiveBuf {
         let base = self.positions.len() as u32;
         self.positions.extend_from_slice(&p);
         self.normals.extend_from_slice(&[n, n, n]);
+        for pt in p {
+            self.uvs.push(box_uv(pt, n));
+        }
         if let Some(c) = color {
             self.colors.extend_from_slice(&[c, c, c]);
             self.tinted = true;
         }
         self.indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+}
+
+/// World-space box-projected UV coordinates in metres so repeating textures never stretch.
+fn box_uv(p: [f32; 3], n: [f32; 3]) -> [f32; 2] {
+    if n[1].abs() > 0.55 {
+        [p[0], p[2]]
+    } else if n[0].abs() > n[2].abs() {
+        [p[2], p[1]]
+    } else {
+        [p[0], p[1]]
     }
 }
 
@@ -238,6 +253,53 @@ fn push_box(buf: &mut PrimitiveBuf, center: [f32; 3], half: [f32; 3], yaw: f32, 
     }
 }
 
+/// Appends a faceted 8-sided cone or rounded tree canopy (outward CCW winding).
+fn push_canopy(buf: &mut PrimitiveBuf, center: [f32; 3], radius: f32, height: f32, conifer: bool) {
+    let segs = 8usize;
+    let ring = |y: f32, r: f32| -> Vec<[f32; 3]> {
+        (0..segs)
+            .map(|i| {
+                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                [center[0] + a.cos() * r, y, center[2] + a.sin() * r]
+            })
+            .collect()
+    };
+    let push_band = |buf: &mut PrimitiveBuf, lo: &[[f32; 3]], hi: &[[f32; 3]]| {
+        for i in 0..segs {
+            let j = (i + 1) % segs;
+            let (p0, p1, p2, p3) = (lo[i], lo[j], hi[j], hi[i]);
+            let n = (Vec3::from(p2) - Vec3::from(p0)).cross(Vec3::from(p1) - Vec3::from(p0)).normalize_or(Vec3::Y);
+            buf.push_tri([p0, p2, p1], n.to_array(), None);
+            buf.push_tri([p0, p3, p2], n.to_array(), None);
+        }
+    };
+    let push_tip = |buf: &mut PrimitiveBuf, r_pts: &[[f32; 3]], tip: [f32; 3], top: bool| {
+        for i in 0..segs {
+            let j = (i + 1) % segs;
+            let (a, b) = if top { (r_pts[j], r_pts[i]) } else { (r_pts[i], r_pts[j]) };
+            let n = (Vec3::from(a) - Vec3::from(tip)).cross(Vec3::from(b) - Vec3::from(tip)).normalize_or(Vec3::Y);
+            buf.push_tri([tip, a, b], n.to_array(), None);
+        }
+    };
+    let y0 = center[1];
+    if conifer {
+        let base = ring(y0, radius);
+        let mid = ring(y0 + height * 0.45, radius * 0.62);
+        let top = [center[0], y0 + height, center[2]];
+        push_band(buf, &base, &mid);
+        push_tip(buf, &mid, top, true);
+        push_tip(buf, &base, [center[0], y0, center[2]], false);
+    } else {
+        let r_lo = ring(y0 + height * 0.22, radius * 0.85);
+        let r_mid = ring(y0 + height * 0.58, radius);
+        let r_hi = ring(y0 + height * 0.86, radius * 0.62);
+        push_tip(buf, &r_lo, [center[0], y0, center[2]], false);
+        push_band(buf, &r_lo, &r_mid);
+        push_band(buf, &r_mid, &r_hi);
+        push_tip(buf, &r_hi, [center[0], y0 + height, center[2]], true);
+    }
+}
+
 fn add_prop_proxy(
     buckets: &mut BTreeMap<(i32, i32, bool), PrimitiveBuf>,
     model: Model,
@@ -250,37 +312,27 @@ fn add_prop_proxy(
     let w = width_m.clamp(0.1, 30.0);
     match model {
         Model::TreeBroadleaf | Model::TreeConifer | Model::TreePalm | Model::Shrub => {
-            let trunk_h = if model == Model::Shrub { h * 0.2 } else { h * 0.35 };
-            let trunk_r = (w * 0.07).clamp(0.06, 0.35);
+            let trunk_h = if model == Model::Shrub { h * 0.15 } else { h * 0.34 };
+            let trunk_r = (w * 0.06).clamp(0.06, 0.28);
             if model != Model::Shrub {
                 let wood = buckets.entry((Material::Wall as i32, Finish::Timber as i32, false)).or_default();
                 push_box(wood, [at[0], at[1] + trunk_h * 0.5, at[2]], [trunk_r, trunk_h * 0.5, trunk_r], yaw, None);
             }
             let foliage = buckets.entry((Material::Woodland as i32, Finish::Unspecified as i32, false)).or_default();
-            let crown_h = (h - trunk_h).max(0.3);
-            let crown_r = (w * 0.45).max(0.25);
-            push_box(
-                foliage,
-                [at[0], at[1] + trunk_h + crown_h * 0.5, at[2]],
-                [crown_r, crown_h * 0.5, crown_r],
-                yaw,
-                None,
-            );
+            let crown_h = (h - trunk_h).max(0.4);
+            let crown_r = (w * 0.48).max(0.35);
+            push_canopy(foliage, [at[0], at[1] + trunk_h, at[2]], crown_r, crown_h, model == Model::TreeConifer);
         }
         Model::Lamp | Model::Lantern | Model::LampSuspended | Model::LampWall | Model::Mast => {
             let metal = buckets.entry((Material::Metal as i32, Finish::Unspecified as i32, false)).or_default();
-            let r = 0.06;
+            let r = 0.055;
             push_box(metal, [at[0], at[1] + h * 0.5, at[2]], [r, h * 0.5, r], yaw, None);
             let lamp = buckets.entry((Material::Wall as i32, Finish::Luminaire as i32, false)).or_default();
-            push_box(lamp, [at[0], at[1] + h, at[2]], [0.16, 0.08, 0.16], yaw, None);
+            push_box(lamp, [at[0], at[1] + h, at[2]], [0.15, 0.09, 0.15], yaw, None);
         }
-        Model::Drain | Model::Manhole | Model::TreeGrate | Model::TreePit => {}
-        _ => {
-            let metal = buckets.entry((Material::Metal as i32, Finish::Unspecified as i32, false)).or_default();
-            let hx = (w * 0.5).clamp(0.08, 4.0);
-            let hz = (w * 0.25).clamp(0.08, 2.0);
-            push_box(metal, [at[0], at[1] + h * 0.5, at[2]], [hx, h * 0.5, hz], yaw, None);
-        }
+        // Small street furniture & underground covers stay as metadata in `asset.extras.manyTown.props`
+        // so scenes aren't cluttered with grey boxes.
+        _ => {}
     }
 }
 
@@ -379,9 +431,17 @@ pub fn build_glb(
                 let key = (material as i32, finish as i32, tinted);
                 let buf = buckets.entry(key).or_default();
                 let base = buf.positions.len() as u32;
+                let face_n = (p1 - p0).cross(p2 - p0).normalize_or(Vec3::Y).to_array();
                 for &idx in &[i0, i1, i2] {
                     buf.positions.push(pos[idx]);
                     buf.normals.push(smooth[idx].to_array());
+                    let uv = if material == Material::Facade {
+                        // Facade vertices carry centimetres along and above the wall base.
+                        [tris.vertices[idx].uv[0] as f32 * 0.01, tris.vertices[idx].uv[1] as f32 * 0.01]
+                    } else {
+                        box_uv(pos[idx], face_n)
+                    };
+                    buf.uvs.push(uv);
                     if tinted {
                         let rgb = v_rgb[idx];
                         let color = if rgb != 0 { materials::srgb_to_linear(rgb) } else { spec.color };
@@ -479,6 +539,7 @@ pub fn build_glb(
 
         let pos_acc = append_vec3(&mut bin, &mut buffer_views, &mut accessors, &buf.positions, 34962, true);
         let norm_acc = append_vec3(&mut bin, &mut buffer_views, &mut accessors, &buf.normals, 34962, false);
+        let uv_acc = append_vec2(&mut bin, &mut buffer_views, &mut accessors, &buf.uvs, 34962);
         let idx_acc = append_indices(&mut bin, &mut buffer_views, &mut accessors, &buf.indices);
 
         total_vertices += buf.positions.len();
@@ -486,7 +547,8 @@ pub fn build_glb(
 
         let mut attrs = json!({
             "POSITION": pos_acc,
-            "NORMAL": norm_acc
+            "NORMAL": norm_acc,
+            "TEXCOORD_0": uv_acc
         });
         if tinted && !buf.colors.is_empty() {
             let col_acc = append_vec3(&mut bin, &mut buffer_views, &mut accessors, &buf.colors, 34962, false);
@@ -613,6 +675,39 @@ fn append_vec3(
         acc["max"] = json!(max);
     }
     accessors.push(acc);
+    acc_idx
+}
+
+fn append_vec2(
+    bin: &mut Vec<u8>,
+    views: &mut Vec<Value>,
+    accessors: &mut Vec<Value>,
+    data: &[[f32; 2]],
+    target: u32,
+) -> usize {
+    pad4(bin, 0);
+    let offset = bin.len();
+    for v in data {
+        for &c in v {
+            let x = if c.is_finite() { c } else { 0.0 };
+            bin.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    let byte_len = bin.len() - offset;
+    let view_idx = views.len();
+    views.push(json!({
+        "buffer": 0,
+        "byteOffset": offset,
+        "byteLength": byte_len,
+        "target": target
+    }));
+    let acc_idx = accessors.len();
+    accessors.push(json!({
+        "bufferView": view_idx,
+        "componentType": 5126, // FLOAT
+        "count": data.len(),
+        "type": "VEC2"
+    }));
     acc_idx
 }
 

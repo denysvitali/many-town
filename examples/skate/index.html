@@ -2,40 +2,44 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Limmat Line — many.town Three.js Skate Demo</title>
 <style>
   :root {
-    --bg: rgba(12, 16, 24, 0.72);
-    --border: rgba(255, 255, 255, 0.14);
+    --bg: rgba(12, 16, 24, 0.76);
+    --border: rgba(255, 255, 255, 0.16);
     --accent: #ffbe3b;
     --hot: #ff5c39;
     --mint: #4ce0b3;
     --text: #f4f6fa;
-    --muted: rgba(244, 246, 250, 0.72);
+    --muted: rgba(244, 246, 250, 0.76);
   }
-  * { box-sizing: border-box; user-select: none; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1420; color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1420; color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; touch-action: none; }
   canvas { display: block; width: 100vw; height: 100vh; }
 
-  .hud { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; padding: 14px 18px; }
-  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-  .panel { background: var(--bg); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; }
-  .score-box { min-width: 190px; }
-  .label { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
-  .score { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.05; color: var(--accent); }
-  .best { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .hud { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); gap: 8px; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: nowrap; }
+  .panel { background: var(--bg); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px; }
+  .score-box { min-width: 112px; }
+  .label { font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+  .score { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.05; color: var(--accent); }
+  .best { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
 
-  .center-top { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
-  .timer { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 0.04em; padding: 6px 16px; }
-  .timer.low { color: var(--hot); border-color: rgba(255, 92, 57, 0.55); }
-  .rings { font-size: 12px; color: var(--mint); font-weight: 600; }
+  .center-top { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; flex-shrink: 0; }
+  .timer { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 0.04em; padding: 5px 12px; }
+  .timer.low { color: var(--hot); border-color: rgba(255, 92, 57, 0.6); }
+  .rings {
+    font-size: 11px; color: var(--mint); font-weight: 700;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 99px;
+    padding: 2px 10px; backdrop-filter: blur(8px);
+  }
 
-  .top-right { display: flex; gap: 8px; align-items: center; pointer-events: auto; }
+  .top-right { display: flex; gap: 6px; align-items: center; pointer-events: auto; flex-wrap: wrap; justify-content: flex-end; }
   button, a.nav-btn {
     appearance: none; background: var(--bg); color: var(--text); border: 1px solid var(--border);
-    border-radius: 10px; padding: 8px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
-    text-decoration: none;
+    border-radius: 10px; padding: 7px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    text-decoration: none; white-space: nowrap;
     backdrop-filter: blur(8px); transition: background 0.15s, border-color 0.15s;
   }
   button:hover, a.nav-btn:hover { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.35); }
@@ -43,32 +47,32 @@
   button.primary:hover { background: #ffd06a; }
 
   .trick-feed {
-    position: fixed; left: 50%; bottom: 118px; transform: translateX(-50%);
-    text-align: center; pointer-events: none; transition: opacity 0.2s, transform 0.2s;
+    position: fixed; left: 50%; top: 102px; transform: translateX(-50%);
+    text-align: center; pointer-events: none; width: min(92vw, 520px);
   }
   .trick-name {
-    font-size: 22px; font-weight: 900; letter-spacing: 0.03em; text-transform: uppercase;
-    text-shadow: 0 3px 14px rgba(0, 0, 0, 0.75); color: #fff;
+    font-size: 20px; font-weight: 900; letter-spacing: 0.03em; text-transform: uppercase;
+    text-shadow: 0 3px 14px rgba(0, 0, 0, 0.85); color: #fff;
   }
   .trick-name.banked { color: var(--mint); }
   .trick-name.bailed { color: var(--hot); }
-  .trick-pts { font-size: 15px; font-weight: 700; color: var(--accent); text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8); margin-top: 2px; }
+  .trick-pts { font-size: 14px; font-weight: 800; color: var(--accent); text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85); margin-top: 2px; }
 
   .balance-wrap {
-    position: fixed; left: 50%; bottom: 185px; transform: translateX(-50%);
-    width: 180px; opacity: 0; transition: opacity 0.12s; text-align: center;
+    position: fixed; left: 50%; top: 156px; transform: translateX(-50%);
+    width: 170px; opacity: 0; transition: opacity 0.12s; text-align: center;
   }
   .balance-wrap.show { opacity: 1; }
-  .balance-bar { height: 8px; border-radius: 99px; background: rgba(0,0,0,0.65); border: 1px solid var(--border); position: relative; overflow: hidden; }
+  .balance-bar { height: 8px; border-radius: 99px; background: rgba(0,0,0,0.7); border: 1px solid var(--border); position: relative; overflow: hidden; }
   .balance-zone { position: absolute; left: 32%; right: 32%; top: 0; bottom: 0; background: rgba(76, 224, 179, 0.35); }
   .balance-dot { position: absolute; top: -2px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); transform: translateX(-50%); left: 50%; box-shadow: 0 0 8px var(--accent); }
 
-  .bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; }
-  .speedo { min-width: 130px; }
-  .speed-val { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
-  .speed-unit { font-size: 11px; color: var(--muted); margin-left: 4px; }
-  .surface-tag { font-size: 11px; color: var(--mint); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.08em; }
-  .charge-bar { margin-top: 6px; height: 4px; background: rgba(255,255,255,0.14); border-radius: 99px; overflow: hidden; }
+  .bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+  .speedo { min-width: 104px; }
+  .speed-val { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
+  .speed-unit { font-size: 11px; color: var(--muted); margin-left: 3px; }
+  .surface-tag { font-size: 10px; color: var(--mint); margin-top: 3px; text-transform: uppercase; letter-spacing: 0.08em; }
+  .charge-bar { margin-top: 5px; height: 4px; background: rgba(255,255,255,0.16); border-radius: 99px; overflow: hidden; }
   .charge-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.04s linear; }
 
   .controls-bar {
@@ -80,23 +84,42 @@
     color: var(--text); font-family: inherit; font-weight: 700; font-size: 10px;
   }
 
+  .credits-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: auto; }
+  .credits-toggle { display: none; font-size: 11px; padding: 6px 10px; }
   .credits {
-    max-width: 46vw; font-size: 10px; color: var(--muted); text-align: right; line-height: 1.35;
+    max-width: 42vw; font-size: 10px; color: var(--muted); text-align: right; line-height: 1.35;
     background: var(--bg); backdrop-filter: blur(8px); border: 1px solid var(--border);
     border-radius: 10px; padding: 6px 10px; pointer-events: auto;
   }
   .credits a { color: var(--text); text-decoration: none; border-bottom: 1px dotted rgba(255,255,255,0.4); }
 
+  /* On-screen touch controls for phones & tablets */
+  .touch-controls {
+    display: none; pointer-events: none; justify-content: space-between; align-items: flex-end;
+    width: 100%; margin-bottom: 4px;
+  }
+  .touch-group { display: flex; gap: 8px; pointer-events: auto; align-items: flex-end; }
+  .touch-col { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+  .tbtn {
+    width: 56px; height: 56px; border-radius: 50%; padding: 0; font-size: 18px; font-weight: 800;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(12, 16, 24, 0.72); border: 2px solid rgba(255, 255, 255, 0.25); color: #fff;
+    touch-action: none;
+  }
+  .tbtn.active { background: rgba(255, 190, 59, 0.35); border-color: var(--accent); transform: scale(0.95); }
+  .tbtn.wide { width: 74px; height: 74px; font-size: 12px; letter-spacing: 0.06em; background: rgba(255, 190, 59, 0.22); border-color: var(--accent); }
+  .tbtn.small { width: 52px; height: 42px; border-radius: 12px; font-size: 11px; }
+
   .overlay {
     position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-    background: rgba(10, 14, 22, 0.72); backdrop-filter: blur(6px); z-index: 10; padding: 20px;
+    background: rgba(10, 14, 22, 0.72); backdrop-filter: blur(6px); z-index: 10; padding: 18px;
   }
   .overlay.hidden { display: none; }
   .card {
-    max-width: 480px; width: 100%; background: rgba(16, 22, 34, 0.94); border: 1px solid var(--border);
-    border-radius: 16px; padding: 24px 26px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    max-width: 460px; width: 100%; background: rgba(16, 22, 34, 0.95); border: 1px solid var(--border);
+    border-radius: 16px; padding: 22px 24px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
   }
-  .card h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -0.02em; }
+  .card h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
   .card p { margin: 0 0 14px; font-size: 14px; color: var(--muted); line-height: 1.5; }
   .card .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 18px; }
   .stat { background: rgba(255,255,255,0.05); border-radius: 10px; padding: 10px; text-align: center; }
@@ -105,9 +128,17 @@
   .card .actions { display: flex; gap: 10px; flex-wrap: wrap; }
   .card code { display: block; background: rgba(0,0,0,0.45); padding: 10px; border-radius: 8px; font-size: 11px; color: var(--mint); overflow-x: auto; margin: 10px 0; user-select: text; }
 
-  @media (max-width: 780px) {
+  @media (max-width: 820px), (pointer: coarse) {
     .controls-bar { display: none; }
-    .credits { max-width: 60vw; }
+    .touch-controls { display: flex; }
+    .top-right .txt { display: none; }
+    .top-right button, .top-right a.nav-btn { padding: 7px 9px; font-size: 13px; }
+    .score-box { min-width: 88px; padding: 6px 10px; }
+    .score { font-size: 22px; }
+    .timer { font-size: 17px; padding: 4px 10px; }
+    .credits-toggle { display: inline-block; }
+    .credits { display: none; max-width: 86vw; text-align: left; }
+    .credits.open { display: block; }
   }
 </style>
 <script type="importmap">
@@ -132,11 +163,11 @@
       <div class="rings" id="rings">Rings 0 / 0</div>
     </div>
     <div class="top-right">
-      <a class="nav-btn" href="../">← many.town</a>
-      <button id="btn-time" type="button" title="Toggle lighting (T)">☀️ Day</button>
-      <button id="btn-mode" type="button" title="Switch mode">⏱ Timed</button>
+      <a class="nav-btn" href="../" title="Back to many.town">←<span class="txt"> many.town</span></a>
+      <button id="btn-time" type="button" title="Toggle lighting (T)">☀️<span class="txt"> Day</span></button>
+      <button id="btn-mode" type="button" title="Switch mode">⏱<span class="txt"> Timed</span></button>
       <button id="btn-mute" type="button" title="Mute audio (M)">🔊</button>
-      <button id="btn-reset" type="button" title="Respawn at start (R)">↺ Reset</button>
+      <button id="btn-reset" type="button" title="Respawn at start (R)">↺</button>
     </div>
   </div>
 
@@ -153,18 +184,38 @@
     <div class="trick-pts" id="trick-pts"></div>
   </div>
 
-  <div class="bottom">
-    <div class="panel speedo">
-      <div><span class="speed-val" id="speed">0</span><span class="speed-unit">km/h</span></div>
-      <div class="surface-tag" id="surface">asphalt</div>
-      <div class="charge-bar"><div class="charge-fill" id="charge"></div></div>
+  <div>
+    <div class="touch-controls" id="touch-controls">
+      <div class="touch-group">
+        <button class="tbtn" id="t-left" type="button" aria-label="Steer left">◀</button>
+        <button class="tbtn" id="t-push" type="button" aria-label="Push">▲</button>
+        <button class="tbtn" id="t-right" type="button" aria-label="Steer right">▶</button>
+      </div>
+      <div class="touch-col">
+        <div class="touch-group">
+          <button class="tbtn small" id="t-flip" type="button">FLIP</button>
+          <button class="tbtn small" id="t-grind" type="button">GRIND</button>
+        </div>
+        <button class="tbtn wide" id="t-ollie" type="button">OLLIE</button>
+      </div>
     </div>
-    <div class="controls-bar">
-      <kbd>W</kbd>/<kbd>↑</kbd> Push · <kbd>A</kbd><kbd>D</kbd> Carve/Spin · <kbd>Space</kbd> Hold &amp; release Ollie ·
-      Air: <kbd>J</kbd> Kickflip <kbd>K</kbd> 360 Shuvit <kbd>L</kbd> Backflip ·
-      <kbd>E</kbd>/<kbd>Shift</kbd> Grind · <kbd>S</kbd> Manual · <kbd>T</kbd> Sky · <kbd>R</kbd> Reset
+
+    <div class="bottom">
+      <div class="panel speedo">
+        <div><span class="speed-val" id="speed">0</span><span class="speed-unit">km/h</span></div>
+        <div class="surface-tag" id="surface">asphalt</div>
+        <div class="charge-bar"><div class="charge-fill" id="charge"></div></div>
+      </div>
+      <div class="controls-bar">
+        <kbd>W</kbd>/<kbd>↑</kbd> Push · <kbd>A</kbd><kbd>D</kbd> Carve/Spin · <kbd>Space</kbd> Hold &amp; release Ollie ·
+        Air: <kbd>J</kbd> Kickflip <kbd>K</kbd> 360 Shuvit <kbd>L</kbd> Backflip ·
+        <kbd>E</kbd>/<kbd>Shift</kbd> Grind · <kbd>S</kbd> Manual · <kbd>T</kbd> Sky · <kbd>R</kbd> Reset
+      </div>
+      <div class="credits-wrap">
+        <button class="credits-toggle" id="btn-credits" type="button">© Map credits</button>
+        <div class="credits" id="credits">Loading map credits…</div>
+      </div>
     </div>
-    <div class="credits" id="credits">Loading map credits…</div>
   </div>
 </div>
 

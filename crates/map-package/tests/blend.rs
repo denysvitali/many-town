@@ -151,6 +151,16 @@ fn committed_towns_directory_is_valid() {
 }
 
 #[test]
+fn published_zurich_covers_uetliberg_and_maagplatz_without_cutting_the_altstetten_bridge() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let regions = map_package::regions::read(&root.join("regions")).unwrap();
+    let zurich = regions.iter().find(|r| r.id == "ch-zurich").unwrap();
+    assert!(zurich.holds([47.35137291, 8.49023737])); // Fernsehturm Uetliberg
+    assert!(zurich.holds([47.38688343, 8.51682236])); // Maag Halle
+    assert!(!zurich.overlaps([8578, 5736, 8578, 5736]));
+}
+
+#[test]
 fn only_our_own_packages_may_follow_a_branch() {
     let town = |repo: &str, rest: &str| parse_town("t", &format!("repository = \"https://github.com/{repo}\"\n{rest}"));
     let ours = "denysvitali/many-town-ch";

@@ -2,7 +2,12 @@ id = "ch-zurich"
 name = "Zürich"
 country = "CH"
 start = [47.37692, 8.54032, 92.0]
-bbox = [8.497, 47.361, 8.550, 47.380]
+publish = true
+# Keep the old eight tiles and add Uetliberg to the south and Zürich-West to the north.
+# A rectangular expansion cuts a motorway bridge near Altstetten in the northwest.
+columns = [
+  [8578, 5737, 5739], [8579, 5736, 5738], [8580, 5737, 5738], [8581, 5737, 5738],
+]
 photo = ["swissimage"]
 survey = ["av-zh", "gwr-zh"]
 scan = ["swisssurface3d"]

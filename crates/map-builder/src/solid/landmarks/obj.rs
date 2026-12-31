@@ -71,6 +71,7 @@ impl Geometry {
                         "metal" => (Material::Metal, Finish::Unspecified),
                         "tread" => (Material::Metal, Finish::Tread),
                         "ribbed" => (Material::Metal, Finish::Ribbed),
+                        "paving" => (Material::Paving, Finish::Unspecified),
                         "stone" => (Material::Concrete, Finish::Unspecified),
                         "tiles" => (Material::RoofTile, Finish::Unspecified),
                         "ashlar" => (Material::Wall, Finish::Ashlar),

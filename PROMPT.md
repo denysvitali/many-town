@@ -167,6 +167,7 @@ You modelled something from your general knowledge of what it looks like? That i
 `brick` `stone` `rubble` `marble` `plaster` `concrete` `formwork` `metal` `timber` `glass` `frosted` `tiles` `terracotta` `roof-tiles` `slate` `shingles` `membrane` `thatch` `fabric` `asphalt` `paving` `gravel` `grass` `soil` `water` `paint` `lamp`
 
 - Put the real colour, as in overcast daylight, into `baseColorFactor` (linear, as glTF asks). No light, shadow, dirt overlay or glow in it.
+- For a walkable bridge, mark the deck and stair treads as `paving.deck`. Keep shop roofs, kerbs and parapets separate.
 - Custom shaders don't come along. Say with the name what they were meant to show.
 - Windows: real panes as `glass`, if they are geometry. Were they only painted by a shader or texture, keep the plain wall.
 - Textures only where the picture itself is the thing, such as a mural or a mosaic, and free to share. Colour only, at most 2048 × 2048.

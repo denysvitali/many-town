@@ -140,16 +140,22 @@ impl Frame<'_> {
     }
 
     /// A sloping beam or slab, with independent soffit at each end.
-    fn beam(&self, out: &mut Builder, rgb: u32, [y, width]: [f64; 2], [x, low, top]: [f64; 3], [u, bottom, high]: [f64; 3]) {
+    fn beam(&self, out: &mut Builder, rgb: u32, span: [f64; 2], start: [f64; 3], end: [f64; 3]) {
+        let top = self.shell(out, rgb, span, start, end);
+        self.quad(out, rgb, top);
+    }
+
+    /// Return the top separately so only the walking surface feeds the ground raster.
+    fn shell(&self, out: &mut Builder, rgb: u32, [y, width]: [f64; 2], [x, low, top]: [f64; 3], [u, bottom, high]: [f64; 3]) -> [[f64; 3]; 4] {
         let (l, r) = (y - width / 2., y + width / 2.);
         let a = [[x, l, top], [u, l, high], [u, r, high], [x, r, top]];
         let b = [[x, l, low], [u, l, bottom], [u, r, bottom], [x, r, low]];
-        self.quad(out, rgb, a);
         self.quad(out, rgb, [b[3], b[2], b[1], b[0]]);
         for i in 0..4 {
             let j = (i + 1) % 4;
             self.quad(out, rgb, [b[i], b[j], a[j], a[i]]);
         }
+        a
     }
 }
 
@@ -162,11 +168,12 @@ impl Bridge {
         let [left, right] = self.levels;
         let centre = 0.5 * (left + right) + (half * 0.27).clamp(1.05, 3.4);
         let width = self.width;
-        let detail = local.part(a.midpoint(b)) == 0;
+        let part = local.part(a.midpoint(b));
+        let detail = part == 0;
         let stone = 0xddcfb5;
         let wall = if self.stone { 0xc3b9a4 } else { 0x9c5d46 };
         let out = mesh(meshes, Material::Concrete);
-        out.part(local.part(a.midpoint(b)));
+        out.part(part);
         // A level central landing, two flights, and a segmental arch
         // springing from either quay. Bury the end blocks in the banks.
         let deck = |t: f64| {
@@ -175,6 +182,7 @@ impl Bridge {
         };
         let soffit = |t: f64| centre - 0.68 - (centre + 0.45) * (t / 0.8).powi(2);
         let n = if detail { (half / 0.43).round().clamp(6., 32.) as usize } else { 5 };
+        let mut treads = Vec::with_capacity(2 * n);
         for i in 0..2 * n {
             let t = i as f64 / n as f64 - 1.;
             let s = (i + 1) as f64 / n as f64 - 1.;
@@ -183,7 +191,7 @@ impl Bridge {
             let (p, q) = (soffit(t).max(-0.6), soffit(s).max(-0.6));
             f.beam(out, wall, [0., width], [x, p, h - 0.12], [u, q, k - 0.12]);
             let (r, v) = if detail { (h.max(k), h.max(k)) } else { (h, k) };
-            f.beam(out, stone, [0., width + 0.21], [x, h - 0.13, r], [u, k - 0.13, v]);
+            treads.push(f.shell(out, stone, [0., width + 0.21], [x, h - 0.13, r], [u, k - 0.13, v]));
             if !detail {
                 continue;
             }
@@ -203,6 +211,12 @@ impl Bridge {
             }
         }
         out.part(0);
+        let paving = mesh(meshes, Material::Paving);
+        paving.part(part);
+        for tread in treads {
+            f.quad(paving, stone, tread);
+        }
+        paving.part(0);
     }
 }
 
@@ -358,6 +372,27 @@ mod tests {
         let bridges = Canals::new(&inputs, &env, &ground, &Rows::new(&canal.into()), &lagoon).bridges;
         assert_eq!(bridges.len(), 1);
         assert_eq!(bridges[0].ends, [a.1, d.1]);
+    }
+
+    #[test]
+    fn the_ground_rises_up_the_steps_and_descends_to_the_other_bank() {
+        use map_runtime::{ground::{sample::TILE, Ground, Raster}, Tile};
+        let bridge = Bridge { ends: [P::new(-10., 0.), P::new(10., 0.)], levels: [1., 1.], width: 3., stone: true };
+        let bounds = [P::splat(-TILE.metres() / 2.), P::splat(TILE.metres() / 2.)];
+        let local = Local { tile: TILE, bounds, rim: bounds, base: 0., grain: [1., 1.] };
+        let mut meshes = Meshes::new();
+        bridge.draw(&mut meshes, &local);
+        let meshes = meshes.into_iter().map(|(m, b)| (Material::try_from(m).unwrap(), b.finish())).collect();
+        let mut ground = Ground::default();
+        ground.add(TILE, Raster::new(&Tile { id: TILE, base_cm: 0, meshes, instances: vec![] }));
+        let height = |x: f64| {
+            let (lat, lon) = TILE.at(0.5 + x / TILE.metres(), 0.5);
+            ground.top(lat, lon).unwrap()
+        };
+        assert!((height(0.) - 3.765).abs() < 0.01);
+        for side in [-1., 1.] {
+            assert!(height(side * 8.) < height(side * 4.) && height(side * 4.) < height(0.));
+        }
     }
 
     #[test]

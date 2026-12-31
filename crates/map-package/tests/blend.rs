@@ -77,6 +77,18 @@ fn make_glb(quads: &[([[f32; 3]; 4], &str)]) -> Vec<u8> {
 }
 
 #[test]
+fn only_the_top_of_a_deck_is_walkable() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = [[-1., 1., 1.], [1., 1., 1.], [1., 1.5, -1.], [-1., 1.5, -1.]];
+    let mut bottom = top.map(|[x, y, z]| [x, y - 0.2, z]);
+    bottom.reverse();
+    let model = make_glb(&[(top, "paving.deck"), (bottom, "paving.deck")]);
+    fs::write(dir.path().join("deck.glb"), model).unwrap();
+    let obj = map_package::compile::glb_to_obj(dir.path(), "deck.glb", 0.0).unwrap();
+    assert!(obj.contains("usemtl paving_") && obj.contains("usemtl stone_"), "{obj}");
+}
+
+#[test]
 fn fountain_spray_and_the_pool_below_use_different_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let pool = [[-1., 0., 1.], [1., 0., 1.], [1., 0., -1.], [-1., 0., -1.]];

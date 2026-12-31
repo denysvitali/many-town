@@ -1131,7 +1131,6 @@ pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, Str
     let all_detail = shape.paints.iter().all(|p| p.detail);
     for (tri, paint) in shape.triangles.iter().zip(&shape.paints) {
         let mat_name = shape.material_names.get(paint.material).map_or("plaster", String::as_str);
-        let mtl = format!("{}_{}", map_material_to_finish(mat_name), linear_rgb_to_srgb_hex(paint.color));
         let enu = tri.map(|[x, y, z]| [x * cos - z * sin, -x * sin - z * cos, y]);
         // Skip degenerate triangles that collapse after f32 rounding
         let u = [enu[1][0] - enu[0][0], enu[1][1] - enu[0][1], enu[1][2] - enu[0][2]];
@@ -1142,6 +1141,14 @@ pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, Str
         if nx * nx + ny * ny + nz * nz <= 1e-12 {
             continue;
         }
+        // A single slab can have the same paint on its top, sides and soffit.
+        // Only the upward walking surface should enter the height raster.
+        let finish = if mat_name == "paving.deck" && nz > nx.hypot(ny) {
+            "paving"
+        } else {
+            map_material_to_finish(mat_name)
+        };
+        let mtl = format!("{}_{}", finish, linear_rgb_to_srgb_hex(paint.color));
         let patches = groups.entry((paint.detail && !all_detail, mtl)).or_default();
         match patches.last_mut().filter(|_| paint.joined) {
             Some(patch) => patch.push(enu),

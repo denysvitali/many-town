@@ -1,4 +1,5 @@
 // Release inputs are immutable. The newest uploaded manifest commits a generation.
+import { isDeepStrictEqual } from 'node:util'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -14,28 +15,36 @@ const extractName = (url, md5) => `osm-${md5}-${basename(url)}`
 
 function files(gen) {
   const names = [indexName(gen)]
+  const sources = new Set()
   if (!/^[a-f0-9]{64}$/.test(gen.index)) throw Error('Invalid index digest')
   for (const [url, md5] of Object.entries(gen.extracts)) {
     if (!/^https:\/\/download\.geofabrik\.de\/[a-zA-Z0-9_./-]+\.osm\.pbf$/.test(url) ||
         !/^[0-9a-f]{32}$/.test(md5)) throw Error('Invalid extract or checksum')
+    sources.add(basename(url))
     names.push(extractName(url, md5))
   }
-  if (names.length < 2 || new Set(names.map(name => name.replace(/^osm-[0-9a-f]+-/, ''))).size !== names.length)
+  if (!sources.size || sources.size !== names.length - 1)
     throw Error('Missing extracts or conflicting filenames')
   return names
 }
 
 function github() {
   const repo = 'repos/' + process.env.GH_REPO
-  const id = gh('api', repo + '/releases/tags/osm', '--jq', '.id')
   return {
     list() {
+      const id = gh('api', repo + '/releases/tags/osm', '--jq', '.id')
       const lines = gh('api', '--paginate', repo + '/releases/' + id + '/assets?per_page=100',
         '--jq', '.[] | [.id,.name,.digest] | @tsv')
       return new Map(lines.split('\n').filter(Boolean).map(line => line.split('\t'))
         .sort((a, b) => Number(b[0]) - Number(a[0])).map(([, name, digest]) => [name, digest]))
     },
-    get(name, dir) { gh('release', 'download', 'osm', '-p', name, '-D', dir) },
+    // Public asset URLs avoid spending API requests on every region job.
+    get(name, dir) {
+      mkdirSync(dir, { recursive: true })
+      execFileSync('curl', ['-fsSL', '--retry', '4', '--retry-all-errors', '--connect-timeout', '15',
+        '--max-time', '600', '-o', join(dir, name),
+        'https://github.com/' + process.env.GH_REPO + '/releases/download/osm/' + name])
+    },
     put(file) { gh('release', 'upload', 'osm', file) },
     remove(name) { gh('release', 'delete-asset', 'osm', name, '--yes') }
   }
@@ -63,6 +72,15 @@ export function publish(remote, dir, version) {
   if (!json(index).features?.length) throw Error('Empty Geofabrik index')
   const gen = { index: hash(index), extracts: json(join(dir, 'md5.json')) }
   const names = files(gen)
+  const keep = new Set(names)
+  if (previous) {
+    if (isDeepStrictEqual(gen, previous.gen)) {
+      console.log('OSM release is current')
+      return
+    }
+    keep.add(previous.name)
+    for (const name of files(previous.gen)) keep.add(name)
+  }
   const pending = new Map()
   mkdirSync('upload', { recursive: true })
   function stage(src, name) {
@@ -72,22 +90,14 @@ export function publish(remote, dir, version) {
     pending.set(file, 'sha256:' + hash(file))
   }
   if (!assets.has(indexName(gen))) stage(index, indexName(gen))
+  else if (assets.get(indexName(gen)) !== 'sha256:' + gen.index) throw Error('Conflicting index')
   for (const [url, md5] of Object.entries(gen.extracts)) {
     const name = extractName(url, md5)
-    if (assets.has(name)) continue
+    if (previous?.gen.extracts[url] === md5) continue
     const src = join(dir, basename(url))
     if (hash(src, 'md5') !== md5) throw Error('Bad extract: ' + url)
-    stage(src, name)
-  }
-  const keep = new Set(names)
-  if (previous) {
-    keep.add(previous.name)
-    for (const name of files(previous.gen)) keep.add(name)
-  }
-  if (previous && indexName(gen) === indexName(previous.gen) &&
-      JSON.stringify(Object.entries(gen.extracts).sort()) === JSON.stringify(Object.entries(previous.gen.extracts).sort())) {
-    console.log('OSM release is current')
-    return
+    if (!assets.has(name)) stage(src, name)
+    else if (assets.get(name) !== 'sha256:' + hash(src)) throw Error('Conflicting extract: ' + name)
   }
   const head = 'generation-' + version + '.json'
   if (!manifest.test(head) || assets.size + pending.size + 1 > 1000) throw Error('Invalid generation or too many assets')
@@ -110,6 +120,7 @@ export function restore(remote) {
   const latest = current(remote, assets)
   if (!latest) throw Error('No published OSM inputs')
   const index = download(remote, assets, indexName(latest.gen), 'previous')
+  if (hash(index) !== latest.gen.index) throw Error('Mismatched index')
   renameSync(index, 'geofabrik.json')
   writeFileSync('previous.json', JSON.stringify(latest.gen.extracts))
 }
@@ -123,7 +134,7 @@ export function fetchRegion(remote, region) {
   for (const url of wanted) {
     const md5 = sums.get(url)
     const name = extractName(url, md5)
-    if (!managed.test(name)) throw Error('Invalid extract: ' + url)
+    if (!managed.test(name) || !name.startsWith('osm-')) throw Error('Invalid extract: ' + url)
     remote.get(name, dir)
     const path = join(dir, name)
     if (hash(path, 'md5') !== md5) throw Error('Bad download: ' + name)

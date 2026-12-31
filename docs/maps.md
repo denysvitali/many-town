@@ -533,6 +533,10 @@ A drive needs only a strip. With one z16 tile on either side of the road that is
 
 ## Releases
 
+The [osm release](https://github.com/many-town/many-town/releases/tag/osm) holds the build inputs from [Geofabrik](https://download.geofabrik.de/) (© OpenStreetMap contributors, [ODbL 1.0](https://www.openstreetmap.org/copyright)). The newest `generation-*.json` by GitHub asset ID names the index by SHA-256 and each extract by its upstream URL and MD5. The files are `geofabrik-<sha256>.json` and `osm-<md5>-<filename>`. Region jobs use the checksums pinned by the plan, including every extract needed on a border.
+
+The read-only plan stages only new or changed extracts. A separate job on main verifies uploads before adding the manifest and retains the previous generation. Unchanged files are shared. If a refresh fails, the planner retries with the previous index and checksums without advancing the refresh date. A new area still needs its source to be available once. [Follow map sources](../.github/workflows/follow.yml) checks for changes daily after a week. Run World map with `refresh` enabled to request a refresh sooner.
+
 [world.yml](../.github/workflows/world.yml) builds the regions with `publish = true` in their file and those around the packages, joins them with what is published, validates the result and moves the rolling channel. A broken tile stops it. Local flaws (△ in the run's summary) are only listed, up to one in a hundred tiles, and roads with something in the way (`headroom`) up to one in four. Several observations on the same OpenStreetMap way count as one affected road. Each observation stays in the debug tiles.
 
 - `parts = 12` in a region's file cuts it into as many jobs. `map build ch-ticino-south@3/12` builds one of them.

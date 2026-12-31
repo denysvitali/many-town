@@ -53,6 +53,12 @@ test('verified generations, interrupted uploads and a pinned border job', t => {
   restore(remote)
   const old = JSON.parse(readFileSync('previous.json'))
   assert.equal(old[a], digest('one', 'md5'))
+  // A failed upload must not turn into an unchecked cache hit on retry.
+  const changed = 'osm-' + digest('two', 'md5') + '-a.osm.pbf'
+  data.set(changed, 'corrupt')
+  stage(4, 'two')
+  assert.throws(() => publish(remote, 'inputs', '4-1'), /Conflicting extract/)
+  data.set(changed, 'two')
   stage(4, 'two')
   publish(remote, 'inputs', '4-1')
   mkdirSync('world')

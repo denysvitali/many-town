@@ -70,124 +70,51 @@ probe() {
   echo false
 }
 
-valid_index() {
-  jq -e '.features | type == "array" and length > 0' "$1" >/dev/null
-}
-
-# Restore only from this workflow on main, never a pull request. A failed
-# region or publish job doesn't invalidate the plan's checked inputs.
-recover() {
-  local run
-  # A failed plan may be newer than the last usable set.
-  run=$(gh run list --workflow world.yml --branch main --limit 20 \
-    --json databaseId,event --jq '.[] | select(.event == "push" or .event == "workflow_dispatch") | .databaseId' |
-    grep -vxF "$GITHUB_RUN_ID" > candidates &&
-    gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=osm-inputs" \
-      --jq '.artifacts[] | select(.expired == false) | .workflow_run.id' |
-    grep -xFf candidates | sed -n '1p') || run=
-  if [[ -z $run ]]; then
-    # Before the split, world held all checked extracts alongside the plan.
-    run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=world" \
-      --jq '.artifacts[] | select(.expired == false) | .workflow_run.id' |
-      grep -xFf candidates | sed -n '1p') || run=
-    if [[ -n $run ]] && gh run download "$run" -n world -D previous/world &&
-      mkdir previous/{osm-0,osm-inputs} &&
-      jq -e '.extracts | map({key:.url, value:.md5}) | from_entries' previous/world/plan.json > previous/osm-inputs/md5.json &&
-      cp "$(dirname "$0")/geofabrik-fallback.json" previous/osm-inputs/geofabrik.json &&
-      mv previous/world/osm/*-latest.osm.pbf previous/osm-0/; then
-      echo "Restoring extracts from the combined world artifact of $run"
-    else
-      echo "::warning::No previous world inputs available. Fetching from Geofabrik."
-      return
-    fi
-  elif ! gh run download "$run" -p 'osm-*' -D previous; then
-    echo "::warning::No previous OSM bundles available. Fetching from Geofabrik."
-    return
-  fi
-  if ! (
-    cd previous &&
-    valid_index osm-inputs/geofabrik.json &&
-    jq -er 'to_entries[] | if (.value | test("^[a-f0-9]{32}$")) then . else error("bad digest") end |
-      .value + "  " + (.key | split("/") | last)' osm-inputs/md5.json > sums &&
-    mkdir checked &&
-    mv osm-[0-5]/*.osm.pbf checked/ &&
-    cd checked &&
-    [[ $(wc -l < ../sums) == $(find . -type f | wc -l) ]] &&
-    md5sum --check --strict ../sums &&
-    mv ../osm-inputs/geofabrik.json .
-  ); then
-    echo "::warning::Incomplete OSM bundles from $run. Fetching from Geofabrik."
-    return
-  fi
-  mkdir -p .maps/osm
-  mv previous/checked/* .maps/osm/
-}
-
-index() {
-  local cached=.maps/osm/geofabrik.json
-  mkdir -p .maps/osm
-  if curl -fsSL --retry 7 --retry-all-errors --connect-timeout 15 --max-time 60 \
-      -o geofabrik.json.new https://download.geofabrik.de/index-v1.json && valid_index geofabrik.json.new; then
-    mv geofabrik.json.new "$cached"
-  elif [[ -s $cached ]] && valid_index "$cached"; then
-    echo "::warning::Could not download Geofabrik index; using cached copy"
-    echo "complete=false" >> "$GITHUB_OUTPUT"
-  else
-    echo "::error::Could not download Geofabrik index and no valid cached copy exists"
-    exit 1
-  fi
-  cp "$cached" geofabrik.json
-}
-
+# A refresh stages only changed files. If any source is unavailable, retry
+# the whole plan with the last published index and checksums.
 prepare() {
-  local url file cached latest
-  mkdir -p .maps/osm
+  local url cached latest
+  mkdir -p inputs || return 1
+  if [[ $REFRESH == true ]] || ! "$MANY" extracts pkgs geofabrik.json > extracts.txt; then
+    # A newly contributed area can lie outside the published index.
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 60 \
+      -o geofabrik.json.new https://download.geofabrik.de/index-v1.json &&
+      jq -e '.features | type == "array" and length > 0' geofabrik.json.new >/dev/null &&
+      mv geofabrik.json.new geofabrik.json &&
+      "$MANY" extracts pkgs geofabrik.json > extracts.txt || return 1
+  fi
   while read -r url; do
-    file=".maps/osm/${url##*/}"
-    cached=
-    if [[ -f $file ]]; then cached=$(md5sum < "$file" | cut -d' ' -f1); fi
+    cached=$(jq -r --arg url "$url" '.[$url] // empty' previous.json) || return 1
+    latest=$cached
     if [[ -z $cached || $REFRESH == true ]]; then
-      latest=$(checksum "$url") || latest=
-      if [[ -z $latest || $latest != "$cached" ]]; then
-        if [[ -n $latest ]] &&
-          curl -fsSL --connect-timeout 10 --retry 4 --retry-all-errors -o new.pbf "$url" &&
-          echo "$latest  new.pbf" | md5sum --check --status; then
-          mv new.pbf "$file"
-          cached=$latest
-        else
-          echo "::warning::Could not refresh $url" >&2
-          [[ -n $cached ]] || return 1
-          echo "complete=false" >> "$GITHUB_OUTPUT"
-        fi
+      latest=$(checksum "$url") || { echo "Could not check $url" >&2; return 1; }
+      if [[ $latest != "$cached" ]]; then
+        curl -fsSL --connect-timeout 10 --retry 4 --retry-all-errors -o new.pbf "$url" &&
+          echo "$latest  new.pbf" | md5sum --check --status &&
+          mv new.pbf "inputs/${url##*/}" || { echo "Could not verify $url" >&2; return 1; }
       fi
     fi
-    echo "$url $cached"
+    echo "$url $latest"
   done < extracts.txt > md5.txt
   jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' md5.txt > md5.json
 }
 
-# Upload each checked file once. Six artifact slots cover today's six
-# extracts. Additional ones share slots, without a limit on border regions.
-bundle() {
-  local slot url
-  jq -er '.extracts | to_entries[] | [(.key % 6), .value.url] | @tsv' world/plan.json > slots
-  while read -r slot url; do
-    mkdir -p "osm-$slot"
-    ln ".maps/osm/${url##*/}" "osm-$slot/"
-  done < slots
-  jq -ce '
-    (.extracts | to_entries | map({key: .value.url, value: (.key % 6)}) | from_entries) as $slots |
-    (.regions | map({key: .id, value: (.osm_urls | map(. as $url | $slots[$url] // error($url)) | unique | join(""))}) | from_entries) as $regions |
-    [.jobs[] | {region: ., pattern: ("osm-[" + ($regions[split("@")[0]] // error(.)) + "]")}]
-  ' world/plan.json
+plan() {
+  cp geofabrik.json original.json
+  if ! prepare; then
+    [[ $REFRESH == true ]] || return 1
+    echo "::warning::Geofabrik refresh failed. Using the previous OSM generation." >&2
+    echo "complete=false" >> "$GITHUB_OUTPUT"
+    mv original.json geofabrik.json
+    mv inputs discarded
+    REFRESH=false prepare
+  fi
+  cp md5.json geofabrik.json inputs/
 }
 
 case "$1" in
-  recover) recover ;;
-  index) index ;;
-  bundle) bundle ;;
   follow) follow ;;
   probe) probe ;;
-  prepare) prepare ;;
+  prepare) plan ;;
   *) exit 2 ;;
 esac

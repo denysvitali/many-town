@@ -3,6 +3,7 @@
 #   plan    discover towns/**/*.toml, fetch and check each package, blend all
 #           packages and plan regions (many-town plan)
 #   build   compile map-builder
+#   osm     verify and publish changed inputs before any region downloads them
 #   region  one job per region (or part of one)
 #   publish join them and move the `maps` release
 #
@@ -31,7 +32,7 @@ on:
       - "scripts/maps-release.sh"
       - ".github/fetch-towns.sh"
       - ".github/world-sources.sh"
-      - ".github/geofabrik-fallback.json"
+      - "scripts/osm-release.mjs"
       - ".github/workflows/world.yml"
   pull_request:
     paths: *paths
@@ -59,14 +60,10 @@ env:
 
 jobs:
   plan:
-    permissions:
-      contents: read
-      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
-      matrix: ${{ steps.bundle.outputs.matrix }}
       towns: ${{ steps.plan.outputs.towns }}
       checksums: ${{ steps.plan.outputs.checksums }}
       refreshed: ${{ steps.plan.outputs.complete != 'false' && steps.plan.outputs.refreshed || '0' }}
@@ -78,54 +75,33 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked --release -p map-package --bin many-town
-      - id: osm
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .maps/osm
-          key: world-osm-latest
-          restore-keys: world-osm-
-      - name: Recover checked extracts after cache eviction
-        if: github.event_name != 'pull_request' && !steps.osm.outputs.cache-matched-key
+      - name: Read the current OSM generation
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/world-sources.sh recover
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/osm-release.mjs restore
       - id: plan
         env:
-          REFRESH: ${{ inputs.refresh || !steps.osm.outputs.cache-matched-key }}
+          REFRESH: ${{ inputs.refresh || 'false' }}
+          MANY: target/release/many-town
         run: |
           set -euo pipefail
-          many=target/release/many-town
-          .github/fetch-towns.sh $many pkgs
+          .github/fetch-towns.sh "$MANY" pkgs
           if [[ $REFRESH == true ]]; then echo "refreshed=$(date +%s)" >> "$GITHUB_OUTPUT"; fi
-          bash .github/world-sources.sh index
-          $many extracts pkgs geofabrik.json > extracts.txt
-          cat extracts.txt
           bash .github/world-sources.sh prepare
+          cat extracts.txt
           echo "checksums=$(jq -c . md5.json)" >> "$GITHUB_OUTPUT"
-          $many plan pkgs geofabrik.json md5.json world > /dev/null
+          "$MANY" plan pkgs geofabrik.json md5.json world > /dev/null
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
             echo "towns=$(cat towns.json)"
-            echo "extracts=$(sha256sum md5.json | cut -d' ' -f1)"
           } | tee -a "$GITHUB_OUTPUT"
           {
             echo "### World plan"
             jq -r '"\(.regions | length) regions, \(.landmarks) landmarks, \(.overlays) overlays, \(.jobs | length) jobs"' world/plan.json
             jq -r '.ambiguous[] | "- ambiguous: \(.key): \(.detail)"' world/blend-report.json
           } >> "$GITHUB_STEP_SUMMARY"
-      - if: github.event_name != 'pull_request' && steps.osm.outputs.cache-matched-key != format('world-osm-{0}', steps.plan.outputs.extracts)
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .maps/osm
-          key: world-osm-${{ steps.plan.outputs.extracts }}
-      # The shared cache can be evicted partway through the matrix.
-      - id: bundle
-        if: github.event_name != 'pull_request'
-        run: |
-          echo "count=$(jq '.extracts | length' world/plan.json)" >> "$GITHUB_OUTPUT"
-          matrix=$(bash .github/world-sources.sh bundle)
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: world
@@ -133,57 +109,32 @@ jobs:
           compression-level: 1
           retention-days: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.bundle.outputs.count > 0
+        if: github.event_name != 'pull_request'
         with:
-          name: osm-0
-          path: osm-0
+          name: osm-changes
+          path: inputs
           compression-level: 0
-          retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.bundle.outputs.count > 1
-        with:
-          name: osm-1
-          path: osm-1
-          compression-level: 0
-          retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.bundle.outputs.count > 2
-        with:
-          name: osm-2
-          path: osm-2
-          compression-level: 0
-          retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.bundle.outputs.count > 3
-        with:
-          name: osm-3
-          path: osm-3
-          compression-level: 0
-          retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.bundle.outputs.count > 4
-        with:
-          name: osm-4
-          path: osm-4
-          compression-level: 0
-          retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.bundle.outputs.count > 5
-        with:
-          name: osm-5
-          path: osm-5
-          compression-level: 0
-          retention-days: 5
+          retention-days: 1
 
-      # Upload last, so the recovery marker implies all bundles were uploaded.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.bundle.outputs.count > 0
+  osm:
+    needs: plan
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: osm-publish
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: osm-inputs
-          path: |
-            geofabrik.json
-            md5.json
-          retention-days: 5
+          name: osm-changes
+          path: inputs
+      - name: Publish verified inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/osm-release.mjs publish
 
   build:
     if: github.event_name != 'pull_request'
@@ -204,14 +155,14 @@ jobs:
           retention-days: 5
 
   region:
-    needs: [plan, build]
+    needs: [plan, build, osm]
     name: region (${{ matrix.region }})
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        region: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
       REGION: ${{ matrix.region }}
       FSDVIZ_MAP_CACHE: ${{ github.workspace }}/.maps
@@ -225,13 +176,10 @@ jobs:
         with:
           name: world
           path: world
-      # Per-part caches reached 4 GiB each and evicted the shared inputs
-      # before the next plan. Keep the checked source bundles instead.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: ${{ matrix.pattern }}
-          merge-multiple: true
-          path: .maps/osm
+      - name: Fetch this region's pinned extracts
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/osm-release.mjs fetch
       - name: Put the planned regions, landmarks and overlays where the builder looks
         run: |
           set -euo pipefail
@@ -338,7 +286,7 @@ jobs:
           gh release upload maps towns.json osm.json --clobber
 
   report:
-    needs: [plan, build, region, publish]
+    needs: [plan, build, osm, region, publish]
     if: failure()
     runs-on: ubuntu-24.04
     permissions:

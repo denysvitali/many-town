@@ -17,7 +17,9 @@ use std::fs;
 use std::path::Path;
 
 /// Maximum z14 units per CI shard before cutting a region into `REGION@I/N` jobs.
-const UNITS_PER_JOB: usize = 8;
+/// Kept at 16 (matching standing city regions) so a single 3×3 landmark halo
+/// stays in one job and total matrix jobs stay well below GitHub's 256 limit.
+const UNITS_PER_JOB: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedRegion {
@@ -105,12 +107,27 @@ pub fn plan_world(
         }
     }
 
+    // Trim automatic ±1 tile halos around standing regions and neighboring clusters
+    // so adjacent towns and motorway features never collide on shared padding tiles.
+    carve_halos(&mut clusters, standing, &blended.features);
+
     // No tile may come from two regions: the map would be refused at the very end.
     for c in clusters.iter().filter(|c| c.standing.is_none()) {
-        if let Some(s) = standing.iter().find(|s| s.id != c.id && s.overlaps(c.tiles)) {
+        if let Some(s) = standing.iter().find(|s| s.id != c.id && !s.units.is_disjoint(&c.units)) {
             return Err(format!(
                 "{} shares tiles with {}. Set its bounds with \"bbox:{}\" in decisions.toml",
                 c.id, s.id, c.id
+            ));
+        }
+    }
+    for (i, a) in clusters.iter().enumerate() {
+        if a.standing.is_some() {
+            continue;
+        }
+        if let Some(b) = clusters[..i].iter().find(|b| b.standing.is_none() && !a.units.is_disjoint(&b.units)) {
+            return Err(format!(
+                "{} shares tiles with {}. Set its bounds with \"bbox:{}\" in decisions.toml",
+                a.id, b.id, a.id
             ));
         }
     }
@@ -470,6 +487,7 @@ pub fn needed_extracts(
 struct Cluster<'a> {
     /// A region from our own files, which the features only add to.
     standing: Option<&'a Standing>,
+    explicit_bounds: bool,
     id: String,
     place_slug: String,
     display_name: String,
@@ -477,6 +495,7 @@ struct Cluster<'a> {
     pbf_urls: Vec<String>,
     /// West, north, east and south.
     tiles: [u32; 4],
+    units: BTreeSet<[u32; 2]>,
     bbox: [f64; 4],
     start: [f64; 3],
     unit_count: usize,
@@ -576,13 +595,18 @@ fn build_clusters<'a>(
         }
         let final_slug = candidate_id.strip_prefix(&format!("{cc_lower}-")).unwrap().to_owned();
 
-        // Bounding box of feature z14 tiles padded by ±1 tile halo on every side.
-        let min_x = member_is.iter().map(|&i| items[i].tile[0]).min().unwrap().saturating_sub(1);
-        let max_x = (member_is.iter().map(|&i| items[i].tile[0]).max().unwrap() + 1).min((1 << UNIT_Z) - 1);
-        let min_y = member_is.iter().map(|&i| items[i].tile[1]).min().unwrap().saturating_sub(1);
-        let max_y = (member_is.iter().map(|&i| items[i].tile[1]).max().unwrap() + 1).min((1 << UNIT_Z) - 1);
-
-        let (bbox, unit_count) = tile_bounds([min_x, min_y], [max_x, max_y]);
+        // Union of ±1 z14 tile halos around each feature tile.
+        let max_tile = (1u32 << UNIT_Z) - 1;
+        let mut units = BTreeSet::new();
+        for &i in &member_is {
+            let [fx, fy] = items[i].tile;
+            for x in fx.saturating_sub(1)..=(fx + 1).min(max_tile) {
+                for y in fy.saturating_sub(1)..=(fy + 1).min(max_tile) {
+                    units.insert([x, y]);
+                }
+            }
+        }
+        let (tiles, bbox, unit_count) = units_bounds(&units);
 
         // Pick start camera outside the highest-triangle landmark, looking back at it.
         let start_fi = member_is
@@ -590,11 +614,13 @@ fn build_clusters<'a>(
             .map(|&i| items[i].fi)
             .max_by_key(|&fi| features[fi].model.as_ref().map_or(0, |m| m.triangles))
             .unwrap();
-        let start = landmark_start(&features[start_fi]);
+        let start = landmark_start(&features[start_fi], &units);
 
         clusters.push(Cluster {
             standing: None,
-            tiles: [min_x, min_y, max_x, max_y],
+            explicit_bounds: false,
+            tiles,
+            units,
             id: candidate_id,
             place_slug: final_slug,
             display_name: title_case(base_name),
@@ -620,8 +646,9 @@ fn build_clusters<'a>(
 }
 
 /// Places the region's start camera outside the landmark footprint (sunlit SE
-/// side, matching `render::PORTRAIT_FROM`), looking straight back at it.
-fn landmark_start(feature: &ResolvedFeature) -> [f64; 3] {
+/// side, matching `render::PORTRAIT_FROM`), looking straight back at it. Falls
+/// back to the landmark's own coordinates if the offset steps outside `units`.
+fn landmark_start(feature: &ResolvedFeature, units: &BTreeSet<[u32; 2]>) -> [f64; 3] {
     let at = feature.model.as_ref().map_or(feature.at, |m| m.at);
     let plane = Plane::new(at[0], at[1]);
     let footprint = feature
@@ -638,7 +665,113 @@ fn landmark_start(feature: &ResolvedFeature) -> [f64; 3] {
     let az = crate::render::PORTRAIT_FROM[0].to_radians();
     let [lat, lon] = plane.degrees(far * az.sin(), -far * az.cos());
     let heading = (360.0 - crate::render::PORTRAIT_FROM[0]).rem_euclid(360.0);
-    [round6(lat), round6(lon), heading]
+    if units.contains(&unit(lat, lon)) {
+        [round6(lat), round6(lon), heading]
+    } else {
+        [round6(at[0]), round6(at[1]), heading]
+    }
+}
+
+/// Carves automatic ±1 halo tiles that spill into standing regions or another
+/// cluster's halo, while never removing a cluster's own feature tiles.
+fn carve_halos(clusters: &mut [Cluster<'_>], standing: &[Standing], features: &[ResolvedFeature]) {
+    let standing_units: BTreeSet<[u32; 2]> = standing.iter().flat_map(|s| s.units.iter().copied()).collect();
+    let feat_tiles: Vec<BTreeSet<[u32; 2]>> = clusters
+        .iter()
+        .map(|c| c.feature_indices.iter().map(|&fi| unit(features[fi].at[0], features[fi].at[1])).collect())
+        .collect();
+
+    for (ci, c) in clusters.iter_mut().enumerate() {
+        if c.standing.is_some() || c.explicit_bounds {
+            continue;
+        }
+        c.units.retain(|t| feat_tiles[ci].contains(t) || !standing_units.contains(t));
+    }
+
+    // Resolve any remaining halo tiles claimed by multiple auto-clusters (e.g.
+    // cross-border clusters) deterministically by nearest feature tile, then id.
+    let mut claims: BTreeMap<[u32; 2], Vec<usize>> = BTreeMap::new();
+    for (ci, c) in clusters.iter().enumerate() {
+        if c.standing.is_some() {
+            continue;
+        }
+        for &t in &c.units {
+            claims.entry(t).or_default().push(ci);
+        }
+    }
+    for (tile, owners) in claims {
+        if owners.len() < 2 {
+            continue;
+        }
+        let locked: Vec<usize> = owners
+            .iter()
+            .copied()
+            .filter(|&ci| clusters[ci].explicit_bounds || feat_tiles[ci].contains(&tile))
+            .collect();
+        let winner = if locked.len() == 1 {
+            locked[0]
+        } else if locked.is_empty() {
+            owners
+                .iter()
+                .copied()
+                .min_by_key(|&ci| {
+                    let dist = feat_tiles[ci]
+                        .iter()
+                        .map(|&[fx, fy]| {
+                            let dx = i64::from(fx) - i64::from(tile[0]);
+                            let dy = i64::from(fy) - i64::from(tile[1]);
+                            dx * dx + dy * dy
+                        })
+                        .min()
+                        .unwrap_or(i64::MAX);
+                    (dist, clusters[ci].id.as_str())
+                })
+                .unwrap()
+        } else {
+            // Multiple clusters truly require this tile; let the overlap check report it.
+            continue;
+        };
+        for &ci in &owners {
+            if ci != winner && !clusters[ci].explicit_bounds && !feat_tiles[ci].contains(&tile) {
+                clusters[ci].units.remove(&tile);
+            }
+        }
+    }
+
+    for c in clusters.iter_mut() {
+        if c.standing.is_some() || c.explicit_bounds {
+            continue;
+        }
+        (c.tiles, c.bbox, c.unit_count) = units_bounds(&c.units);
+        if !c.units.contains(&unit(c.start[0], c.start[1])) {
+            if let Some(&start_fi) =
+                c.feature_indices.iter().max_by_key(|&&fi| features[fi].model.as_ref().map_or(0, |m| m.triangles))
+            {
+                c.start = landmark_start(&features[start_fi], &c.units);
+            }
+        }
+    }
+}
+
+fn units_bounds(units: &BTreeSet<[u32; 2]>) -> ([u32; 4], [f64; 4], usize) {
+    let min_x = units.iter().map(|t| t[0]).min().unwrap_or(0);
+    let max_x = units.iter().map(|t| t[0]).max().unwrap_or(0);
+    let min_y = units.iter().map(|t| t[1]).min().unwrap_or(0);
+    let max_y = units.iter().map(|t| t[1]).max().unwrap_or(0);
+    let (bbox, _) = tile_bounds([min_x, min_y], [max_x, max_y]);
+    ([min_x, min_y, max_x, max_y], bbox, units.len())
+}
+
+fn units_to_columns(units: &BTreeSet<[u32; 2]>) -> Vec<[u32; 3]> {
+    let mut cols: Vec<[u32; 3]> = Vec::new();
+    for &[x, y] in units {
+        if let Some(last) = cols.last_mut().filter(|c| c[0] == x && c[2] + 1 == y) {
+            last[2] = y;
+        } else {
+            cols.push([x, y, y]);
+        }
+    }
+    cols
 }
 
 impl<'a> Cluster<'a> {
@@ -648,7 +781,9 @@ impl<'a> Cluster<'a> {
         let (country, place) = s.id.split_once('-').unwrap_or(("xx", &s.id));
         Self {
             standing: Some(s),
+            explicit_bounds: false,
             tiles: s.tiles,
+            units: s.units.clone(),
             id: s.id.clone(),
             place_slug: place.to_owned(),
             display_name: title_case(&place.replace('-', " ")),
@@ -695,8 +830,23 @@ fn set_bounds(cluster: &mut Cluster<'_>, value: &str, features: &[ResolvedFeatur
             return Err(format!("leaves out \"{}\"", features[i].id));
         }
     }
+    let mut units = BTreeSet::new();
+    for x in min_x..=max_x {
+        for y in min_y..=max_y {
+            units.insert([x, y]);
+        }
+    }
+    cluster.explicit_bounds = true;
+    cluster.units = units;
     cluster.tiles = [min_x, min_y, max_x, max_y];
     (cluster.bbox, cluster.unit_count) = tile_bounds([min_x, min_y], [max_x, max_y]);
+    if !cluster.units.contains(&unit(cluster.start[0], cluster.start[1])) {
+        if let Some(&start_fi) =
+            cluster.feature_indices.iter().max_by_key(|&&fi| features[fi].model.as_ref().map_or(0, |m| m.triangles))
+        {
+            cluster.start = landmark_start(&features[start_fi], &cluster.units);
+        }
+    }
     Ok(())
 }
 
@@ -735,7 +885,15 @@ fn render_region_toml(
     }
 
     let _ = writeln!(out, "start = [{:.6}, {:.6}, {:.1}]", c.start[0], c.start[1], c.start[2]);
-    let _ = writeln!(out, "bbox = [{:.6}, {:.6}, {:.6}, {:.6}]", c.bbox[0], c.bbox[1], c.bbox[2], c.bbox[3]);
+    let [min_x, min_y, max_x, max_y] = c.tiles;
+    let full_rect = c.units.len() == ((max_x - min_x + 1) * (max_y - min_y + 1)) as usize;
+    if full_rect {
+        let _ = writeln!(out, "bbox = [{:.6}, {:.6}, {:.6}, {:.6}]", c.bbox[0], c.bbox[1], c.bbox[2], c.bbox[3]);
+    } else {
+        let cols: Vec<String> =
+            units_to_columns(&c.units).into_iter().map(|[x, a, b]| format!("[{x}, {a}, {b}]")).collect();
+        let _ = writeln!(out, "columns = [{}]", cols.join(", "));
+    }
 
     // A landmark can be on a summit with no public road in its entire part.
     let _ = writeln!(out, "full_coverage = true");

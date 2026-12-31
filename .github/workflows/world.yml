@@ -87,7 +87,16 @@ jobs:
           many=target/release/many-town
           .github/fetch-towns.sh $many pkgs
           if [[ $REFRESH == true ]]; then echo "refreshed=$(date +%s)" >> "$GITHUB_OUTPUT"; fi
-          curl -fsSL --retry 6 --retry-all-errors -o geofabrik.json https://download.geofabrik.de/index-v1.json
+          mkdir -p .maps/osm
+          if curl -fsSL --retry 6 --retry-all-errors --connect-timeout 15 --max-time 60 -o geofabrik.json.new https://download.geofabrik.de/index-v1.json; then
+            mv geofabrik.json.new .maps/osm/geofabrik.json
+          elif [[ -s .maps/osm/geofabrik.json ]]; then
+            echo "::warning::Could not download Geofabrik index; using cached copy"
+          else
+            echo "::error::Could not download Geofabrik index and no cached copy exists"
+            exit 1
+          fi
+          cp .maps/osm/geofabrik.json geofabrik.json
           $many extracts pkgs geofabrik.json > extracts.txt
           cat extracts.txt
           bash .github/world-sources.sh prepare

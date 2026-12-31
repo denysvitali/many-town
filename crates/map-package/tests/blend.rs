@@ -662,3 +662,56 @@ fn the_catalogue_names_each_object_and_where_to_see_it() {
         assert_eq!(link[3..], [326.0, -26.0]);
     }
 }
+
+#[test]
+fn auto_cluster_halo_carves_around_standing_region() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("regions/ch");
+    fs::create_dir_all(&dir).unwrap();
+    // Place a standing region covering one z14 tile just west of `AT`.
+    let [ax, ay] = map_package::geo::unit(AT[0], AT[1]);
+    fs::write(
+        dir.join("city.toml"),
+        format!(
+            "id = \"ch-city\"\nname = \"City\"\ncountry = \"CH\"\npublish = true\n\
+             start = [{}, {}, 60.0]\ncolumns = [[{}, {}, {}]]\n[[osm]]\nurl = \"{SWITZERLAND}\"\n",
+            AT[0],
+            AT[1] - 0.02,
+            ax - 1,
+            ay,
+            ay
+        ),
+    )
+    .unwrap();
+    let standing = map_package::regions::read(&tmp.path().join("regions")).unwrap();
+
+    // A motorway landmark 1 tile east of `ch-city`: its ±1 halo touches `(ax - 1, ay)`.
+    let feature = json!({
+        "id": "ch/motorways/autogrill", "kind": "building", "at": AT,
+        "outline": rect_outline(&Plane::new(AT[0], AT[1]), 0.0, 0.0, 20.0, 10.0), "outline_source": "osm",
+        "model": {
+            "file": "models/autogrill.glb", "at": AT, "heading": 0, "base": "ground",
+            "licence": "CC0-1.0", "evidence": "inferred", "source": "me"
+        }
+    });
+    let pkg = write_pkg(tmp.path(), "ch", "Ada", &[feature], &[("models/autogrill.glb", rect_glb(20.0, 10.0, 7.0))]);
+    let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
+    let index = geofabrik();
+    let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
+    let out = tmp.path().join("plan");
+
+    let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
+    let motorway = plan.regions.iter().find(|r| r.id == "ch-motorways").unwrap();
+    // 3×3 halo minus the 1 standing tile = 8 carved units, emitted as columns.
+    assert_eq!(motorway.units, 8);
+    assert_eq!(motorway.parts, 1);
+    let toml = fs::read_to_string(out.join("regions/ch/motorways.toml")).unwrap();
+    assert!(toml.contains("columns = ["), "{toml}");
+    assert!(!toml.contains("bbox = ["), "{toml}");
+
+    // An explicit bbox in decisions.toml that overlaps a standing region is still refused.
+    let bad = BTreeMap::from([("bbox:ch-motorways".to_owned(), "8.50, 47.36, 8.56, 47.39".to_owned())]);
+    assert!(plan_world(&blended, &index, &md5s, &bad, &standing, &out)
+        .unwrap_err()
+        .contains("shares tiles with ch-city"));
+}

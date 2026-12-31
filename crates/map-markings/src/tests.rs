@@ -499,6 +499,33 @@ fn arrow_shafts_do_not_split_a_turn_pocket_or_the_through_lane() {
 }
 
 #[test]
+fn a_narrow_hatched_divider_belongs_to_the_visible_deck() {
+    let mut r = road(&[[0., 0.], [70., 0.]]);
+    r.structure = Structure::Bridge;
+    let asphalt = geom::stroke(&r.line, r.width, geom::Cap::Butt);
+    let deck = map_core::Deck {
+        structure: Structure::Bridge, layer: 1, line: r.line.clone(), heights: vec![5., 5.],
+        outline: asphalt.clone(), asphalt, roads: vec![0], bore: map_core::Bore::STREET,
+    };
+    let roads = Roads { roads: vec![r], decks: vec![deck], ..Default::default() };
+    for (slope, border, expected) in [(1.25, true, true), (-1.25, true, true), (0., true, false), (1.25, false, false)] {
+        let image = strip(|x, y| {
+            let bright = border && (y.abs() - 0.65).abs() < 0.1;
+            let bar = y.abs() < 0.55 && (x + slope * y + 0.4).rem_euclid(2.6) < 0.8;
+            [if bright { 228 } else if bar { 201 } else { 161 }; 3]
+        });
+        let marks = build(&image, &roads);
+        check(&marks, &roads);
+        let bars = of(&marks, Marking::Hatch);
+        assert_eq!(!bars.is_empty(), expected, "slope {slope}, border {border}");
+        assert!(bars.iter().all(|p| p.deck == Some(0) && p.evidence == Evidence::Detected));
+        if expected {
+            assert!(bars.iter().filter(|p| p.polygon.area() > 0.6).count() >= 20);
+        }
+    }
+}
+
+#[test]
 fn a_long_painted_median_continues_across_way_splits_without_a_centre_line() {
     let image = strip(|x, y| {
         let bars = (0..18).any(|i| (x + y - 12. - 2.4 * f64::from(i)).abs() < 0.35);

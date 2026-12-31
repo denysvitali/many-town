@@ -245,6 +245,66 @@ fn viaducts(site: &Site, out: &mut Vec<Platform>) -> BTreeSet<map_core::Id> {
     used
 }
 
+/// A road and railway can share the roof of a short water passage.
+/// Only join a narrow gap between parallel spans where the photo shows
+/// a continuous light, neutral surface. Leave water and shadows open.
+fn shoulders(site: &Site, tracks: &[Track], bed: &Shape, out: &mut Vec<Platform>) {
+    let Some(photo) = site.inputs.photo.as_ref().filter(|p| p.resolution <= 0.3) else { return };
+    let mut taken = bed.clone();
+    for t in tracks {
+        let Some((p, u)) = geom::at(&t.line, geom::length(&t.line) / 2.) else { continue };
+        let m = site.inputs.frame.metre(p);
+        let Some((water, level)) = site.water.iter().find(|(s, _)| s.contains(p)) else { continue };
+        for deck in &site.roads.decks {
+            if deck.structure != Structure::Bridge { continue; }
+            let (s, distance) = geom::project(&deck.line, p);
+            if distance > 17. * m { continue; }
+            let Some((q, v)) = geom::at(&deck.line, s) else { continue };
+            if u.dot(v).abs() < 0.96 || !water.contains(q) { continue; }
+            let top = t.height(p);
+            let road = deck.height(q);
+            if (top - road).abs() > 3.5 || top.min(road) - level < 2. { continue; }
+            let half = TROUGH * m / 2.;
+            let side = u.perp() * u.perp_dot(q - p).signum();
+            let Some(edge) = (1..=32).map(|i| half + f64::from(i) * m / 4.)
+                .find(|&d| deck.outline.contains(p + side * d)) else { continue };
+            // A second track or a different bridge owns this side.
+            if taken.contains(p + side * (half + 0.2 * m)) { continue; }
+            let mut solid = 0;
+            for i in -3..=3 {
+                for j in 1..=3 {
+                    let x = p + u * (f64::from(i) * m) + side * (half + (edge - half) * f64::from(j) / 4.);
+                    if photo.at(x).is_some_and(|[r, g, b]| r.min(g).min(b) > 72. && r.max(g).max(b) - r.min(g).min(b) < 38.) {
+                        solid += 1;
+                    }
+                }
+            }
+            if solid < 16 { continue; }
+            let a = t.line[0];
+            let b = t.line[t.line.len() - 1];
+            // Stop at the facing kerb even where the road deck ends
+            // before the embankment. A small overlap takes up the bend.
+            let across = side * (edge + 0.35 * m);
+            let band = Shape::from(Polygon::quad([a, b, b + across, a + across]));
+            // The retaining face follows the cut a few metres behind
+            // the waterline. Seat the shoulder on that dry ground too.
+            let wet = band.and(water);
+            if wet.is_empty() || !wet.and(&site.roads.asphalt).is_empty() { continue; }
+            let mut shape = wet.buffer(4. * m).and(&band).minus(&taken)
+                .minus(&site.roads.asphalt).minus(&site.roads.sidewalk);
+            for d in &site.roads.decks {
+                if geom::overlaps(band.bounds(), d.outline.bounds()) { shape = shape.minus(&d.outline); }
+            }
+            if shape.is_empty() { continue; }
+            taken = taken.or(&shape);
+            for polygon in shape.0 {
+                out.push(Platform { id: t.ways[0].0.id, material: Material::Concrete, rgb: 0x87847b,
+                    polygon, top: top - 0.1, bottom: top.min(road) - 0.7, piles: None });
+            }
+        }
+    }
+}
+
 /// Spans that no other stage has drawn, `out` holding those over water.
 pub fn bridges(site: &Site, out: &mut Vec<Platform>, notes: &mut Vec<Note>) {
     let used = viaducts(site, out);
@@ -268,6 +328,25 @@ pub fn bridges(site: &Site, out: &mut Vec<Platform>, notes: &mut Vec<Note>) {
         });
         left = rest;
         if !on.is_empty() { spans.push((on, shape)); }
+    }
+    // Parallel inferred tracks over one channel share a single grade.
+    let mut channels: Vec<_> = left.extract_if(.., |t| t.ways[0].0.tag("bridge").is_none()).collect();
+    if !channels.is_empty() {
+        let bed = Shape::union(channels.iter().flat_map(|t| stroke(&t.line, TROUGH * site.inputs.frame.metre(t.line[0]), Cap::Butt).0));
+        shoulders(site, &channels, &bed, out);
+        while let Some(t) = channels.pop() {
+            let Some((p, u)) = geom::at(&t.line, geom::length(&t.line) / 2.) else { continue };
+            let m = site.inputs.frame.metre(p);
+            let height = t.height(p);
+            let mut group = vec![t];
+            group.extend(channels.extract_if(.., |other| {
+                let (s, d) = geom::project(&other.line, p);
+                d < TROUGH * m && (height - other.height(p)).abs() < 0.5
+                    && geom::at(&other.line, s).is_some_and(|(_, v)| u.dot(v).abs() > 0.98)
+            }));
+            let shape = Shape::union(group.iter().flat_map(|r| stroke(&r.line, TROUGH * m, Cap::Butt).0));
+            spans.push((group, shape));
+        }
     }
     // Without an outline each track has a trough. Two side by side share the edge.
     spans.extend(left.into_iter().map(|t| {

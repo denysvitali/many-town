@@ -770,6 +770,40 @@ fn station(rise: f64) -> Inputs {
 }
 
 #[test]
+fn a_channel_shoulder_requires_a_visible_connection_between_spans() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    inputs.terrain.heights.fill(400.);
+    let t = &mut inputs.terrain;
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        let x = t.origin.x + (i % t.columns) as f64 * t.step;
+        if x.abs() < 7. { *h = 394.; }
+    }
+    add(&mut inputs, 1, &[("natural", "water"), ("water", "lake")], area(-8., -60., 16., 120.));
+    let way = |id, y| Geometry::Line(vec![(id, P::new(-35., y)), (id + 1, P::new(35., y))]);
+    add(&mut inputs, 2, &[("highway", "primary"), ("bridge", "yes")], way(20, 0.));
+    for (id, y) in [(3, 11.), (4, 15.)] {
+        add(&mut inputs, id, &[("railway", "rail")], way(id * 10, y));
+    }
+    let (roads, ground) = map_roads::build(&inputs);
+    for (colour, resolution, covered) in [
+        ([155; 3], 0.2, true), ([155; 3], 1., false), ([35, 92, 121], 0.2, false), ([0; 3], 0.2, false),
+    ] {
+        let matrix = glam::DMat2::from_diagonal(P::new(1., -1.) / resolution);
+        inputs.photo = Some(map_core::Photo::new(200, &vec![colour; 200 * 200], P::splat(100.), matrix, resolution, 0));
+        let env = build(&inputs, &roads, &mut ground.clone());
+        let at = |y| env.platforms.iter().filter(move |p| p.polygon.contains(P::new(0., y)));
+        assert_eq!(at(6.).any(|p| p.material == Material::Concrete), covered);
+        assert!(!at(1.).any(|p| p.material == Material::Concrete));
+        assert!(!at(19.).any(|p| p.material == Material::Concrete));
+        for y in [11., 15.] {
+            assert_eq!(at(y).filter(|p| p.material == Material::Ballast).count(), 1);
+            assert!(at(y + 0.7175).any(|p| p.material == Material::Rail));
+        }
+    }
+}
+
+#[test]
 fn a_channel_beside_a_road_bridge_does_not_break_the_tracks() {
     let mut inputs = fixture::town();
     inputs.features.clear();

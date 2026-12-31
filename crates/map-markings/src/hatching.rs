@@ -93,6 +93,45 @@ fn bars(patch: &Patch) -> Vec<[P; 2]> {
     best
 }
 
+/// Narrow painted dividers can have only a metre between the two white
+/// borders. Require both continuous borders and repeated diagonal strokes
+/// between them. Average along each stroke so wear needn't break the row.
+fn narrow(patch: &Patch) -> Vec<[P; 2]> {
+    let white = patch.map(|[r, g, b]| r.min(g).min(b));
+    let mid = patch.cols / 2;
+    let average = |col: usize| white.v.chunks_exact(patch.cols).map(|row| row[col]).sum::<f32>() / patch.rows as f32;
+    let border = |cols: std::ops::RangeInclusive<usize>| cols
+        .max_by(|&a, &b| average(a).total_cmp(&average(b))).unwrap();
+    let [a, b] = [border(mid - 9..=mid - 5), border(mid + 5..=mid + 9)];
+    let base = average(mid - 13).max(average(mid + 13));
+    if base < 55. || average(a).min(average(b)) < base + 28. { return vec![]; }
+    let mut best = vec![];
+    let mut score = 0.;
+    for slope in [-1.5, -1.25, -1., 1., 1.25, 1.5] {
+        let mut hits = vec![];
+        for row in 20..patch.rows - 20 {
+            let at = |x: f64| row as f64 + slope * x;
+            let contrast = |x: f64| {
+                let sample = |d| white.between(at(x) + d, mid as f64 + x);
+                sample(0.) - sample(-11.).max(sample(11.))
+            };
+            let strength = (-4..=4).map(|i| contrast(f64::from(i))).sum::<f32>() / 9.;
+            if strength < 17. { continue; }
+            // Transverse bars and parallel dashed lines have no preferred diagonal.
+            let gain: f32 = [-4., -3., 3., 4.].into_iter().map(|x| {
+                let y = mid as f64 + x;
+                white.between(at(x), y) - white.between(at(-x), y)
+            }).sum();
+            if gain < 32. { continue; }
+            let ends = [a, b].map(|col| P::new(at(col as f64 - mid as f64) - (patch.rows / 2) as f64, col as f64 - mid as f64) * STEP);
+            hits.push((row, strength, ends));
+        }
+        regular(hits, 38, &mut score, &mut best);
+    }
+    if best.len() < 5 { return vec![]; }
+    best
+}
+
 /// Look for a row of Vs. Both arms must be visible all the way from a
 /// shared tip, with asphalt on either side. A string of dashes, a diagonal
 /// shoulder hatch or two parallel lines cannot supply the second arm.
@@ -347,7 +386,7 @@ pub fn paint(scene: &Scene, canvas: &mut Canvas) {
                 let along = ((a + b) / 2. - origin).normalize_or_zero();
                 let frame = Spot { at: origin + along * 8., along };
                 let patch = Patch::of(photo, frame, [11., 3.]);
-                draw(canvas, &mut medians, frame, &bars(&patch));
+                draw(canvas, &mut medians, None, |p| frame.point(p.x, p.y), &bars(&patch));
             }
         }
     }
@@ -355,30 +394,44 @@ pub fn paint(scene: &Scene, canvas: &mut Canvas) {
     // between directions, looking past way ends so short ways can share
     // evidence. Away from a fork require at least four regular bars.
     for (i, road) in scene.roads.roads.iter().enumerate() {
-        if road.structure != Structure::Ground || road.roundabout || road.unpaved || crate::rules::access(road) { continue; }
+        if road.structure == Structure::Tunnel || road.roundabout || road.unpaved || crate::rules::access(road) { continue; }
+        if road.structure == Structure::Bridge && scene.decks[i].is_none() { continue; }
         let (Some(track), Some(divider)) = (&scene.tracks[i], crate::lines::middle(road)) else { continue };
         let left = crate::lines::borders(road)[divider as usize];
+        let mut row = vec![];
         let count = (track.length() / 18.).ceil();
         for k in 0..count as usize {
             let station = (k as f64 + 0.5) * track.length() / count;
             let frame = Spot { at: track.at(station, left), along: track.along(station) };
-            if !scene.near(frame.at) || !candidates(photo, frame, 38.) { continue; }
-            let patch = Patch::of(photo, frame, [REACH, 3.]);
-            let lines = bars(&patch);
-            if lines.len() >= 4 { draw(canvas, &mut medians, frame, &lines); }
+            if !scene.near(frame.at) || !candidates(photo, frame, 22.) { continue; }
+            let point = |p: P| track.at(station + p.x, left + p.y);
+            let patch = Patch::sample([REACH, 3.], |x, y| photo.at(point(P::new(x, y))));
+            let mut lines = bars(&patch);
+            if lines.len() < 4 { lines = narrow(&patch); }
+            if lines.len() >= 4 {
+                row.extend(lines.into_iter().map(|ends| ends.map(|p| p + P::X * station)));
+            }
+        }
+        // Two windows can share the same bars or meet between two of
+        // them. Join the borders only across a normal interval.
+        let centre = |pair: &[P; 2]| (pair[0].x + pair[1].x) / 2.;
+        row.sort_by(|a, b| centre(a).total_cmp(&centre(b)));
+        row.dedup_by(|a, b| (centre(a) - centre(b)).abs() < 1.2);
+        for run in row.chunk_by(|a, b| centre(b) - centre(a) <= 4.5) {
+            draw(canvas, &mut medians, scene.decks[i], |p| track.at(p.x, left + p.y), run);
         }
     }
     // Overlapping windows must finish the borders before we reserve
     // space for the fit error against the longitudinal ridge detector.
-    for median in medians { canvas.block(None, median.buffer(0.35)); }
+    for (deck, median) in medians { canvas.block(deck, median.buffer(0.35)); }
 }
 
-fn draw(canvas: &mut Canvas, medians: &mut Vec<map_core::Shape>, frame: Spot, lines: &[[P; 2]]) {
-    let ink = Ink { deck: None, material: Material::PaintWhite, kind: Marking::Hatch, evidence: Evidence::Detected, confidence: 0.8 };
+fn draw(canvas: &mut Canvas, medians: &mut Vec<(Option<usize>, map_core::Shape)>, deck: Option<usize>, point: impl Fn(P) -> P, lines: &[[P; 2]]) {
+    let ink = Ink { deck, material: Material::PaintWhite, kind: Marking::Hatch, evidence: Evidence::Detected, confidence: 0.8 };
     let stroke = |canvas: &mut Canvas, path: [P; 2], width| {
         for p in geom::stroke(&path, width, geom::Cap::Butt).0 { canvas.put(ink, p, 0.65); }
     };
-    let path = |line: &[P; 2]| line.map(|p| frame.point(p.x, p.y));
+    let path = |line: &[P; 2]| line.map(&point);
     for line in lines { stroke(canvas, path(line), 0.5); }
     // The road's ordinary divider must not run through the open gaps.
     for pair in lines.windows(2) {
@@ -386,13 +439,9 @@ fn draw(canvas: &mut Canvas, medians: &mut Vec<map_core::Shape>, frame: Spot, li
         let [c, d] = path(&pair[1]);
         stroke(canvas, [a, c], 0.14);
         stroke(canvas, [b, d], 0.14);
-    }
-    if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
-        let [a, b] = path(first);
-        let [c, d] = path(last);
         let median = map_core::Shape::from(map_core::Polygon::new(vec![vec![a, b, d, c]]));
-        canvas.block(None, median.clone());
-        medians.push(median);
+        canvas.block(deck, median.clone());
+        medians.push((deck, median));
     }
 }
 

@@ -10,6 +10,10 @@ on:
       regions:
         description: Regions to rebuild, as a JSON array
         default: '["ch-zurich"]'
+      mirror:
+        description: Use the current OSM release where available
+        type: boolean
+        default: true
       publish:
         description: Publish the result
         type: boolean
@@ -20,7 +24,7 @@ on:
   schedule:
     - cron: "17 3 * * 1"
   pull_request:
-    paths: ["scripts/maps-*", "crates/**", "proto/**", "regions/**", "Cargo.*", ".github/workflows/maps.yml"]
+    paths: ["scripts/maps-*", "scripts/osm-release.mjs", "crates/**", "proto/**", "regions/**", "Cargo.*", ".github/workflows/maps.yml"]
   push:
     branches: [main]
 
@@ -58,13 +62,25 @@ jobs:
       rollback: ${{ steps.plan.outputs.rollback }}
       changed: ${{ steps.changed.outputs.changed }}
       extracts: ${{ steps.plan.outputs.extracts }}
+      inputs: ${{ steps.plan.outputs.inputs }}
+      mirror: ${{ steps.osm.outputs.mirror }}
       key: ${{ steps.plan.outputs.key }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: osm
+        if: github.event_name == 'schedule' || (inputs.mirror && !inputs.rollback)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          node scripts/osm-release.mjs restore
+          echo "mirror=$(jq -c . previous.json)" >> "$GITHUB_OUTPUT"
       - id: plan
+        env:
+          MIRROR: ${{ steps.osm.outputs.mirror }}
         run: node scripts/maps-plan.mjs
       # Any push may ask for a map, but only some touch the compiler. Compare with
       # the last push that passed: the runs between may have been replaced. The
@@ -79,7 +95,7 @@ jobs:
             [ -n "$base" ] &&
             files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" --jq '.files[].filename')" &&
             [ "$(wc -l <<< "$files")" -lt 300 ]; then
-            grep -qE '^(crates/|proto/|regions/|Cargo\.|\.github/workflows/maps\.yml|scripts/maps-)' <<< "$files" || changed=false
+            grep -qE '^(crates/|proto/|regions/|Cargo\.|\.github/workflows/maps\.yml|scripts/maps-|scripts/osm-release\.mjs)' <<< "$files" || changed=false
           fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
@@ -152,7 +168,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .maps/osm
-          key: osm-${{ needs.plan.outputs.extracts }}
+          key: osm-${{ needs.plan.outputs.inputs }}
       - env:
           EXTRACTS: ${{ needs.plan.outputs.extracts }}
         run: |
@@ -191,6 +207,11 @@ jobs:
         with:
           name: map-plaza-tests
       - *extracts
+      - name: Use the same OSM generation as the extracts job
+        if: needs.plan.outputs.mirror != ''
+        env:
+          MIRROR: ${{ needs.plan.outputs.mirror }}
+        run: node scripts/maps-plan.mjs --pin
       # Unchanged units and what was made of big downloads come from the last
       # run. Photos and extracts would fill the whole cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

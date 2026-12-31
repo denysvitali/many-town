@@ -80,3 +80,16 @@ test('verified generations, interrupted uploads and a pinned border job', t => {
   publish(remote, 'inputs', '6-1')
   assert.ok(!data.has('generation-6-1.json'))
 })
+
+test('manual and scheduled checks pin covered sources and preserve dated files elsewhere', async () => {
+  const { withMirror, buildPlan } = await import('./maps-plan.mjs')
+  const source = 'https://download.geofabrik.de/europe/switzerland/switzerland-latest.osm.pbf'
+  const pin = '1'.repeat(32)
+  const mirror = { [source]: pin }
+  const original = readFileSync('regions/ch/ticino-south.toml', 'utf8')
+  const config = withMirror(original, 'ch-ticino-south', mirror, 'many-town/many-town')
+  const plan = buildPlan({ regions: ['ch-ticino-south'] }, () => config)
+  assert.ok(plan.extracts.includes(`${pin} https://github.com/many-town/many-town/releases/download/osm/osm-${pin}-switzerland-latest.osm.pbf`))
+  assert.ok(plan.extracts.some(line => /nord-ovest-\d{6}\.osm\.pbf$/.test(line)))
+  assert.equal(withMirror(original, 'ch-ticino-south', {}, 'org/repo'), original)
+})

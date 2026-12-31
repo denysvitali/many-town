@@ -537,6 +537,8 @@ The [osm release](https://github.com/many-town/many-town/releases/tag/osm) holds
 
 The read-only plan stages only new or changed extracts. A separate job on main verifies uploads before adding the manifest and retains the previous generation. Unchanged files are shared. If a refresh fails, the planner retries with the previous index and checksums without advancing the refresh date. A new area still needs its source to be available once. [Follow map sources](../.github/workflows/follow.yml) checks for changes daily after a week. Run World map with `refresh` enabled to request a refresh sooner.
 
+Scheduled and manual Maps checks resolve matching extracts from the same release once per run. Sources outside its coverage keep their dated URLs and checksums. Disable `mirror` on a manual check to reproduce the original region files.
+
 [world.yml](../.github/workflows/world.yml) builds the regions with `publish = true` in their file and those around the packages, joins them with what is published, validates the result and moves the rolling channel. A broken tile stops it. Local flaws (△ in the run's summary) are only listed, up to one in a hundred tiles, and roads with something in the way (`headroom`) up to one in four. Several observations on the same OpenStreetMap way count as one affected road. Each observation stays in the debug tiles.
 
 - `parts = 12` in a region's file cuts it into as many jobs. `map build ch-ticino-south@3/12` builds one of them.

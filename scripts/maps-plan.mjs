@@ -5,7 +5,8 @@
 //   Maps: publish ch-ticino-south ch-zurich
 //   Maps: drop ch-lugano
 //   Maps: rollback 2a80fc209963c844e354
-import { appendFileSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const REGION = /^[a-z]{2}-[a-z0-9]+(?:-[a-z0-9]+)*$/, SNAPSHOT = /^[0-9a-f]{20}$/;
@@ -43,10 +44,11 @@ export function plan({ messages = [], regions = [], publish = false, rollback = 
   return { jobs, drop, publish: Boolean(out.publish || out.rollback), rollback: out.rollback, key };
 }
 
-const read = (name) => {
+const pathOf = (name) => {
   const [country, ...place] = name.split("-");
-  return readFileSync(`regions/${country}/${place.join("-")}.toml`, "utf8");
+  return `regions/${country}/${place.join("-")}.toml`;
 };
+const read = (name) => readFileSync(pathOf(name), "utf8");
 
 function osmExtracts(text, name) {
   const found = [];
@@ -70,6 +72,24 @@ function osmExtracts(text, name) {
   return found;
 }
 
+// Geofabrik moved some downloads into a subdirectory of the same name.
+// Match the full path, never another country's similarly named extract.
+export function withMirror(text, name, mirror, repo) {
+  for (const pair of osmExtracts(text, name)) {
+    const [original, url] = pair.split(" ");
+    const direct = url.replace(/-\d{6}\.osm\.pbf$/, "-latest.osm.pbf");
+    const nested = direct.replace(/\/([^/]+)-latest\.osm\.pbf$/, "/$1/$1-latest.osm.pbf");
+    const source = Object.hasOwn(mirror, direct) ? direct : nested;
+    const md5 = mirror[source];
+    if (!md5) continue;
+    if (!/^[a-f0-9]{32}$/.test(md5)) throw Error("Invalid mirrored digest");
+    const asset = `osm-${md5}-${source.split("/").pop()}`;
+    const pinned = `https://github.com/${repo}/releases/download/osm/${asset}`;
+    text = text.replaceAll(`"${url}"`, `"${pinned}"`).replaceAll(`"${original}"`, `"${md5}"`);
+  }
+  return text;
+}
+
 /** Resolve each region once, sharing its extracts across all parts. */
 export function buildPlan(wish, readRegion = read) {
   const extracts = new Set();
@@ -88,14 +108,23 @@ export function buildPlan(wish, readRegion = read) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const { GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: path, GITHUB_OUTPUT: output, GITHUB_REF: ref } = process.env;
+  const { MIRROR, GITHUB_REPOSITORY: repo, REGION: region } = process.env;
+  const resolve = (name) => MIRROR ? withMirror(read(name), name, JSON.parse(MIRROR), repo) : read(name);
+  if (process.argv[2] === "--pin") {
+    const name = region.split("@")[0];
+    if (!REGION.test(name)) throw Error("Invalid region");
+    writeFileSync(pathOf(name), resolve(name));
+    process.exit(0);
+  }
   const payload = JSON.parse(readFileSync(path, "utf8")), inputs = payload.inputs ?? {};
   const wish = event === "workflow_dispatch"
     ? { regions: inputs.rollback ? [] : JSON.parse(inputs.regions), publish: String(inputs.publish) === "true", rollback: inputs.rollback }
     : event === "schedule" ? { regions: ["ch-lugano"] }
     : event === "push" && ref === "refs/heads/main" ? { messages: payload.commits.map((c) => c.message) } : {};
-  const result = buildPlan(wish);
+  const result = buildPlan(wish, resolve);
   // It has no packages, and without them every landmark would become a plain house.
   if (result.publish && result.jobs.length) throw Error("world.yml publishes regions: set publish = true in the region's file");
   console.log(result);
-  appendFileSync(output, `jobs=${JSON.stringify(result.jobs)}\nhighways=${JSON.stringify(result.highways)}\nplazas=${JSON.stringify(result.plazas)}\ndrop=${result.drop.join(" ")}\npublish=${result.publish}\nrollback=${result.rollback}\nextracts=${result.extracts.join(";")}\nkey=${result.key}\n`);
+  const cacheKey = createHash("sha256").update(result.extracts.join(";")).digest("hex");
+  appendFileSync(output, `inputs=${cacheKey}\njobs=${JSON.stringify(result.jobs)}\nhighways=${JSON.stringify(result.highways)}\nplazas=${JSON.stringify(result.plazas)}\ndrop=${result.drop.join(" ")}\npublish=${result.publish}\nrollback=${result.rollback}\nextracts=${result.extracts.join(";")}\nkey=${result.key}\n`);
 }

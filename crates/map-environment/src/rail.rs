@@ -247,8 +247,8 @@ fn viaducts(site: &Site, out: &mut Vec<Platform>) -> BTreeSet<map_core::Id> {
 
 /// A road and railway can share the roof of a short water passage.
 /// Only join a narrow gap between parallel spans where the photo shows
-/// a continuous light, neutral surface. Leave water and shadows open.
-fn shoulders(site: &Site, tracks: &[Track], bed: &Shape, out: &mut Vec<Platform>) {
+/// continuous ground or paving. Leave water and shadows open.
+fn shoulders(site: &Site, tracks: &[Track], bed: &Shape, out: &mut Vec<map_core::Shoulder>) {
     let Some(photo) = site.inputs.photo.as_ref().filter(|p| p.resolution <= 0.3) else { return };
     let mut taken = bed.clone();
     for t in tracks {
@@ -271,10 +271,15 @@ fn shoulders(site: &Site, tracks: &[Track], bed: &Shape, out: &mut Vec<Platform>
             // A second track or a different bridge owns this side.
             if taken.contains(p + side * (half + 0.2 * m)) { continue; }
             let mut solid = 0;
+            let mut grass = 0;
             for i in -3..=3 {
                 for j in 1..=3 {
                     let x = p + u * (f64::from(i) * m) + side * (half + (edge - half) * f64::from(j) / 4.);
-                    if photo.at(x).is_some_and(|[r, g, b]| r.min(g).min(b) > 72. && r.max(g).max(b) - r.min(g).min(b) < 38.) {
+                    let Some([r, g, b]) = photo.at(x) else { continue };
+                    if g > b + 9. && g > r - 8. && g > 65. {
+                        grass += 1;
+                        solid += 1;
+                    } else if r.min(g).min(b) > 72. && r.max(g).max(b) - r.min(g).min(b) < 38. {
                         solid += 1;
                     }
                 }
@@ -298,15 +303,18 @@ fn shoulders(site: &Site, tracks: &[Track], bed: &Shape, out: &mut Vec<Platform>
             if shape.is_empty() { continue; }
             taken = taken.or(&shape);
             for polygon in shape.0 {
-                out.push(Platform { id: t.ways[0].0.id, material: Material::Concrete, rgb: 0x87847b,
-                    polygon, top: top - 0.1, bottom: top.min(road) - 0.7, piles: None });
+                let material = if grass >= 6 { Material::Grass } else { Material::Ballast };
+                out.push(map_core::Shoulder {
+                    polygon, material, across: [p + side * half, p + side * edge],
+                    heights: [top - 0.05, road + 0.1], bottom: top.min(road) - 0.7,
+                });
             }
         }
     }
 }
 
 /// Spans that no other stage has drawn, `out` holding those over water.
-pub fn bridges(site: &Site, out: &mut Vec<Platform>, notes: &mut Vec<Note>) {
+pub fn bridges(site: &Site, verges: &mut Vec<map_core::Shoulder>, out: &mut Vec<Platform>, notes: &mut Vec<Note>) {
     let used = viaducts(site, out);
     let mut left: Vec<_> = tracks(site).into_iter().filter(|t| {
         if t.ways.iter().any(|(way, _)| used.contains(&way.id)) { return false; }
@@ -333,7 +341,7 @@ pub fn bridges(site: &Site, out: &mut Vec<Platform>, notes: &mut Vec<Note>) {
     let mut channels: Vec<_> = left.extract_if(.., |t| t.ways[0].0.tag("bridge").is_none()).collect();
     if !channels.is_empty() {
         let bed = Shape::union(channels.iter().flat_map(|t| stroke(&t.line, TROUGH * site.inputs.frame.metre(t.line[0]), Cap::Butt).0));
-        shoulders(site, &channels, &bed, out);
+        shoulders(site, &channels, &bed, verges);
         while let Some(t) = channels.pop() {
             let Some((p, u)) = geom::at(&t.line, geom::length(&t.line) / 2.) else { continue };
             let m = site.inputs.frame.metre(p);

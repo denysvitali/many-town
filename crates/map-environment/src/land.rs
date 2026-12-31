@@ -207,6 +207,7 @@ fn stream(f: &Feature) -> Option<f64> {
 pub fn unmapped(site: &crate::Site) -> Vec<(Material, Shape)> {
     let inputs = site.inputs;
     let Some(photo) = &inputs.photo else { return vec![] };
+    let tracks: Vec<_> = site.land.index.iter().filter(|l| l.0 == Material::Ballast).map(|l| &l.1).collect();
     let lattice = Lattice { frame: inputs.frame, n: 512 };
     let half = P::splat(inputs.frame.side / 2.);
     let step = lattice.step();
@@ -231,7 +232,11 @@ pub fn unmapped(site: &crate::Site) -> Vec<(Material, Shape)> {
         // asphalt. Do not extend it into patches of guessed sidewalk.
         let road = site.road(i);
         let verge = road.class == "motorway" && distance <= road.width / 2. + 2. * step;
-        if green || (grey && !verge) { rows.entry((y, green)).or_default().push(x); }
+        // The coarse photo cells and smoothing can spread bridge decks,
+        // ballast and riprap onto adjacent grass. Don't infer paving from
+        // them. Mapped paths are independent of this background layer.
+        let mixed = || site.wet.within(p, 2. * step) || tracks.iter().any(|t| t.nearest(p, 2. * step).is_some());
+        if green || (grey && !verge && !mixed()) { rows.entry((y, green)).or_default().push(x); }
     }
     let shape = |green: bool| {
         let cells = rows.iter().filter(|r| r.0.1 == green).flat_map(|(&(y, _), xs)| xs.chunk_by(|a, b| a + 1 == *b).map(move |run| {

@@ -829,7 +829,16 @@ fn ground_albedo(in: TileOut, foot: f32) -> vec3f {
         }
         case ROCK: { return tint(in, rock(in.site, foot)); }
         case GRAVEL: { return tint(in, vec3f(0.355, 0.325, 0.28)) * (1.0 + 0.15 * patches(p, 3.0, foot) + 0.6 * speckle(p, 0.022, foot)); }
-        case BALLAST: { return tint(in, vec3f(0.215, 0.195, 0.175)) * (1.0 + 0.2 * patches(p, 2.2, foot) + 0.95 * speckle(p, 0.045, foot)); }
+        case BALLAST: {
+            let stone = tint(in, vec3f(0.215, 0.195, 0.175)) * (1.0 + 0.2 * patches(p, 2.2, foot) + 0.95 * speckle(p, 0.045, foot));
+            if (in.aside == 0.0) { return stone; }
+            // The strip under each pair of rails carries a sleeper every
+            // 60 cm. Blend to the average colour before they alias.
+            let d = abs(fract(in.along / 0.6) - 0.5) * 0.6;
+            let w = clamp(0.5 * foot, 0.01, 0.12);
+            let tie = 1.0 - smoothstep(0.125 - w, 0.125 + w, d);
+            return mix(stone * 0.75, vec3f(0.075, 0.055, 0.043), mix(tie, 0.417, smoothstep(0.12, 0.32, foot)));
+        }
         case PITCH: {
             if (in.kind.y != 0u) {
                 // Loose grains over a compacted surface, darker in streaks

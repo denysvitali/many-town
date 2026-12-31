@@ -326,6 +326,7 @@ impl Vertices {
                     let [u, v] = v.uv.map(|q| (q.clamp(-32768, 32767) + 32768) as u32);
                     (rgb, u | (v << 16))
                 }
+                Material::Ballast if v.uv[1] > 0 => (rgb, v.uv[0].clamp(0, 65535) as u32 | (1 << 16)),
                 Material::Wall if rgb >> 24 == Finish::Showcase as u32 => {
                     let [u, v] = v.uv.map(|q| q.clamp(0, 65535) as u32);
                     (rgb, u | (v << 16))

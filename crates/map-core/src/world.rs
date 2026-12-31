@@ -482,8 +482,27 @@ pub struct Wire {
     pub evidence: Evidence,
 }
 
+/// The sloping cover between two parallel spans, from rail bed to kerb.
+#[derive(Clone, Debug)]
+pub struct Shoulder {
+    pub polygon: Polygon,
+    pub material: Material,
+    pub across: [P; 2],
+    pub heights: [f64; 2],
+    pub bottom: f64,
+}
+
+impl Shoulder {
+    pub fn height(&self, p: P) -> f64 {
+        let d = self.across[1] - self.across[0];
+        let t = ((p - self.across[0]).dot(d) / d.length_squared().max(1e-9)).clamp(0., 1.);
+        self.heights[0] + t * (self.heights[1] - self.heights[0])
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
+    pub shoulders: Vec<Shoulder>,
     pub buildings: Vec<Building>,
     pub props: Vec<Prop>,
     pub barriers: Vec<Barrier>,

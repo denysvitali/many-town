@@ -409,33 +409,46 @@ pub fn wire(meshes: &mut Meshes, local: &Local, w: &Wire, foot: impl Fn(P) -> f6
     }
 }
 
-/// Cut at the tile's edge.
-/// Where it hangs above the `ground`, if that is given, a railway's ballast
-/// lies in a trough of concrete, and everything has an underside.
-pub fn platform(meshes: &mut Meshes, local: &Local, ground: Option<&map_core::Ground>, p: &Platform) {
-    let hangs = ground.is_some_and(|g| hangs(g, p));
-    let side = if hangs { Material::Concrete } else { p.material };
-    for part in &Shape::from(p.polygon.clone()).and(&local.shape()).0 {
+pub fn shoulders(meshes: &mut Meshes, local: &Local, env: &map_core::Environment) {
+    for s in &env.shoulders {
+        if map_core::geom::overlaps(s.polygon.bounds(), local.rim) {
+            slab(meshes, local, &s.polygon, (s.material, 0), |p| s.height(p), s.bottom, true);
+        }
+    }
+}
+
+fn slab(meshes: &mut Meshes, local: &Local, polygon: &map_core::Polygon, (material, rgb): (Material, u32),
+        top: impl Fn(P) -> f64, bottom: f64, hangs: bool) {
+    let side = if hangs { Material::Concrete } else { material };
+    for part in &Shape::from(polygon.clone()).and(&local.shape()).0 {
         let (points, faces) = part.triangulate();
-        let out = mesh(meshes, p.material);
+        let out = mesh(meshes, material);
         out.edge();
         // A long, thin triangle along a curved span can flip when snapped
         // to tile coordinates. Apply the same winding check as road decks.
-        for f in &faces { out.tinted_fan(true, &f.map(|i| points[i as usize]), |q| local.at(q, p.top), p.rgb); }
+        for f in &faces { out.tinted_fan(true, &f.map(|i| points[i as usize]), |q| local.at(q, top(q)), rgb); }
         let out = mesh(meshes, side);
         if hangs {
             out.edge();
-            for f in &faces { out.tinted_fan(false, &f.map(|i| points[i as usize]), |q| local.at(q, p.bottom), p.rgb); }
+            for f in &faces { out.tinted_fan(false, &f.map(|i| points[i as usize]), |q| local.at(q, bottom), rgb); }
         }
         for ring in &part.rings {
             for i in 0..ring.len() {
                 let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
                 if on_rim(local, a, b) { continue; }
                 out.edge();
-                wall(out, local, [a, b], [p.bottom; 2], [p.top; 2], p.rgb);
+                wall(out, local, [a, b], [bottom; 2], [top(a), top(b)], rgb);
             }
         }
     }
+}
+
+/// Cut at the tile's edge.
+/// Where it hangs above the `ground`, if that is given, a railway's ballast
+/// lies in a trough of concrete, and everything has an underside.
+pub fn platform(meshes: &mut Meshes, local: &Local, ground: Option<&map_core::Ground>, p: &Platform) {
+    let hangs = ground.is_some_and(|g| hangs(g, p));
+    slab(meshes, local, &p.polygon, (p.material, p.rgb), |_| p.top, p.bottom, hangs);
     let out = mesh(meshes, p.material);
     let Some(foot) = p.piles else { return };
     for ring in &p.polygon.rings {

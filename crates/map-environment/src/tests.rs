@@ -370,6 +370,27 @@ fn paving_follows_the_outside_of_a_quay_bend() {
 }
 
 #[test]
+fn a_planted_strip_separates_the_path_from_the_shore() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    let t = &mut inputs.terrain;
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        let y = t.origin.y + (i / t.columns) as f64 * t.step;
+        *h = if y < 0. { 400. } else { 402. };
+    }
+    add(&mut inputs, 1, &[("natural", "water")], area(-60., -60., 120., 59.));
+    add(&mut inputs, 2, &[("highway", "pedestrian")], area(-40., 4., 80., 4.));
+    for (colour, paved) in [([70, 115, 65], false), ([150; 3], true)] {
+        inputs.photo = Some(map_core::Photo::new(200, &vec![colour; 200 * 200], P::splat(100.),
+            glam::DMat2::from_diagonal(P::new(4., -4.)), 0.25, 0));
+        let (_, env) = build_town(&inputs, 0.);
+        let stone = |y| env.land.iter().any(|(mat, shape)| *mat == Material::Paving && shape.contains(P::new(0., y)));
+        assert!(stone(6.));
+        assert_eq!(stone(1.), paved);
+    }
+}
+
+#[test]
 fn a_promenade_ends_in_a_quay_with_a_railing() {
     let mut inputs = fixture::town();
     inputs.features.clear();
@@ -548,6 +569,22 @@ fn a_photo_tells_grass_from_paving_and_colours_roofs() {
     assert_eq!([top(80., 30.), top(80., -30.), top(200., -400.)], [Some(Material::Grass), Some(Material::Paving), None]);
     let roof = env.buildings.iter().find(|b| b.usage == "office").unwrap().roof_rgb;
     assert!(tags::channels(roof)[0] > tags::channels(roof)[2] + 60., "{roof:06x}");
+}
+
+#[test]
+fn grey_ballast_does_not_create_sidewalks_along_the_railway() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    inputs.terrain.heights.fill(400.);
+    let line = |id, y| Geometry::Line(vec![(id, P::new(-80., y)), (id + 1, P::new(80., y))]);
+    add(&mut inputs, 1, &[("highway", "secondary")], line(1, 0.));
+    add(&mut inputs, 2, &[("railway", "rail")], line(3, 14.));
+    inputs.photo = Some(map_core::Photo::new(200, &vec![[155; 3]; 200 * 200], P::splat(100.),
+        glam::DMat2::from_diagonal(P::new(1., -1.)), 1., 0));
+    let (_, env) = build_town(&inputs, 0.);
+    let paved = |y| env.land.iter().any(|(m, s)| *m == Material::Paving && s.contains(P::new(0., y)));
+    assert!(!paved(10.) && !paved(18.));
+    assert!(paved(36.));
 }
 
 #[test]
@@ -786,16 +823,22 @@ fn a_channel_shoulder_requires_a_visible_connection_between_spans() {
         add(&mut inputs, id, &[("railway", "rail")], way(id * 10, y));
     }
     let (roads, ground) = map_roads::build(&inputs);
-    for (colour, resolution, covered) in [
-        ([155; 3], 0.2, true), ([155; 3], 1., false), ([35, 92, 121], 0.2, false), ([0; 3], 0.2, false),
+    for (colour, resolution, expected) in [
+        ([155; 3], 0.2, Some(Material::Ballast)), ([95, 120, 70], 0.2, Some(Material::Grass)),
+        ([155; 3], 1., None), ([35, 92, 121], 0.2, None), ([0; 3], 0.2, None),
     ] {
         let matrix = glam::DMat2::from_diagonal(P::new(1., -1.) / resolution);
         inputs.photo = Some(map_core::Photo::new(200, &vec![colour; 200 * 200], P::splat(100.), matrix, resolution, 0));
         let env = build(&inputs, &roads, &mut ground.clone());
         let at = |y| env.platforms.iter().filter(move |p| p.polygon.contains(P::new(0., y)));
-        assert_eq!(at(6.).any(|p| p.material == Material::Concrete), covered);
-        assert!(!at(1.).any(|p| p.material == Material::Concrete));
-        assert!(!at(19.).any(|p| p.material == Material::Concrete));
+        let shoulder = |y| env.shoulders.iter().find(|p| p.polygon.contains(P::new(0., y)));
+        assert_eq!(shoulder(6.).map(|p| p.material), expected);
+        assert!(shoulder(1.).is_none() && shoulder(19.).is_none());
+        if let Some(s) = shoulder(6.) {
+            for i in 0..2 {
+                assert!((s.height(s.across[i]) - s.heights[i]).abs() < 1e-6);
+            }
+        }
         for y in [11., 15.] {
             assert_eq!(at(y).filter(|p| p.material == Material::Ballast).count(), 1);
             assert!(at(y + 0.7175).any(|p| p.material == Material::Rail));

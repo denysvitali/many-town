@@ -65,6 +65,57 @@ fn trams(inputs: &Inputs) -> Vec<Tram> {
     }).collect()
 }
 
+/// One track bed per straight segment, with sleeper spacing continuous
+/// along the way. Clip to visible ballast before drawing, so a crossing
+/// or a street below a bridge never receives sleepers.
+struct TrackBed {
+    band: Shape,
+    start: P,
+    along: P,
+    phase: f64,
+}
+
+impl TrackBed {
+    fn vertex(&self, p: P, at: [i32; 3]) -> Vertex {
+        let station = self.phase + (p - self.start).dot(self.along);
+        Vertex { at, uv: [(station * 50.).round() as i32, 1] }
+    }
+}
+
+fn track_beds(inputs: &Inputs, rim: [P; 2]) -> Vec<TrackBed> {
+    let mut beds = vec![];
+    for f in &inputs.features {
+        if !matches!(f.tag("railway"), Some("rail" | "narrow_gauge" | "light_rail"))
+            || f.tag("tunnel").is_some_and(|s| s != "no") { continue; }
+        let Geometry::Line(nodes) = &f.geometry else { continue };
+        let gauge = f.tag("gauge").and_then(|g| g.parse::<f64>().ok()).unwrap_or(1435.).clamp(600., 1700.);
+        let half = (gauge * 0.001 + 1.1) / 2.;
+        let mut station: f64 = 0.;
+        for pair in nodes.windows(2) {
+            let [a, b] = [pair[0].1, pair[1].1];
+            let length = a.distance(b);
+            if length < 1e-6 { continue; }
+            let phase = station.rem_euclid(0.6);
+            station += length;
+            let reach = P::splat(half);
+            if !map_core::geom::overlaps(rim, [a.min(b) - reach, a.max(b) + reach]) { continue; }
+            let along = (b - a) / length;
+            let across = along.perp() * half;
+            // Stay within the packed coordinate's 16 bits even on long straights.
+            let count = (length / 1000.).ceil();
+            for i in 0..count as usize {
+                let step = length / count;
+                let offset = i as f64 * step;
+                let start = a + along * offset;
+                let end = start + along * step;
+                let band = Polygon::quad([start - across, end - across, end + across, start + across]).into();
+                beds.push(TrackBed { band, start, along, phase: (phase + offset).rem_euclid(0.6) });
+            }
+        }
+    }
+    beds
+}
+
 pub struct World<'a> {
     pub inputs: &'a Inputs,
     pub roads: &'a Roads,
@@ -79,6 +130,7 @@ pub struct World<'a> {
     gantries: Vec<map_environment::TollGantry>,
     planted: Shape,
     trams: Vec<Tram>,
+    tracks: Vec<TrackBed>,
     around: solid::Around<'a>,
     landings: Vec<solid::Landing>,
     spans: Vec<solid::Span>,
@@ -296,7 +348,7 @@ impl<'a> World<'a> {
         let banks = Banks { approaches, shore: shore::Banks::surveyed(inputs, roads, environment), bridges: abutments };
         let landings = solid::Landing::collect(&around, &surface, |b| !landmarks.replaces(b));
         let canals = canals::Canals::new(inputs, environment, ground, &banks.shore.outline, &around.lagoon);
-        Self { canals, inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), around, landings, spans: solid::Span::collect(environment) }
+        Self { canals, inputs, roads, ground, markings, environment, covers, hoods, galleries, shelters, gantries, planted, landmarks, pools, pitches, grounds, banks, barriers, trams: trams(inputs), tracks: track_beds(inputs, inputs.frame.bounds(inputs.frame.tile)), around, landings, spans: solid::Span::collect(environment) }
     }
 
     fn local(&self, tile: TileId, surface: &Surface) -> Local {
@@ -357,6 +409,7 @@ impl<'a> World<'a> {
         let mut shrubs = vec![];
         for b in &self.barriers.plain { solid::barrier(&mut meshes, &local, &surface, b, &roofs, &mut shrubs); }
         self.barriers.screens(&mut meshes, &local, &surface);
+        solid::shoulders(&mut meshes, &local, self.environment);
         for p in &self.environment.platforms {
             if map_core::geom::overlaps(p.polygon.bounds(), local.bounds) { solid::platform(&mut meshes, &local, Some(self.ground), p); }
         }
@@ -409,6 +462,7 @@ impl<'a> World<'a> {
             self.cover(&mut meshes, &local, &surface, &self.afar(cover, &local), false);
             self.shelters.draw(&mut meshes, &local);
             self.barriers.screens(&mut meshes, &local, &surface);
+            solid::shoulders(&mut meshes, &local, self.environment);
             for p in self.environment.platforms.iter().filter(|p| p.polygon.area() > SPECK && map_core::geom::overlaps(p.polygon.bounds(), local.rim)) {
                 solid::platform(&mut meshes, &local, None, &map_core::Platform { piles: None, ..p.clone() });
             }
@@ -584,8 +638,33 @@ impl<'a> World<'a> {
                 solid::Gallery::slope(meshes, local, surface, deck, &part);
             }
         }
+        let beds: Vec<_> = self.tracks.iter().filter(|bed| close && map_core::geom::overlaps(bed.band.bounds(), local.rim)).collect();
         for (material, raise, shape) in &layers[WALKS + 1..] {
-            spread(meshes, local, surface, &mut rest, *material, *raise, shape, &height, Some(&self.banks));
+            let part = spread(meshes, local, surface, &mut rest, *material, *raise, shape, &height, Some(&self.banks));
+            if *material == Material::Ballast && !part.is_empty() {
+                let out = mesh(meshes, Material::Ballast);
+                for bed in &beds {
+                    cells(&part.and(&bed.band), local.rim, surface.step(), &mut |piece| {
+                        out.mapped_fan(true, piece, |p| bed.vertex(p, local.at(p, height(p) + PAINT)), 0);
+                    });
+                }
+            }
+        }
+        if !beds.is_empty() {
+            let out = mesh(meshes, Material::Ballast);
+            for p in &self.environment.platforms {
+                if p.material != Material::Ballast || !map_core::geom::overlaps(p.polygon.bounds(), local.rim) { continue; }
+                let top = Shape::from(p.polygon.clone()).and(&local.shape());
+                for bed in &beds {
+                    if !map_core::geom::overlaps(bed.band.bounds(), p.polygon.bounds()) { continue; }
+                    for strip in top.and(&bed.band).0 {
+                        let (points, faces) = strip.triangulate();
+                        for face in faces {
+                            out.mapped_fan(true, &face.map(|i| points[i as usize]), |q| bed.vertex(q, local.at(q, p.top + PAINT)), 0);
+                        }
+                    }
+                }
+            }
         }
         spread(meshes, local, surface, &mut rest, Material::Land, 0., &local.shape(), &height, Some(&self.banks));
         solid::shore(meshes, local, surface, &wet, &self.environment.water,
@@ -1002,6 +1081,21 @@ mod tests {
             geometry: Geometry::Line(line.map(|[x, y]| (((x + 500) * 1000 + y + 500) as u64, P::new(f64::from(x), f64::from(y)))).into()),
         }).collect();
         town
+    }
+
+    #[test]
+    fn sleeper_spacing_continues_around_a_bend_and_across_tiles() {
+        let mut town = gallery_town(&[("railway=rail", [[-21, 0], [1, 0]])]);
+        let Geometry::Line(nodes) = &mut town.features[0].geometry else { unreachable!() };
+        nodes.push((1, P::new(1., 20.)));
+        let west = track_beds(&town, [P::splat(-20.), P::new(0., 20.)]);
+        let east = track_beds(&town, [P::new(0., -20.), P::splat(20.)]);
+        let phase = |bed: &TrackBed, p| bed.vertex(p, [0; 3]).uv[0] % 30;
+        assert_eq!(phase(&west[0], P::ZERO), phase(&east[0], P::ZERO));
+        assert_eq!(phase(&east[0], P::X), phase(&east[1], P::X));
+        assert_eq!(phase(&east[1], P::X), phase(&east[1], P::new(1., 0.6)));
+        town.features[0].tags.insert("tunnel".into(), "yes".into());
+        assert!(track_beds(&town, [P::splat(-20.), P::splat(20.)]).is_empty());
     }
 
     #[test]

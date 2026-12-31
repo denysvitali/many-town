@@ -58,7 +58,7 @@ impl Triangles {
         let column = |f: fn(&Vertex) -> i32| differences(self.vertices.iter().map(f));
         let mapped = match material {
             Material::Facade | Material::Translucent => true,
-            Material::Water | Material::Sand | Material::Wall | Material::Pitch | Material::Paving | Material::Metal => {
+            Material::Water | Material::Sand | Material::Wall | Material::Ballast | Material::Pitch | Material::Paving | Material::Metal => {
                 self.vertices.iter().any(|v| v.uv != [0; 2])
             }
             _ => false,
@@ -170,7 +170,7 @@ mod tests {
     fn local_patterns_keep_both_columns_only_on_tiles_using_them() {
         use crate::proto::Finish;
         for (material, finish) in [
-            (Material::Metal, Finish::Tread), (Material::Metal, Finish::Ribbed), (Material::Paving, Finish::Herringbone),
+            (Material::Ballast, Finish::Unspecified), (Material::Metal, Finish::Tread), (Material::Metal, Finish::Ribbed), (Material::Paving, Finish::Herringbone),
             (Material::Paving, Finish::ExposedAggregate), (Material::Paving, Finish::Setts),
         ] {
             let mut mesh = quad();

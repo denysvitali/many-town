@@ -317,6 +317,15 @@ fn shore(site: &Site, f: &Feature, ring: &[P], openings: &Openings, props: &mut 
         let drop = site.ground.at(m + land * 0.3) - level;
         if drop < STEP || site.keep.within(m, 0.5) || site.built(m + land * 0.4, 0.3, 2.) { return None; }
         let gap = paving(site, m, land)?;
+        // A path along a planted bank does not make it a paved quay.
+        // Check the intervening strip, away from both the path and water.
+        if gap > 1.6 && site.inputs.photo.as_ref().is_some_and(|photo| {
+            let planted = |i: &i32| {
+                let p = m + land.perp() * (f64::from(*i) * 0.5);
+                (1..=3).any(|j| photo.at(p + land * (gap * f64::from(j) / 4.)).is_some_and(crate::land::leafy))
+            };
+            photo.resolution <= 0.4 && (-3..=3).filter(planted).count() >= 3
+        }) { return None; }
         // An unmarked crossing can still be ground asphalt. Keep the
         // whole coping off it, including the ends of a skew panel.
         if [m, a, b].into_iter().any(|p| site.asphalt.within(p + land * COPING_INSET, COPING_WIDTH / 2.)) { return None; }
@@ -324,11 +333,13 @@ fn shore(site: &Site, f: &Feature, ring: &[P], openings: &Openings, props: &mut 
         Some((land, gap, rail))
     }).collect();
     let n = panels.len();
+    // One isolated panel cannot establish a paved connection to a distant path.
+    let isolated = |i: usize| seen[(i + n - 1) % n].is_none() && seen[(i + 1) % n].is_none();
     let rail = |i: usize| seen[i % n].map_or(Rail::No, |s| s.2);
     for i in 0..n {
         let Some((land, gap, _)) = seen[i] else { continue };
         let [a, b] = panels[i];
-        if gap > 0.5 {
+        if gap > 0.5 && !(gap > 1.6 && isolated(i)) {
             let across = land * (gap + 0.2);
             strips.push(Polygon::quad([a, b, b + across, a + across]));
             // On the outside of a bend adjacent strips fan apart. Join

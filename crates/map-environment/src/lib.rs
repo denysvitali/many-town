@@ -87,7 +87,8 @@ fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, pain
     barriers.extend(dividers);
     let (mut platforms, strips) = edges::build(&site, &mut props, &mut barriers);
     platforms.extend(booths);
-    rail::bridges(&site, &mut platforms, &mut notes);
+    let mut shoulders = vec![];
+    rail::bridges(&site, &mut shoulders, &mut platforms, &mut notes);
     rail::beds(&site, &mut platforms);
     let raised = rail::platforms(&site, &platforms);
     let mut crowd = Crowd::new(props);
@@ -114,7 +115,7 @@ fn compile(inputs: &Inputs, roads: &Roads, ground: &mut Ground, reach: f64, pain
     notes.retain(|n| n.at.abs().max_element() <= frame.side / 2.);
     let edge = Shape::from(Polygon::rectangle([P::splat(-frame.side / 2. - 60.), P::splat(frame.side / 2. + 60.)]));
     let water = water.into_iter().map(|(s, h)| (s.and(&edge), h)).filter(|w| !w.0.is_empty()).collect();
-    let mut environment = Environment { buildings, props: crowd.all, barriers, platforms, wires: overhead, land: layers, water, shoreline: shore.and(&edge), notes };
+    let mut environment = Environment { shoulders, buildings, props: crowd.all, barriers, platforms, wires: overhead, land: layers, water, shoreline: shore.and(&edge), notes };
     // Aerial colour sees the deck, so guessed paving says nothing about
     // the ground below it. Keep nearby props until even the crowns of
     // trees across the edge have been checked against the piers.

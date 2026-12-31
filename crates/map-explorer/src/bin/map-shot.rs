@@ -16,7 +16,7 @@ mod native {
     use map_explorer::place::Place;
     use map_explorer::scene::Scene;
     use map_render::{Light, MapRenderer, Quality};
-    use map_runtime::{Budget, Decoder, Folder, Map, Select, State};
+    use map_runtime::{Decoder, Folder, Map, Select, State};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -188,7 +188,7 @@ Several --at write PICTURE-0.png and so on. Prints JSON.";
             c.size = o.size;
             c
         };
-        let budget = Budget { cpu: 256 << 20, ..Default::default() };
+        let budget = map_explorer::tile_budget(o.low);
         let pictures = map_explorer::pictures::local()?;
         let new_scene = |camera| {
             let map = Map::new(Box::new(Folder::new(&o.maps)), Select::Channel(map_explorer::CHANNEL.into()), budget, Decoder::threads(2));

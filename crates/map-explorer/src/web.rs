@@ -6,7 +6,7 @@ use crate::scene::Scene;
 use js_sys::{Array, Object, Reflect};
 use crate::CHANNEL;
 use map_render::{Light, MapRenderer, Quality};
-use map_runtime::{Budget, Decoder, Http, Map, Select, State};
+use map_runtime::{Decoder, Http, Map, Select, State};
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, Worker};
 
@@ -134,7 +134,7 @@ impl Explorer {
         let gpu = Gpu::open(&canvas).await?;
         let place = Place::parse(&link);
         let (at, drop) = place.unwrap_or((Place { lat: 0., lon: 0., height: 2e4, heading: 0., pitch: -4. }, false));
-        let budget = Budget { gpu: if low { 160 } else { 320 } << 20, ..Default::default() };
+        let budget = crate::tile_budget(low);
         let map = Map::new(Box::new(Http::new(&maps)), Select::Channel(CHANNEL.into()), budget, decoder);
         let renderer = MapRenderer::new(&gpu.device, &gpu.queue, gpu.config.format, gpu.samples, &pictures);
         let mut scene = Scene::new(&gpu.device, &gpu.queue, renderer, map, Camera::new(&at, drop));

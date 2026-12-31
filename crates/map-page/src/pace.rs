@@ -44,8 +44,13 @@ impl Pace {
         self.level = LEVELS.len() - 1;
     }
 
-    pub fn effects(&self) -> Effects {
-        LEVELS[self.level].1
+    pub fn effects(&self, resting: bool) -> Effects {
+        // Restore cast shadows for a still picture. Balanced uses the same
+        // model detail as Low, so stopping doesn't change the tile selection.
+        match (LEVELS[self.level].1, resting) {
+            (Effects::Low, true) => Effects::Balanced,
+            (effects, _) => effects,
+        }
     }
 
     /// Device pixels for each CSS pixel, on a stage of so many CSS pixels.
@@ -75,11 +80,11 @@ impl Pace {
         }
         // Reading the stage size can force a browser layout.
         let (stage, ratio) = display();
-        let before = (self.sharp(stage, ratio, false), self.effects());
+        let before = (self.sharp(stage, ratio, false), self.effects(false));
         // On a small window some levels are the same.
         while self.level < LEVELS.len() - 1 {
             self.level += 1;
-            if self.effects() != before.1 || self.sharp(stage, ratio, false) < 0.9 * before.0 {
+            if self.effects(false) != before.1 || self.sharp(stage, ratio, false) < 0.9 * before.0 {
                 (self.average, self.slow_since) = (0.0, None);
                 return true;
             }
@@ -104,14 +109,15 @@ mod tests {
     fn a_phone_that_saves_power_stays_sharp() {
         let mut pace = Pace::default();
         assert_eq!(run(&mut pace, 0.0, 60.0, 1000.0 / 30.0), 0);
-        assert_eq!((pace.sharp(PHONE, 2.75, false), pace.effects()), (2.0, Effects::High));
+        assert_eq!((pace.sharp(PHONE, 2.75, false), pace.effects(false)), (2.0, Effects::High));
     }
 
     #[test]
     fn a_slow_device_draws_less_but_never_a_blur() {
         let mut pace = Pace::default();
         assert_eq!(run(&mut pace, 0.0, 60.0, 90.0), 3);
-        assert_eq!(pace.effects(), Effects::Low);
+        assert_eq!(pace.effects(true), Effects::Balanced);
+        assert_eq!(pace.effects(false), Effects::Low);
         assert!(pace.sharp(PHONE, 2.75, false) > 1.3);
         assert_eq!(pace.sharp(PHONE, 2.75, true), 2.75);
         // Not even in a window of 8 million pixels.

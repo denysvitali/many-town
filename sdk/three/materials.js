@@ -70,9 +70,9 @@ export const FINISHES = {
 /** Lighting presets matching Light::DAY, Light::SUNSET and Light::NIGHT in crates/map-render/src/light.rs. */
 export const LIGHTS = {
   day: {
-    toward: [-0.405, 0.59, 0.698],
-    sun: [1.90, 1.72, 1.50],
-    sky: [0.253, 0.334, 0.465],
+    toward: [-0.69, 0.50, 0.53],
+    sun: [2.12, 1.78, 1.40],
+    sky: [0.235, 0.31, 0.45],
     ground: [0.30, 0.251, 0.192],
     haze: [0.27, 0.45, 0.71],
     sight: 8300,

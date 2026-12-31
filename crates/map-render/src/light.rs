@@ -33,7 +33,7 @@ impl Light {
     /// times as much light in the sun as in open shade. The warm light off
     /// the ground matters most on the lower faces of buildings.
     pub const DAY: Self = Self {
-        toward: Vec3::new(-0.405, 0.59, 0.698), sun: Vec3::new(1.90, 1.72, 1.50), sky: Vec3::new(0.253, 0.334, 0.465), ground: Vec3::new(0.30, 0.251, 0.192),
+        toward: Vec3::new(-0.69, 0.50, 0.53), sun: Vec3::new(2.12, 1.78, 1.40), sky: Vec3::new(0.235, 0.31, 0.45), ground: Vec3::new(0.30, 0.251, 0.192),
         bounce: Vec3::new(0.123, 0.113, 0.106), haze: Vec3::new(0.27, 0.45, 0.71), sight: 8300., dome: Vec3::ONE, exposure: 1., adapt: true, lamps: 0., dark: 0.,
     };
     /// Low western sun. Vertical faces still catch direct light while

@@ -475,8 +475,14 @@ fn paving(in: TileOut, foot: f32) -> vec3f {
     var s: vec2f;
     if (in.kind.z == LOCAL_GRID + HERRINGBONE) { s = herringbone(uv, foot); }
     else { s = slabs(select(plain, uv, bent), vec2f(SLAB, 0.83), foot); }
-    relief = 0.33 * detail - 0.11 * s.x;
-    return colour * (0.86 + 1.6 * detail + 0.28 * s.y) * (1.0 + stain) * (1.0 - 0.50 * s.x);
+    // Vary the stone through each course. The recessed joints trap more
+    // dirt than the worn faces and stay rough even in polished areas.
+    let stone = s.y - 0.5;
+    let flecks = speckle(p, 0.075, foot);
+    let tinting = vec3f(1.0) + vec3f(0.48, 0.37, 0.24) * stone;
+    let joint = s.x * (0.54 + 0.24 * flecks);
+    relief = 0.39 * detail + 0.04 * stone + 0.035 * flecks - 0.29 * joint;
+    return colour * tinting * (1.0 + 1.7 * detail + 0.25 * flecks) * (1.0 + stain) * (1.0 - joint);
 }
 
 // Soft patches of several sizes, each turned: one alone shows its grid.
@@ -990,6 +996,9 @@ fn fs_ground(in: TileOut) -> @location(0) vec4f {
             albedo *= 1.0 - 0.17 * wear;
         }
         relief *= 0.62;
+    } else if (in.kind.x == PAVING && in.kind.z < LOCAL_GRID) {
+        let wear = patches(in.site.xz, 1.7, foot);
+        roughness = clamp(0.61 + 0.32 * wear - 1.5 * relief, 0.45, 0.86);
     } else if (in.kind.x == PAVING || in.kind.x == KERB) {
         roughness = 0.78;
     } else if (in.kind.x == SAND && in.aside > 0.0) {

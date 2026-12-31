@@ -536,7 +536,7 @@ impl Page {
 
     /// Sets the size and the effects by the pace.
     fn adjust(&mut self, view: &View) {
-        let effects = self.pace.effects();
+        let effects = self.pace.effects(self.resting);
         if std::mem::replace(&mut self.effects, effects) != effects {
             view.set_quality(effects != Effects::Low);
             if effects == Effects::Balanced {
@@ -561,7 +561,7 @@ impl Page {
         }
         let resting = time - self.since > 250.0 && shown && !self.software;
         if std::mem::replace(&mut self.resting, resting) != resting {
-            self.resize(view);
+            self.adjust(view);
         }
         // New tiles take time too, and drawing less wouldn't help.
         if resting || !shown || view.view_loading() {

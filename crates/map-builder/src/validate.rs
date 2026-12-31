@@ -81,8 +81,24 @@ pub fn check(store: &Store, snapshot: &Snapshot) -> Result<Report> {
     if !r.pavement.is_empty() {
         r.problems.push(format!("{} highway lanes missing pavement", r.pavement.len()));
     }
-    if r.shut.len() > (close / 4).max(4) { r.problems.push(format!("{} roads without headroom in {close} tiles are too many", r.shut.len())); }
+    let blocked = blocked_roads(&r.shut);
+    if blocked > (close / 4).max(4) { r.problems.push(format!("{blocked} roads without headroom in {close} tiles are too many")); }
     Ok(r)
+}
+
+/// The limit counts roads. Keep every observation for inspection, including
+/// repeated probes along a wall and separate roof and lane faults in a tunnel.
+/// Existing debug tiles carry the way ID only in the headroom label. Count
+/// every payment channel and every unrecognised label separately.
+fn blocked_roads(notes: &[String]) -> usize {
+    let mut ways = HashSet::new();
+    let mut other = 0;
+    for note in notes {
+        let way = note.rsplit_once("): ").and_then(|(label, _)| label.rsplit_once(" ("))
+            .and_then(|(_, id)| id.strip_prefix("osm way ")).and_then(|id| id.parse::<u64>().ok());
+        if let Some(id) = way { ways.insert(id); } else { other += 1; }
+    }
+    ways.len() + other
 }
 
 /// The most that two tiles differ in height along their common edge.
@@ -276,6 +292,19 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_observations_on_one_way_count_as_one_blocked_road() {
+        let notes = [
+            "43.8, 11.2: service  (osm way 1442875599): a wall stands across the road",
+            "43.9, 11.2: service  (osm way 1442875599): 10 m of tunnel without a roof",
+            "43.9, 11.2: service  (osm way 1442875600): a wall stands across the road",
+            "osm node 4: a wall blocks payment channel 1",
+            "osm node 4: a wall blocks payment channel 2",
+            "unknown", "unknown",
+        ].map(String::from);
+        assert_eq!(blocked_roads(&notes), 6);
+    }
 
     #[test]
     fn validation_catches_a_lost_toll_bank_even_when_the_remaining_lane_is_paved() {

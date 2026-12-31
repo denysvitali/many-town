@@ -113,3 +113,36 @@ jq -e 'map(.pattern) == ["osm-[3]", "osm-[01]", "osm-[01]"] and
 cmp osm-0/a.osm.pbf .maps/osm/a.osm.pbf
 cmp osm-0/g.osm.pbf .maps/osm/g.osm.pbf
 cmp osm-1/b.osm.pbf .maps/osm/b.osm.pbf
+
+# An evicted cache and an unreachable index can coincide. Only a complete
+# set from a main build can seed the cache, even after a failed plan.
+mkdir recovery
+cd recovery
+export GITHUB_RUN_ID=12 GITHUB_REPOSITORY=test/maps
+gh() {
+  case "$1 $2" in
+    'run list') printf '12\n11\n10\n' ;;
+    'api '*) printf '13\n10\n' ;;
+    'run download')
+      [[ $3 == 10 ]] || return 1
+      mkdir -p previous/{osm-inputs,osm-0}
+      echo '{"features":[{}]}' > previous/osm-inputs/geofabrik.json
+      echo sample > previous/osm-0/a.osm.pbf
+      jq -n --arg md5 "$(md5sum previous/osm-0/a.osm.pbf | cut -d' ' -f1)" \
+        '{"https://download.geofabrik.de/a.osm.pbf":$md5}' > previous/osm-inputs/md5.json
+      if [[ ${BROKEN:-} ]]; then echo broken > previous/osm-0/a.osm.pbf; fi ;;
+    *) return 1 ;;
+  esac
+}
+curl() { return 7; }
+export -f gh curl
+if bash "$script" index >&2; then echo "Accepted a missing index"; exit 1; fi
+BROKEN=true bash "$script" recover >&2
+[[ ! -f .maps/osm/a.osm.pbf ]]
+rm -r previous
+bash "$script" recover
+grep -qx sample .maps/osm/a.osm.pbf
+: > "$GITHUB_OUTPUT"
+bash "$script" index >&2
+grep -qx complete=false "$GITHUB_OUTPUT"
+cmp geofabrik.json .maps/osm/geofabrik.json

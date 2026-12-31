@@ -70,6 +70,60 @@ probe() {
   echo false
 }
 
+valid_index() {
+  jq -e '.features | type == "array" and length > 0' "$1" >/dev/null
+}
+
+# Restore only from this workflow on main, never a pull request. A failed
+# region or publish job doesn't invalidate the plan's checked inputs.
+recover() {
+  local run
+  # A failed plan may be newer than the last usable set.
+  run=$(gh run list --workflow world.yml --branch main --limit 20 \
+    --json databaseId,event --jq '.[] | select(.event == "push" or .event == "workflow_dispatch") | .databaseId' |
+    grep -vxF "$GITHUB_RUN_ID" > candidates &&
+    gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=osm-inputs" \
+      --jq '.artifacts[] | select(.expired == false) | .workflow_run.id' |
+    grep -xFf candidates | sed -n '1p') || run=
+  if [[ -z $run ]] || ! gh run download "$run" -p 'osm-*' -D previous; then
+    echo "::warning::No previous OSM bundles available. Fetching from Geofabrik."
+    return
+  fi
+  if ! (
+    cd previous &&
+    valid_index osm-inputs/geofabrik.json &&
+    jq -er 'to_entries[] | if (.value | test("^[a-f0-9]{32}$")) then . else error("bad digest") end |
+      .value + "  " + (.key | split("/") | last)' osm-inputs/md5.json > sums &&
+    mkdir checked &&
+    mv osm-[0-5]/*.osm.pbf checked/ &&
+    cd checked &&
+    [[ $(wc -l < ../sums) == $(find . -type f | wc -l) ]] &&
+    md5sum --check --strict ../sums &&
+    mv ../osm-inputs/geofabrik.json .
+  ); then
+    echo "::warning::Incomplete OSM bundles from $run. Fetching from Geofabrik."
+    return
+  fi
+  mkdir -p .maps/osm
+  mv previous/checked/* .maps/osm/
+}
+
+index() {
+  local cached=.maps/osm/geofabrik.json
+  mkdir -p .maps/osm
+  if curl -fsSL --retry 7 --retry-all-errors --connect-timeout 15 --max-time 60 \
+      -o geofabrik.json.new https://download.geofabrik.de/index-v1.json && valid_index geofabrik.json.new; then
+    mv geofabrik.json.new "$cached"
+  elif [[ -s $cached ]] && valid_index "$cached"; then
+    echo "::warning::Could not download Geofabrik index; using cached copy"
+    echo "complete=false" >> "$GITHUB_OUTPUT"
+  else
+    echo "::error::Could not download Geofabrik index and no valid cached copy exists"
+    exit 1
+  fi
+  cp "$cached" geofabrik.json
+}
+
 prepare() {
   local url file cached latest
   mkdir -p .maps/osm
@@ -114,6 +168,8 @@ bundle() {
 }
 
 case "$1" in
+  recover) recover ;;
+  index) index ;;
   bundle) bundle ;;
   follow) follow ;;
   probe) probe ;;

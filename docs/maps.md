@@ -533,7 +533,7 @@ A drive needs only a strip. With one z16 tile on either side of the road that is
 
 ## Releases
 
-[world.yml](../.github/workflows/world.yml) builds the regions with `publish = true` in their file and those around the packages, joins them with what is published, validates the result and moves the rolling channel. A broken tile stops it. Local flaws (△ in the run's summary) are only listed, up to one in a hundred tiles, and roads with something in the way (`headroom`) up to one in four.
+[world.yml](../.github/workflows/world.yml) builds the regions with `publish = true` in their file and those around the packages, joins them with what is published, validates the result and moves the rolling channel. A broken tile stops it. Local flaws (△ in the run's summary) are only listed, up to one in a hundred tiles, and roads with something in the way (`headroom`) up to one in four. Several observations on the same OpenStreetMap way count as one affected road. Each observation stays in the debug tiles.
 
 - `parts = 12` in a region's file cuts it into as many jobs. `map build ch-ticino-south@3/12` builds one of them.
 - Before a risky change goes live compare: `map diff OLDSTORE --store NEWSTORE` lists the tiles whose triangles differ.

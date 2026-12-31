@@ -78,7 +78,7 @@ else if (state.contains("town")) explore();
 
 // The overview works before loading the 3D viewer.
 if (find("world")) {
-  const search = find("region-search"), list = find("regions"), reset = find("reset");
+  const search = find("city-search"), list = find("cities"), reset = find("reset");
   if (!state.contains("exploring")) {
     Promise.all([import(folder + "globe.js"), find("earth-image").decode()])
       .then(async ([globe]) => { await globe.default(); globe.start(); })
@@ -90,13 +90,13 @@ if (find("world")) {
     const query = fold(search.value.trim());
     selection.hidden = true;
     for (const link of list.children) {
-      link.hidden = group != null ? link.dataset.group !== group : !fold(link.textContent + " " + link.dataset.towns).includes(query);
+      link.hidden = group != null ? link.dataset.group !== group : !fold(link.textContent).includes(query);
     }
     list.scrollTop = 0;
     list.hidden = !list.querySelector("a:not([hidden])");
     reset.hidden = !query && group == null;
     missing.hidden = !list.hidden;
-    missing.textContent = group === "" ? "No 3D region marked here yet." : "No matching region. Is your city missing?";
+    missing.textContent = group === "" ? "No 3D city here yet." : "No matching city. Is yours missing?";
   }
   search.oninput = () => filter();
   reset.onclick = () => { search.value = ""; filter(); };

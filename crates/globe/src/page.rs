@@ -11,7 +11,7 @@ fn el(id: &str) -> HtmlElement {
     window().document().unwrap().get_element_by_id(id).unwrap().unchecked_into()
 }
 
-struct Region {
+struct City {
     lat: f64,
     lon: f64,
     name: String,
@@ -30,7 +30,7 @@ struct Flight {
 }
 struct Page {
     globe: Globe,
-    regions: Vec<Region>,
+    cities: Vec<City>,
     view: View,
     flight: Option<Flight>,
     pending: bool,
@@ -112,39 +112,38 @@ impl Page {
             return;
         }
         let project = |lat, lon| self.view.project(lat, lon).map(|[x, y]| [w / 2. + x * r, h / 2. + y * r]);
-        // Reuse each region's button as the representative of screen-space neighbours.
+        // Reuse each city's button as the representative of screen-space neighbours.
         let mut groups: Vec<(usize, f64, f64, usize)> = Vec::new();
-        for (i, region) in self.regions.iter_mut().enumerate() {
-            region.group = i;
-            let Some([x, y]) =
-                project(region.lat, region.lon).filter(|[x, y]| *x >= 0. && *x < w && *y >= 0. && *y < h)
+        for (i, city) in self.cities.iter_mut().enumerate() {
+            city.group = i;
+            let Some([x, y]) = project(city.lat, city.lon).filter(|[x, y]| *x >= 0. && *x < w && *y >= 0. && *y < h)
             else {
-                region.marker.set_hidden(true);
+                city.marker.set_hidden(true);
                 continue;
             };
             if let Some(group) = groups.iter_mut().find(|(_, a, b, _)| (x - a).hypot(y - b) < 42.) {
-                region.group = group.0;
+                city.group = group.0;
                 group.3 += 1;
-                region.marker.set_hidden(true);
+                city.marker.set_hidden(true);
             } else {
                 groups.push((i, x, y, 1));
             }
         }
         for (i, x, y, count) in groups {
-            let region = &mut self.regions[i];
-            if count != region.count {
-                region.count = count;
+            let city = &mut self.cities[i];
+            if count != city.count {
+                city.count = count;
                 let label = if count == 1 {
-                    format!("Explore {} in 3D", region.name)
+                    format!("Explore {} in 3D", city.name)
                 } else {
-                    format!("Zoom into {count} regions")
+                    format!("Zoom into {count} cities")
                 };
-                region.marker.set_class_name(if count == 1 { "pin single" } else { "pin" });
-                region.marker.set_text_content((count > 1).then(|| count.to_string()).as_deref());
-                region.marker.set_attribute("aria-label", &label).unwrap();
-                region.marker.set_title(&label);
+                city.marker.set_class_name(if count == 1 { "pin single" } else { "pin" });
+                city.marker.set_text_content((count > 1).then(|| count.to_string()).as_deref());
+                city.marker.set_attribute("aria-label", &label).unwrap();
+                city.marker.set_title(&label);
             }
-            place(&region.marker, x, y);
+            place(&city.marker, x, y);
         }
         let selection = el("selection");
         if el("missing").hidden() {
@@ -168,22 +167,22 @@ impl Page {
         self.fly(self.view.magnify(target / self.view.zoom, at), 280., None);
     }
     fn visit(&mut self, i: usize, cluster: bool) {
-        let region = &self.regions[i];
-        let more = cluster && region.count > 1;
+        let city = &self.cities[i];
+        let more = cluster && city.count > 1;
         if more && self.view.zoom >= View::MAX - 0.01 {
-            for r in &self.regions {
+            for r in &self.cities {
                 r.entry.set_hidden(r.group != i);
             }
-            el("regions").set_hidden(false);
+            el("cities").set_hidden(false);
             el("missing").set_hidden(true);
             el("reset").set_hidden(false);
-            el("region-search").unchecked_into::<web_sys::HtmlInputElement>().set_value("");
-            let _ = region.entry.focus();
+            el("city-search").unchecked_into::<web_sys::HtmlInputElement>().set_value("");
+            let _ = city.entry.focus();
             return;
         }
         let zoom = if more { (self.view.zoom * 6.).min(View::MAX) } else { View::MAX };
-        let to = View { lat: region.lat, lon: region.lon, zoom };
-        let link = (!more).then(|| region.link.clone());
+        let to = View { lat: city.lat, lon: city.lon, zoom };
+        let link = (!more).then(|| city.link.clone());
         if cluster {
             el("reset").click();
         }
@@ -245,8 +244,8 @@ pub fn start() -> Result<(), JsValue> {
     let canvas = el("globe");
     let globe = Globe::new(canvas.clone().unchecked_into(), &el("earth-image").unchecked_into())?;
     let reduced = window().match_media("(prefers-reduced-motion: reduce)")?.is_some_and(|m| m.matches());
-    let mut regions = Vec::new();
-    let entries = el("regions").query_selector_all("a")?;
+    let mut cities = Vec::new();
+    let entries = el("cities").query_selector_all("a")?;
     for n in 0..entries.length() {
         let entry: HtmlElement = entries.get(n).unwrap().unchecked_into();
         let link = entry.get_attribute("href").unwrap();
@@ -257,7 +256,7 @@ pub fn start() -> Result<(), JsValue> {
         let marker: HtmlElement = window().document().unwrap().create_element("button")?.unchecked_into();
         marker.set_hidden(true);
         el("markers").append_child(&marker)?;
-        let i = regions.len();
+        let i = cities.len();
         on(&marker, "click", move |page, _: Event| page.visit(i, true));
         on(&entry, "click", move |page, e: MouseEvent| {
             if !(e.ctrl_key() || e.meta_key() || e.shift_key() || e.alt_key() || page.reduced) {
@@ -265,7 +264,7 @@ pub fn start() -> Result<(), JsValue> {
                 page.visit(i, false);
             }
         });
-        regions.push(Region {
+        cities.push(City {
             lat: lat.to_radians(),
             lon: lon.to_radians(),
             link,
@@ -319,7 +318,7 @@ pub fn start() -> Result<(), JsValue> {
     el("earth").class_list().add_1("ready")?;
     let mut page = Page {
         globe,
-        regions,
+        cities,
         view: View::HOME,
         flight: None,
         pending: false,

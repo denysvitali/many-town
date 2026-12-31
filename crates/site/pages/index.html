@@ -30,7 +30,7 @@
 </section>
 <section id="world">
   <h2>World map</h2>
-  <p>Choose a region to explore in 3D. Everywhere else is satellite imagery only.</p>
+  <p>Choose a city to explore in 3D.</p>
   <div class="atlas">
     <div class="earth" id="earth">
       <canvas id="globe" tabindex="0" aria-label="Earth. Drag or use arrow keys to rotate. Use plus and minus to zoom, Home to reset."></canvas>
@@ -50,16 +50,16 @@
       <span id="selection" hidden></span>
     </div>
     <div class="directory">
-      <div class="region-head"><h2>Available in 3D</h2><button id="reset" hidden>Show all</button></div>
-      <input id="region-search" type="search" placeholder="Find a town, region or country" aria-label="Find a town, region or country">
-      <div id="regions">{{regions}}</div>
+      <div class="city-head"><h2>Cities in 3D</h2><button id="reset" hidden>Show all</button></div>
+      <input id="city-search" type="search" placeholder="Find a city or country" aria-label="Find a city or country">
+      <div id="cities">{{cities}}</div>
       <p id="missing" role="status" hidden></p>
       <a class="add-city" href="#join">+ Add your city</a>
     </div>
   </div>
   <div class="key">
-    <span>Drag to spin · Scroll or pinch to zoom · Select a marker to explore</span>
-    <small>Satellite imagery by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></small>
+    <span>Drag to spin, scroll or pinch to zoom, select a marker to explore</span>
+    <small>Satellite imagery by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></small>
   </div>
 </section>
 
@@ -70,8 +70,6 @@
   <div class="tiles">{{tiles}}</div>
   <p class="note">Map data © OpenStreetMap contributors, swisstopo and others</p>
   <p class="actions"><button class="explore" type="button">Explore the map</button></p>
-  <h3>Whole towns</h3>
-  <div class="town-groups">{{towns}}</div>
 </section>
 
 <section class="feature">

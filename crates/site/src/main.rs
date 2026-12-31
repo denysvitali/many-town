@@ -6,9 +6,7 @@
 mod content;
 mod world;
 
-use content::{
-    escape, fill, filter_live, options, place_options_by_country, places_json, towns_by_country, Coverage, Object,
-};
+use content::{escape, fill, filter_live, options, place_options_by_country, places_json, Coverage, Object};
 use map_format::object::snapshot_id;
 use map_format::proto::{Channel, Snapshot};
 use map_format::{Message, FORMAT};
@@ -94,12 +92,11 @@ fn main() -> Result<()> {
     .filter_map(|id| objects.iter().find(|o| o.id == *id))
     .map(|o| o.small(&assets))
     .collect();
-    let (pins, regions) = world::overview(&snapshot, &places);
+    let (pins, cities) = world::overview(&places);
     let home = [
         ("pins", pins),
-        ("regions", regions),
+        ("cities", cities),
         ("tiles", places.iter().flat_map(|p| p.scenes.iter().map(|s| s.tile(p, &assets))).collect()),
-        ("towns", towns_by_country(&places, &objects)),
         ("few", few),
         ("options", options(&places, &objects)),
         ("prompt", escape(&join_prompt)),

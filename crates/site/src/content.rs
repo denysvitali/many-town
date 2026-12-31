@@ -61,6 +61,10 @@ pub struct Place {
     pub name: String,
     #[serde(default)]
     pub country: String,
+    /// Listed on the home page. Set by hand: a package's place may be a village
+    /// or a motorway stop.
+    #[serde(default)]
+    pub city: bool,
     #[serde(default)]
     pub about: String,
     pub start: String,
@@ -254,6 +258,7 @@ pub fn filter_live(known: Vec<Place>, objects: Vec<Object>, coverage: &Coverage)
                 id: place_id,
                 name,
                 country: cc,
+                city: false,
                 about: String::new(),
                 start: overview_link(best_obj.at),
                 scenes: vec![],
@@ -280,20 +285,8 @@ fn valid_place_id(id: &str) -> bool {
 }
 
 impl Place {
-    pub fn in_region(&self, region: &map_format::proto::Region) -> bool {
+    pub fn at(&self) -> Option<[f64; 2]> {
         link_coords(&self.start)
-            .and_then(|[lat, lon]| unit_of(lat, lon))
-            .is_some_and(|(x, y)| region.units.chunks_exact(2).any(|xy| xy == [x, y]))
-    }
-
-    pub fn entry(&self, objects: &[Object]) -> String {
-        let n = objects.iter().filter(|o| o.place == self.id).count();
-        let what = if n == 1 { "object" } else { "objects" };
-        format!(
-            "<li><a href=\"{}/\">{}</a> <a href=\"objects/?place={0}\">{n} {what}</a></li>",
-            self.id,
-            escape(&self.name)
-        )
     }
 }
 
@@ -383,24 +376,6 @@ pub fn options(places: &[Place], objects: &[Object]) -> String {
             let _ = write!(out, "<option value=\"{}\">{}</option>", escape(&o.link), escape(&o.name));
         }
         out += "</optgroup>";
-    }
-    out
-}
-
-/// Home-page town directory, grouped alphabetically by country.
-pub fn towns_by_country(places: &[Place], objects: &[Object]) -> String {
-    let mut groups: BTreeMap<(String, String), Vec<&Place>> = BTreeMap::new();
-    for p in places {
-        let cname = country_name(&p.country);
-        groups.entry((sort_key(&cname), cname)).or_default().push(p);
-    }
-    let mut out = String::new();
-    for ((_, cname), list) in groups {
-        let _ = write!(out, "<div class=\"town-group\"><h4>{}</h4><ul class=\"towns\">", escape(&cname));
-        for p in list {
-            out += &p.entry(objects);
-        }
-        out += "</ul></div>";
     }
     out
 }
@@ -523,6 +498,7 @@ mod tests {
                 id: "zurich".into(),
                 name: "Zürich".into(),
                 country: "CH".into(),
+                city: true,
                 about: "Zürich".into(),
                 start: "#47.3700,8.5440,500,345,-22".into(),
                 scenes: vec![
@@ -535,6 +511,7 @@ mod tests {
                 id: "lugano".into(),
                 name: "Lugano".into(),
                 country: "CH".into(),
+                city: true,
                 about: "Lugano".into(),
                 start: format!("#{},{},420,345,-14", lugano[0], lugano[1]),
                 scenes: vec![],
@@ -589,7 +566,7 @@ mod tests {
         assert!(places[1].start.contains(",above,") && cov.has_link(&places[1].start));
         assert_eq!(places[1].landmark, "Hinterdorfstrasse 7");
 
-        let grouped = towns_by_country(&places, &objects);
+        let grouped = place_options_by_country(&places);
         assert!(grouped.find("Italy").unwrap() < grouped.find("Switzerland").unwrap(), "{grouped}");
         let json = places_json(&places, &objects);
         assert!(!json.contains("</") && json.contains("Colosseo") && json.contains("Hinterdorfstrasse 7"));
@@ -608,7 +585,14 @@ mod tests {
         let mut ids = HashSet::new();
         for p in places {
             assert!(ids.insert(p.id.clone()), "duplicate town {}", p.id);
-            let pose: Vec<f64> = p.start.strip_prefix('#').unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+            let pose: Vec<f64> = p
+                .start
+                .strip_prefix('#')
+                .unwrap()
+                .replace("above", "0")
+                .split(',')
+                .map(|v| v.parse().unwrap())
+                .collect();
             assert!(pose.len() == 5 && pose.iter().all(|v| v.is_finite()) && pose[4] < 0., "{}", p.id);
         }
     }

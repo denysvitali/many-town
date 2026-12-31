@@ -2475,3 +2475,67 @@ fn side_by_side_abutments_preserve_the_grade_of_the_whole_viaduct() {
     let (roads, _) = place.build();
     check_motorway_grades(&roads);
 }
+
+/// The survey of a bridge with sidewalks and a divider, seen from above.
+fn surveyed_from_above(over: &str, under: &str, skew: f64) -> (Place, Roads) {
+    let mut place = Place::new(flat);
+    let across = |y: f64, x: f64| [x + y * skew, y];
+    let strip = |a: f64, b: f64| [across(-40., a), across(-40., b), across(40., b), across(40., a)];
+    if !over.is_empty() { place.way(&format!("{over} bridge=yes layer=1"), &[across(-40., 0.), across(40., 0.)]); }
+    place.way(&format!("{under} name=Under"), &[[-120., 0.], [120., 0.]])
+        .area("survey:surface=road", &[[-120., -9.], [-4. - 9. * skew, -9.], [-4. + 9. * skew, 9.], [-120., 9.]])
+        .area("survey:surface=road", &[[4. - 9. * skew, -9.], [120., -9.], [120., 9.], [4. + 9. * skew, 9.]])
+        .area("survey:surface=walk", &strip(-4., -2.5))
+        .area("survey:surface=road", &strip(-2.5, -0.5))
+        .area("survey:surface=island", &strip(-0.5, 0.5))
+        .area("survey:surface=road", &strip(0.5, 2.5))
+        .area("survey:surface=walk", &strip(2.5, 4.));
+    let (roads, _) = place.build();
+    (place, roads)
+}
+
+#[test]
+fn kerbs_on_a_bridge_stay_off_the_road_below() {
+    for over in ["highway=service lanes=2 width=7", "highway=footway", "railway=rail"] {
+        for under in ["highway=motorway oneway=yes lanes=3", "highway=motorway_link oneway=yes lanes=1", "highway=secondary lanes=2", "highway=service"] {
+            for skew in [0., 0.6] {
+                let (_, roads) = surveyed_from_above(over, under, skew);
+                let road = named(&roads, "Under")[0];
+                let edge = road.width * 0.45;
+                for i in -80..=80 {
+                    for y in [-edge, 0., edge] {
+                        let p = P::new(f64::from(i) * 0.25, y);
+                        assert!(roads.asphalt.contains(p), "{over} over {under}, skew {skew}: no asphalt at {p}");
+                    }
+                }
+                // Nor on the verge, but on from the end of the bridge.
+                for y in [-20., 20.] { assert!(!roads.island.contains(P::new(y * skew, y)), "{over} over {under}, skew {skew}"); }
+                assert!(!roads.notes.iter().any(|n| n.stage == "pavement"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_motorway_has_no_kerb_across_it_even_without_a_known_bridge() {
+    let (_, roads) = surveyed_from_above("", "highway=motorway oneway=yes lanes=3", 0.);
+    for y in [-5., 0., 5.] { for x in [-3., 0., 3.] { assert!(roads.asphalt.contains(P::new(x, y))); } }
+    // A sidewalk goes on across a driveway where nothing is overhead.
+    let (_, roads) = surveyed_from_above("", "highway=service", 0.);
+    assert!(roads.sidewalk.contains(P::new(-3.2, 0.)));
+}
+
+#[test]
+fn a_median_and_a_refuge_below_a_bridge_stay() {
+    let mut place = Place::new(flat);
+    place.way("highway=service bridge=yes layer=1", &[[0., -40.], [0., 40.]])
+        .way("highway=motorway oneway=yes lanes=2", &[[-120., -6.], [120., -6.]])
+        .way("highway=motorway oneway=yes lanes=2", &[[120., 6.], [-120., 6.]])
+        .way("highway=secondary lanes=2 width=9", &[[-120., 30.], [120., 30.]])
+        .area("survey:surface=road", &[[-120., -11.], [120., -11.], [120., 11.], [-120., 11.]])
+        .area("survey:surface=island", &[[-120., -1.], [120., -1.], [120., 1.], [-120., 1.]])
+        .area("survey:surface=road", &[[-120., 25.5], [120., 25.5], [120., 34.5], [-120., 34.5]])
+        .area("survey:surface=island", &[[-2., 29.], [2., 29.], [2., 31.], [-2., 31.]]);
+    let (roads, _) = place.build();
+    for p in [P::ZERO, P::new(50., 0.), P::new(0., 30.)] { assert!(roads.island.contains(p), "{p}"); }
+}

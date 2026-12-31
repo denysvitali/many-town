@@ -3,10 +3,11 @@ use crate::graph::{opposite, Arm, Network};
 use crate::index::{cross, Index};
 use crate::tags;
 use map_core::geom::{at, offset, stroke, Cap};
-use map_core::{geom, Evidence, Frame, Geometry, Inputs, Photo, Polygon, Roads, Shape, Site, Structure, P};
+use map_core::{geom, Deck, Evidence, Frame, Geometry, Inputs, Photo, Polygon, Roads, Shape, Site, Structure, P};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
+mod overhead;
 mod roundabouts;
 use roundabouts::Circuits;
 
@@ -48,9 +49,10 @@ pub(super) fn footprints(inputs: &Inputs) -> impl Iterator<Item = &Polygon> {
 }
 
 impl Survey {
-    fn new(inputs: &Inputs, net: &Network, circles: &Circuits, cycles: &Shape) -> Self {
+    fn new(inputs: &Inputs, net: &Network, decks: &[Deck], circles: &Circuits, cycles: &Shape) -> Self {
         let [island, walk, road] = ["island", "walk", "road"].map(|kind| Shape::union(surveyed(inputs, kind)));
-        let walk = walk.minus(&island);
+        let (mut walk, mut island) = (walk.minus(&island), island);
+        let below = overhead::lift(inputs, net, decks, &mut walk, &mut island);
         // Surveys count footpaths and yards as roads too.
         let driven = net.roads.iter().filter(|r| r.structure == Structure::Ground).flat_map(|r| stroke(&r.line, r.width + 6., Cap::Round).0);
         // A kerb can flare well outside both approach widths. In the turn
@@ -73,6 +75,7 @@ impl Survey {
             let tracks = cycles.buffer(1.);
             road.and(&Shape::union(driven.chain(returns).chain(circles.interiors().cloned()).chain(flares).chain(tracks.0)))
         };
+        let road = if below.is_empty() { road } else { road.or(&below) };
         Self { road: road.minus(&walk).minus(&island), walk, island }
     }
 }
@@ -847,6 +850,12 @@ pub(super) fn shoulders(inputs: &Inputs) -> impl Fn(&map_core::Road) -> Option<[
     }
 }
 
+/// Pavement left and right of a centreline on the ground, with its shoulders.
+fn footing(inputs: &Inputs) -> impl Fn(&map_core::Road) -> [f64; 2] + '_ {
+    let shoulders = shoulders(inputs);
+    move |road| shoulders(road).unwrap_or_default().map(|extra| road.width / 2. + extra)
+}
+
 fn shoulder_widths(road: &map_core::Road, tags: &map_core::Tags, m: f64) -> [f64; 2] {
     let reverse = matches!(tags.get("oneway").map(String::as_str), Some("-1" | "reverse"));
     // A span can be narrower than its approaches. Require mapped
@@ -872,7 +881,7 @@ fn shoulder_widths(road: &map_core::Road, tags: &map_core::Tags, m: f64) -> [f64
 pub fn build(inputs: &Inputs, net: &Network, sites: &[Site], out: &mut Roads) {
     let circles = Circuits::new(inputs, net);
     let (paths, cycles) = paths(inputs);
-    let survey = Survey::new(inputs, net, &circles, &cycles);
+    let survey = Survey::new(inputs, net, &out.decks, &circles, &cycles);
     let mut edges = photo_edges(inputs, net, &survey);
     let shoulders = shoulders(inputs);
     for (road, edge) in net.roads.iter().zip(&mut edges) {
@@ -1026,4 +1035,5 @@ pub fn build(inputs: &Inputs, net: &Network, sites: &[Site], out: &mut Roads) {
     out.asphalt = asphalt;
     out.sidewalk = tidy(sidewalk, 0.2, &net.frame);
     out.island = island;
+    out.notes.extend(overhead::check(inputs, net, out));
 }

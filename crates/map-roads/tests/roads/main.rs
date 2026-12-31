@@ -55,6 +55,51 @@ fn named_motorway_spans_cross_the_channel_between_dry_banks() {
 }
 
 #[test]
+fn a_parallel_path_marks_an_unnamed_skew_road_span() {
+    // The road changes tags at a bank and forks on the other side.
+    // Its midpoint is on land, and the outer lane still hangs over water
+    // where the centreline reaches the nearer bank.
+    let mut place = Place::new(flat);
+    place.area("natural=water water=lake", &[[0., -30.], [10., -30.], [-10., 30.], [-20., 30.]]);
+    let road = "highway=primary lanes=2 maxspeed=50";
+    place.way(road, &[[-50., 0.], [-10.2, 0.]])
+        .way(road, &[[-10.2, 0.], [-4., 0.], [25., 0.]])
+        .way("highway=primary oneway=yes", &[[25., 0.], [60., 4.]])
+        .way("highway=primary oneway=yes", &[[60., -4.], [25., 0.]])
+        .way("highway=cycleway bridge=yes", &[[6., -6.], [-12., -6.]]);
+    let (roads, _) = place.build();
+    assert_eq!(roads.decks.len(), 1);
+    let deck = &roads.decks[0];
+    assert_eq!(deck.structure, Structure::Bridge);
+    for y in [-3., 0., 3.] {
+        for x in -11..=1 {
+            let p = P::new(f64::from(x), y);
+            assert!(deck.asphalt.contains(p), "uncovered lane at {p}");
+            assert!(!roads.asphalt.contains(p));
+        }
+    }
+}
+
+#[test]
+fn nearby_paths_do_not_override_explicit_or_unrelated_crossings() {
+    let mut place = Place::new(flat);
+    place.area("natural=water", &[[-5., -100.], [5., -100.], [5., 100.], [-5., 100.]]);
+    let path = "highway=footway bridge=yes";
+    for (y, tags) in [(-80., "bridge=no"), (-55., "ford=yes"), (-30., "layer=0"), (-5., "")] {
+        place.way(&format!("highway=primary {tags}"), &[[-20., y], [0., y], [20., y]])
+            .way(path, &[[-12., y + 6.], [12., y + 6.]]);
+    }
+    place.node("ford=yes", 0., -5.);
+    for y in [20., 45., 70.] {
+        place.way("highway=primary", &[[-20., y], [20., y]]);
+    }
+    place.way(path, &[[0., 10.], [0., 30.]]) // perpendicular
+        .way("highway=footway", &[[-12., 51.], [12., 51.]]) // on the ground
+        .way(path, &[[8., 76.], [18., 76.]]); // on dry land
+    assert!(place.build().0.decks.is_empty());
+}
+
+#[test]
 fn a_bent_approach_meets_the_whole_bridge_width() {
     let mut place = Place::new(flat);
     place.way("highway=motorway lanes=2", &[[-40., -2.], [0., 0.]])

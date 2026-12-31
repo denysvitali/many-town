@@ -351,6 +351,25 @@ fn the_bank_of_a_sloping_river_ignores_internal_height_steps() {
 }
 
 #[test]
+fn paving_follows_the_outside_of_a_quay_bend() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    let t = &mut inputs.terrain;
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        let x = t.origin.x + (i % t.columns) as f64 * t.step;
+        let y = t.origin.y + (i / t.columns) as f64 * t.step;
+        *h = if y < -0.5 * x.abs() { 400. } else { 402. };
+    }
+    let shore = [P::new(-80., -40.), P::new(0., 0.), P::new(80., -40.), P::new(80., -120.), P::new(-80., -120.)];
+    add(&mut inputs, 1, &[("natural", "water")], Geometry::Area(Polygon::new(vec![shore.to_vec()])));
+    add(&mut inputs, 2, &[("highway", "pedestrian")], area(-20., 3., 40., 5.));
+    let (_, env) = build_town(&inputs, 0.);
+    for y in [0.5, 1., 2.] {
+        assert!(env.land.iter().any(|(mat, shape)| *mat == Material::Paving && shape.contains(P::new(0., y))), "gap at {y}");
+    }
+}
+
+#[test]
 fn a_promenade_ends_in_a_quay_with_a_railing() {
     let mut inputs = fixture::town();
     inputs.features.clear();
@@ -888,6 +907,37 @@ fn tracks_and_platforms_stay_out_of_a_tunnel_below_them() {
     for p in crossing {
         let middle = p.polygon.centroid();
         assert!(p.bottom > tunnel.height(middle) + tunnel.bore.low, "{:?} from {} in a tunnel at {}", p.material, p.bottom, tunnel.height(middle));
+    }
+}
+
+#[test]
+fn parallel_paths_have_one_surface_across_the_channel() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    let t = &mut inputs.terrain;
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        let x = t.origin.x + (i % t.columns) as f64 * t.step;
+        *h = if x.abs() < 7. { 397. } else { 400. };
+    }
+    add(&mut inputs, 1, &[("natural", "water"), ("water", "lake")], area(-8., -60., 16., 120.));
+    let line = |id, y| Geometry::Line(vec![(id, P::new(-20., y)), (id + 1, P::new(20., y))]);
+    add(&mut inputs, 2, &[("highway", "primary"), ("maxspeed", "50")], line(20, 0.));
+    for (id, class, y) in [(3, "footway", 10.), (4, "cycleway", -10.), (5, "footway", 4.), (6, "footway", 30.)] {
+        add(&mut inputs, id, &[("highway", class), ("bridge", "yes")], line(10 * id, y));
+    }
+    let (roads, mut ground) = map_roads::build(&inputs);
+    let env = build(&inputs, &roads, &mut ground);
+    assert_eq!(roads.decks.len(), 1);
+    assert!(roads.decks[0].outline.contains(P::new(0., 4.)));
+    assert_eq!(env.platforms.len(), 2);
+    for (y, material) in [(10., Material::Paving), (-10., Material::Asphalt)] {
+        let span = env.platforms.iter().find(|s| s.polygon.contains(P::new(0., y))).unwrap();
+        assert_eq!(span.material, material);
+        for x in [-19.9, 19.9] { assert!(span.polygon.contains(P::new(x, y))); }
+        for side in [-1., 1.] {
+            assert!(env.props.iter().any(|r| r.model == Model::Railing && r.foot == Some(span.top)
+                && (r.at.y - y) * side > 0. && (r.at.y - y).abs() < 1.5));
+        }
     }
 }
 

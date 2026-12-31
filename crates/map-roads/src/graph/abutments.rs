@@ -45,7 +45,27 @@ fn approach(net: &Network, arms: &[Arm]) -> Option<(Arm, Arm, Option<Arm>)> {
     Some((deck, bank, other))
 }
 
-pub(super) fn fit(net: &mut Network) {
+/// At a skew shoreline the centreline may already be dry while a lane
+/// or sidewalk still crosses the channel. Move the joint back to where
+/// the whole cross section lands. As for roads below, stay on this arm.
+fn dry_bank(channels: &super::Channels, span: &Road, end: P, along: P, m: f64) -> f64 {
+    let half = span.width / 2. + span.left.sidewalk.max(span.right.sidewalk) + EDGE;
+    let side = along.perp() * half;
+    let clear = |s: f64| {
+        let centre = end + along * s;
+        let edge = [centre - side, centre + side];
+        let bounds = geom::bounds(&edge);
+        !channels.water.iter().any(|&(extent, area)| {
+            geom::overlaps(extent, bounds) && (area.contains(centre) || area.rings.iter().any(|ring| {
+                ring.iter().zip(ring.iter().cycle().skip(1)).any(|(&a, &b)| cross(edge, [a, b]).is_some())
+            }))
+        })
+    };
+    if clear(0.) { return 0.; }
+    (1..=24).map(|i| f64::from(i) * m / 2.).find(|&s| clear(s)).unwrap_or(0.)
+}
+
+pub(super) fn fit(net: &mut Network, channels: &super::Channels) {
     circles(net);
     let mut moves = vec![];
     let mut ground = None;
@@ -63,7 +83,7 @@ pub(super) fn fit(net: &mut Network) {
         // Clear the wider bank, but leave large flares alone.
         let line = net.outward(deck);
         let m = net.frame.metre(line[0]);
-        let mut extra = 0f64;
+        let mut extra = dry_bank(channels, span, line[0], along, m);
         for w in geom::slice(&line, 0., 24. * m).windows(2) {
             for (i, j) in index.segments(geom::bounds(w)) {
                 if i == bank.road || other.is_some_and(|arm| i == arm.road) { continue; }

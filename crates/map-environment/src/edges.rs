@@ -122,6 +122,50 @@ fn separate_bridges(site: &Site, out: &mut Vec<Platform>) {
     }
 }
 
+/// A separate path beside a road bridge may have only a centreline.
+/// Use the path's own landings: a promenade can be well below the road.
+/// Leave shared decks and surveyed spans to their existing owners.
+fn path_bridges(site: &Site, out: &mut Vec<Platform>, props: &mut Vec<Prop>) {
+    if site.water.is_empty() || site.roads.decks.is_empty() { return; }
+    for f in &site.inputs.features {
+        let Some(path) = map_core::inputs::PathBridge::new(f, &site.inputs.frame) else { continue };
+        let (line, p, m) = (&path.line, path.middle, path.metre);
+        if hidden(f) || !site.wet.contains(p) || site.lagoon.near(p) { continue; }
+        let ends = [line[0], line[line.len() - 1]];
+        if ends.iter().any(|&q| site.wet.contains(q)) { continue; }
+        if !site.roads.decks.iter().any(|d| d.structure == map_core::Structure::Bridge
+            && path.beside(&d.line, d.outline.bounds()).is_some_and(|q| site.wet.contains(q))) { continue; }
+        let [a, b] = ends.map(|q| site.ground.at(q) + if site.walks.contains(q) { RAISED } else { 0. });
+        if (a - b).abs() > 0.5 || site.level(p).is_none_or(|h| a.min(b) < h + 0.5) { continue; }
+        let n = map_core::geom::length(line);
+        let height = |q| a + (b - a) * map_core::geom::project(line, q).0 / n + 0.02;
+        let cycle = f.is("highway", "cycleway");
+        let width = length(f, "width").unwrap_or(if cycle { 2.4 } else { 1.8 }).clamp(0.8, 6.) * m;
+        let shape = stroke(line, width, Cap::Butt);
+        let bounds = shape.bounds();
+        let overlaps = |other: &Shape| map_core::geom::overlaps(bounds, other.bounds()) && !shape.and(other).is_empty();
+        if site.roads.decks.iter().any(|d| overlaps(&d.outline))
+            || out.iter().any(|s| map_core::geom::overlaps(bounds, s.polygon.bounds()) && overlaps(&s.polygon.clone().into())) { continue; }
+        let material = if cycle { Material::Asphalt } else { Material::Paving };
+        for part in crate::rail::pieces(&shape, line, b - a) {
+            for polygon in part.0 {
+                let top = height(polygon.centroid());
+                out.push(Platform { id: f.id, material, rgb: 0, polygon, top, bottom: top - 0.32, piles: None });
+            }
+        }
+        for side in [-1., 1.] {
+            let edge = offset(line, side * (width / 2. - 0.1 * m));
+            for [a, b] in panels(&site.inputs.frame, &edge, false, PANEL) {
+                let centre = a.midpoint(b);
+                if !site.owns_near(centre) { continue; }
+                let mut rail = prop(Model::Railing, centre, yaw((b - a).perp()), [1.05, a.distance(b)], Evidence::Inferred);
+                rail.foot = Some(height(centre));
+                props.push(rail);
+            }
+        }
+    }
+}
+
 /// Each step of a flight on the ground, as deep as the terrain has it rise.
 fn steps(site: &Site, out: &mut Vec<Platform>) {
     for f in site.inputs.features.iter().filter(|f| f.is("highway", "steps") && !yes(f, "conveying")) {
@@ -244,6 +288,7 @@ pub fn build(site: &Site, props: &mut Vec<Prop>, barriers: &mut Vec<Barrier>) ->
     motorway_rails(site, &openings, barriers);
     let mut out: Vec<Platform> = piers.into_iter().map(|p| p.0).collect();
     separate_bridges(site, &mut out);
+    path_bridges(site, &mut out, props);
     steps(site, &mut out);
     (out, Shape::union(strips))
 }
@@ -283,7 +328,17 @@ fn shore(site: &Site, f: &Feature, ring: &[P], openings: &Openings, props: &mut 
     for i in 0..n {
         let Some((land, gap, _)) = seen[i] else { continue };
         let [a, b] = panels[i];
-        if gap > 0.5 { strips.push(Polygon::quad([a, b, b + land * (gap + 0.2), a + land * (gap + 0.2)])); }
+        if gap > 0.5 {
+            let across = land * (gap + 0.2);
+            strips.push(Polygon::quad([a, b, b + across, a + across]));
+            // On the outside of a bend adjacent strips fan apart. Join
+            // their landward ends without paving across a missing panel.
+            if let Some((next, width, _)) = seen[(i + 1) % n] {
+                if width > 0.5 && next.dot(b - a) > 0.01 && next.dot(land) > 0. {
+                    strips.push(Polygon::new(vec![vec![b, b + across, b + next * (width + 0.2)]]));
+                }
+            }
+        }
         // Neither a lone panel nor a lone gap.
         let on = match rail(i) {
             Rail::Open => false,

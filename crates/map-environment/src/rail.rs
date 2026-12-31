@@ -145,7 +145,7 @@ fn tracks<'a>(site: &Site<'a>) -> Vec<Track<'a>> {
 }
 
 /// Cuts a shape across a line into pieces that are level enough.
-fn pieces(shape: &Shape, line: &[P], rise: f64) -> Vec<Shape> {
+pub(super) fn pieces(shape: &Shape, line: &[P], rise: f64) -> Vec<Shape> {
     let total = geom::length(line);
     let n = (rise.abs() / RISER).ceil().clamp(1., (total / 0.5).max(1.)) as usize;
     if n == 1 { return vec![shape.clone()]; }

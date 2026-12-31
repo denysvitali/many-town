@@ -65,6 +65,38 @@ impl Feature {
     }
 }
 
+/// A short mapped pedestrian or cycle span. The road and environment
+/// stages must agree on which path crosses beside a road.
+pub struct PathBridge {
+    pub line: Vec<P>,
+    pub middle: P,
+    pub metre: f64,
+    along: P,
+}
+
+impl PathBridge {
+    pub fn new(f: &Feature, frame: &Frame) -> Option<Self> {
+        if !matches!(f.tag("highway"), Some("cycleway" | "footway" | "path")) || !f.is("bridge", "yes")
+            || f.tag("tunnel").is_some_and(|v| v != "no") || f.is("indoor", "yes") || f.is("location", "underground") { return None; }
+        let Geometry::Line(nodes) = &f.geometry else { return None };
+        let line: Vec<_> = nodes.iter().map(|n| n.1).collect();
+        let length = crate::geom::length(&line);
+        let (middle, along) = crate::geom::at(&line, length / 2.)?;
+        let metre = frame.metre(middle);
+        (4. * metre..80. * metre).contains(&length).then_some(Self { line, middle, along, metre })
+    }
+
+    /// The point on the road opposite the path, away from its end caps.
+    pub fn beside(&self, road: &[P], [lo, hi]: [P; 2]) -> Option<P> {
+        let reach = 12. * self.metre;
+        if !crate::geom::overlaps([lo - reach, hi + reach], [self.middle; 2]) { return None; }
+        let (s, distance) = crate::geom::project(road, self.middle);
+        if distance >= reach || s.min(crate::geom::length(road) - s) <= 2. * self.metre { return None; }
+        let (q, dir) = crate::geom::at(road, s)?;
+        (dir.dot(self.along).abs() > 0.95).then_some(q)
+    }
+}
+
 /// Everything known about one unit and [`MARGIN`](crate::MARGIN) around it.
 #[derive(Clone, Debug)]
 pub struct Inputs {

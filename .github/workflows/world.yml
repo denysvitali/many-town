@@ -31,6 +31,7 @@ on:
       - "scripts/maps-release.sh"
       - ".github/fetch-towns.sh"
       - ".github/world-sources.sh"
+      - ".github/geofabrik-fallback.json"
       - ".github/workflows/world.yml"
   pull_request:
     paths: *paths

@@ -85,7 +85,22 @@ recover() {
     gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=osm-inputs" \
       --jq '.artifacts[] | select(.expired == false) | .workflow_run.id' |
     grep -xFf candidates | sed -n '1p') || run=
-  if [[ -z $run ]] || ! gh run download "$run" -p 'osm-*' -D previous; then
+  if [[ -z $run ]]; then
+    # Before the split, world held all checked extracts alongside the plan.
+    run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=world" \
+      --jq '.artifacts[] | select(.expired == false) | .workflow_run.id' |
+      grep -xFf candidates | sed -n '1p') || run=
+    if [[ -n $run ]] && gh run download "$run" -n world -D previous/world &&
+      mkdir previous/{osm-0,osm-inputs} &&
+      jq -e '.extracts | map({key:.url, value:.md5}) | from_entries' previous/world/plan.json > previous/osm-inputs/md5.json &&
+      cp "$(dirname "$0")/geofabrik-fallback.json" previous/osm-inputs/geofabrik.json &&
+      mv previous/world/osm/*-latest.osm.pbf previous/osm-0/; then
+      echo "Restoring extracts from the combined world artifact of $run"
+    else
+      echo "::warning::No previous world inputs available. Fetching from Geofabrik."
+      return
+    fi
+  elif ! gh run download "$run" -p 'osm-*' -D previous; then
     echo "::warning::No previous OSM bundles available. Fetching from Geofabrik."
     return
   fi

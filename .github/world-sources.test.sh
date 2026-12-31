@@ -146,3 +146,24 @@ grep -qx sample .maps/osm/a.osm.pbf
 bash "$script" index >&2
 grep -qx complete=false "$GITHUB_OUTPUT"
 cmp geofabrik.json .maps/osm/geofabrik.json
+
+# A combined artifact also contains overlays, which belong to the old plan.
+mkdir legacy
+cd legacy
+gh() {
+  case "$1 $2" in
+    'run list') echo 9 ;;
+    'api '*name=world) echo 9 ;;
+    'run download')
+      [[ $3 == 9 && $5 == world ]] || return 1
+      mkdir -p previous/world/osm
+      echo overlay > previous/world/osm/overlay-town.osm.pbf
+      echo sample > previous/world/osm/example-latest.osm.pbf
+      jq -n --arg md5 "$(md5sum previous/world/osm/example-latest.osm.pbf | cut -d' ' -f1)" \
+        '{extracts:[{url:"https://download.geofabrik.de/example-latest.osm.pbf",md5:$md5}]}' > previous/world/plan.json ;;
+  esac
+}
+export -f gh
+bash "$script" recover
+grep -qx sample .maps/osm/example-latest.osm.pbf
+[[ ! -e .maps/osm/overlay-town.osm.pbf ]]

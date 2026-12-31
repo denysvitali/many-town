@@ -29,11 +29,15 @@ pub fn origins(towns: &Value) -> Result<BTreeMap<String, Origin>, String> {
         .collect()
 }
 
-/// Writes `objects.json` and `objects/<id>.png` into `out`. Returns how many there are.
+/// Writes `objects.json` and a picture of each into `out/objects`. Returns how many there are.
+///
+/// An object's id is that of its feature, which stays the same in later
+/// uploads: links to the object rely on it. It may be any text, so the
+/// picture is named after the file.
 pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Path) -> Result<usize, String> {
     let pictures = out.join("objects");
     fs::create_dir_all(&pictures).map_err(|e| format!("{}: {e}", pictures.display()))?;
-    let mut ids = BTreeSet::new();
+    let mut taken = BTreeSet::new();
     let mut list = Vec::new();
     for feature in &blended.features {
         let Some(model) = feature.model.as_ref().filter(|_| !feature.gone) else { continue };
@@ -43,18 +47,19 @@ pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Pa
         let shape = glb::read(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
 
         let (place, stem) = place_of(model);
-        let mut id = stem.clone();
+        let mut picture = stem.clone();
         for n in 2.. {
-            if ids.insert(id.clone()) {
+            if taken.insert(picture.clone()) {
                 break;
             }
-            id = format!("{stem}-{n}");
+            picture = format!("{stem}-{n}");
         }
-        portrait(&shape, model.heading, &pictures.join(format!("{id}.png")))?;
+        portrait(&shape, model.heading, &pictures.join(format!("{picture}.png")))?;
         let size = Size::of(&shape, model.heading);
         let ground = ground(blended, feature, model);
         list.push(json!({
-            "id": id,
+            "id": feature.id,
+            "picture": picture,
             "name": feature.claims.get("name").and_then(|c| c.value.as_str()).map_or_else(|| title(&stem), str::to_owned),
             "kind": feature.kind,
             "place": place,

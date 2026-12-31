@@ -84,11 +84,16 @@ fn main() -> Result<()> {
         fill(&read(template)?.replace("{{map}}", &read("map.html")?), &values)
     };
     let assets = format!("{folder}/");
-    let few: String = ["grossmuenster", "opernhaus", "lido-pavilion", "landesmuseum"]
-        .iter()
-        .filter_map(|id| objects.iter().find(|o| o.id == *id))
-        .map(|o| o.small(&assets))
-        .collect();
+    let few: String = [
+        "ch/zh/zurich/grossmuenster",
+        "ch/zh/zurich/opernhaus",
+        "ch/ti/lugano/lido-pavilion",
+        "ch/zh/zurich/landesmuseum",
+    ]
+    .iter()
+    .filter_map(|id| objects.iter().find(|o| o.id == *id))
+    .map(|o| o.small(&assets))
+    .collect();
     let (pins, regions) = world::overview(&snapshot, &places);
     let home = [
         ("pins", pins),
@@ -197,12 +202,13 @@ fn prune_catalogue(assets: &Path, kept: &[Object]) -> Result<()> {
         .filter(|e| e.get("id").and_then(serde_json::Value::as_str).is_some_and(|id| kept_ids.contains(id)))
         .collect();
     fs::write(&path, serde_json::to_string_pretty(&filtered)?)?;
+    let kept_pictures: HashSet<&str> = kept.iter().map(|o| o.picture.as_str()).collect();
     let pictures = assets.join("objects");
     if pictures.is_dir() {
         for entry in fs::read_dir(&pictures)? {
             let entry = entry?;
             let path = entry.path();
-            let keep = path.file_stem().and_then(|s| s.to_str()).is_some_and(|id| kept_ids.contains(id));
+            let keep = path.file_stem().and_then(|s| s.to_str()).is_some_and(|name| kept_pictures.contains(name));
             if !keep && path.is_file() {
                 fs::remove_file(&path)?;
             }
@@ -434,7 +440,7 @@ mod tests {
         fs::create_dir_all(tmp.join("objects")).unwrap();
         let entry = |id: &str| {
             serde_json::json!({
-                "id": id, "name": id, "place": "zurich", "link": "#47.37,8.54,450,0,0",
+                "id": format!("ch/{id}"), "picture": id, "name": id, "place": "zurich", "link": "#47.37,8.54,450,0,0",
                 "kind": "building", "at": [47.37, 8.54], "size": [1, 2, 3],
                 "model": "https://raw.githubusercontent.com/a/b/c/models/x.glb",
                 "heading": 12.5, "bytes": 5, "triangles": 6, "credit": "c",
@@ -452,7 +458,7 @@ mod tests {
         let remaining: Vec<serde_json::Value> =
             serde_json::from_slice(&fs::read(tmp.join("objects.json")).unwrap()).unwrap();
         assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0]["id"], "kept");
+        assert_eq!(remaining[0]["id"], "ch/kept");
         assert_eq!(remaining[0]["heading"], 12.5);
         assert!(tmp.join("objects/kept.png").is_file());
         assert!(!tmp.join("objects/dropped.png").exists());

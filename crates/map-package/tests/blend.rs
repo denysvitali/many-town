@@ -633,7 +633,7 @@ fn the_catalogue_names_each_object_and_where_to_see_it() {
     let files = ["models/ch/zh/zurich/town-hall.glb", "models/ch/ti/lugano/town-hall.glb"];
     let features = [
         feature("a", files[0], 0.0, json!({ "height": 410.0, "datum": "LN02" })),
-        feature("b", files[1], 60.0, json!("ground")),
+        feature("b/../b", files[1], 60.0, json!("ground")),
     ];
     let models = files.map(|f| (f, rect_glb(20.0, 10.0, 12.0)));
     let pkg = write_pkg(tmp.path(), "ch", "Ann", &features, &models);
@@ -646,13 +646,14 @@ fn the_catalogue_names_each_object_and_where_to_see_it() {
 
     let list: Value = serde_json::from_slice(&fs::read(out.join("objects.json")).unwrap()).unwrap();
     let ids: Vec<_> = [0, 1].map(|i| list[i]["id"].as_str().unwrap()).into();
-    assert_eq!(ids, ["town-hall", "town-hall-2"]);
+    assert_eq!(ids, ["a", "b/../b"], "the ids of the features, whatever they are");
+    assert_eq!([&list[0]["picture"], &list[1]["picture"]], ["town-hall", "town-hall-2"]);
     let first = list.as_array().unwrap().iter().find(|o| o["place"] == "zurich").unwrap();
     assert_eq!(first["name"], "Town hall");
     assert_eq!(first["size"], json!([20.0, 10.0, 12.0]));
     assert_eq!(first["model"], "https://raw.githubusercontent.com/ann/town/abc/models/ch/zh/zurich/town-hall.glb");
     for object in list.as_array().unwrap() {
-        assert!(out.join(format!("objects/{}.png", object["id"].as_str().unwrap())).is_file());
+        assert!(out.join(format!("objects/{}.png", object["picture"].as_str().unwrap())).is_file());
         // South-east of it, looking down at it. The one without a height stands on its neighbour's.
         let link: Vec<f64> =
             object["link"].as_str().unwrap()[1..].split(',').map(|n| n.parse().unwrap()).collect::<Vec<_>>();
@@ -890,6 +891,6 @@ fn thematic_maps_merge_by_features_across_shared_tiles_and_standing_cities() {
     ]);
     assert_eq!(catalogue::write(&a, &catalogue::origins(&towns).unwrap(), &cat_out).unwrap(), 8);
     let objs: Value = serde_json::from_slice(&fs::read(cat_out.join("objects.json")).unwrap()).unwrap();
-    let villoresi = objs.as_array().unwrap().iter().find(|o| o["id"] == "autogrill-villoresi").unwrap();
+    let villoresi = objs.as_array().unwrap().iter().find(|o| o["id"] == "it/motorways/autogrill-villoresi").unwrap();
     assert_eq!(villoresi["place"], "motorways");
 }

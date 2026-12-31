@@ -83,6 +83,8 @@ pub struct Scene {
 #[derive(Deserialize)]
 pub struct Object {
     pub id: String,
+    /// `objects/<picture>.png`
+    pub picture: String,
     pub name: String,
     pub place: String,
     pub link: String,
@@ -311,15 +313,20 @@ impl Object {
     fn picture(&self, assets: &str) -> String {
         format!(
             "<img src=\"{assets}objects/{}.png\" width=\"480\" height=\"320\" loading=\"lazy\" alt=\"\">",
-            escape(&self.id)
+            escape(&self.picture)
         )
+    }
+
+    /// The id in an address. It may be any text.
+    fn anchor(&self) -> String {
+        escape(&self.id.replace('%', "%25"))
     }
 
     /// For the home page.
     pub fn small(&self, assets: &str) -> String {
         format!(
             "<a href=\"objects/#{}\">{}<span>{}</span></a>\n",
-            escape(&self.id),
+            self.anchor(),
             self.picture(assets),
             escape(&self.name)
         )
@@ -357,8 +364,9 @@ impl Object {
         let _ = write!(facts, "<dt>Model</dt><dd>{} triangles, {:.1} MB</dd>", self.triangles, self.bytes / 1e6);
         let (id, name, model) = (escape(&self.id), escape(&self.name), escape(&self.model));
         format!(
-            "<article class=\"card\" id=\"{id}\" data-place=\"{}\" data-model=\"{model}\"><a href=\"#{id}\" title=\"Turn it\">{}</a><div class=\"about\"><h3>{name}</h3><dl>{facts}</dl><p class=\"actions\"><a class=\"button\" href=\"../{}/{}\">See it on the map</a><a class=\"button\" href=\"{model}\" download>Download GLB</a></p></div></article>\n",
+            "<article class=\"card\" id=\"{id}\" data-place=\"{}\" data-model=\"{model}\"><a href=\"#{}\" title=\"Turn it\">{}</a><div class=\"about\"><h3>{name}</h3><dl>{facts}</dl><p class=\"actions\"><a class=\"button\" href=\"../{}/{}\">See it on the map</a><a class=\"button\" href=\"{model}\" download>Download GLB</a></p></div></article>\n",
             escape(&place.id),
+            self.anchor(),
             self.picture(assets),
             escape(&place.id),
             escape(&self.link),
@@ -460,7 +468,7 @@ mod tests {
 
     fn object_at(place: &str, at: [f64; 2], link: &str) -> Object {
         serde_json::from_value(serde_json::json!({
-            "id": "a\"b", "name": "<script>", "place": place, "link": link, "kind": "building", "at": at,
+            "id": "a\"b", "picture": "a\"b", "name": "<script>", "place": place, "link": link, "kind": "building", "at": at,
             "size": [1, 2, 3], "model": "https://raw.githubusercontent.com/a/b/c/models/x.glb", "bytes": 5, "triangles": 6,
             "credit": "\"><img>", "url": "javascript:alert(1)", "licence": "CC0-1.0", "evidence": "inferred", "observed": null,
         }))

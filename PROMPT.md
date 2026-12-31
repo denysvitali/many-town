@@ -125,7 +125,7 @@ Spread out here to be readable. In the file each object is one line:
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Yours, readable, and the same in every later run — preferably `<country>/<region>/<location>/<poi>` (e.g. `ch/zh/zurich/town-hall`) |
+| `id` | Yours, readable, and the same in every later run (links to it on many.town rely on that) — preferably `<country>/<region>/<location>/<poi>` (e.g. `ch/zh/zurich/town-hall`) |
 | `kind` | `building`, `bridge`, `wall`, `tree`, `furniture`, `street`, `area` or `other` |
 | `at` | A point on the thing, usually its middle |
 | `outline` | Its footprint from above, without repeating the first point. Needed for buildings. From map data if there is any, otherwise from the model |

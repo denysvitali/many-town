@@ -1,8 +1,9 @@
 //! Finds cards by what is typed, and opens the one the address names.
 //!
 //! The address always says what is shown, so that it can be shared:
-//! `?q=words&place=zurich#object`.
+//! `?q=words&place=zurich#ch/zh/zurich/opernhaus`.
 use crate::draw::Stage;
+use crate::link::{self, plain};
 use crate::orbit::Orbit;
 use js_sys::Uint8Array;
 use map_package::{glb, rules::MAX_TRIANGLES};
@@ -135,10 +136,6 @@ fn address() -> UrlSearchParams {
     UrlSearchParams::new_with_str(&search).expect("any text will do")
 }
 
-fn plain(text: &str) -> String {
-    text.to_lowercase().replace('ü', "u").replace('ö', "o").replace('ä', "a").replace(['é', 'è'], "e")
-}
-
 fn filter() {
     let words = plain(&find::<HtmlInputElement>("find").value());
     let place = find::<HtmlSelectElement>("place").value();
@@ -161,9 +158,19 @@ fn filter() {
 /// Opens the object in the address, or closes the viewer if there is none.
 fn open() {
     let hash = window().location().hash().unwrap_or_default();
-    let Some(card) = cards().into_iter().find(|c| hash.strip_prefix('#') == Some(&c.id())) else {
+    let asked = hash.strip_prefix('#').unwrap_or_default();
+    let asked = js_sys::decode_uri_component(asked).map_or_else(|_| asked.to_owned(), String::from);
+    let cards = cards();
+    let ids: Vec<String> = cards.iter().map(|c| c.id()).collect();
+    let Some(card) = link::find(&ids, &asked).map(|i| &cards[i]) else {
         return find::<HtmlDialogElement>("viewer").close();
     };
+    // A short or older link becomes the lasting one.
+    if let Some(own) = card.query_selector("a").ok().flatten().and_then(|a| a.get_attribute("href")) {
+        if own != hash {
+            window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&own))).ok();
+        }
+    }
     let facts: Element = find("facts");
     // The card has it all, more of it than it shows.
     facts.set_inner_html("");

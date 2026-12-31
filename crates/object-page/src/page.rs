@@ -1,4 +1,7 @@
 //! Finds cards by what is typed, and opens the one the address names.
+//!
+//! The address always says what is shown, so that it can be shared:
+//! `?q=words&place=zurich#object`.
 use crate::draw::Stage;
 use crate::orbit::Orbit;
 use js_sys::Uint8Array;
@@ -8,7 +11,7 @@ use wasm_bindgen::{prelude::*, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
     AddEventListenerOptions, Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlDialogElement, HtmlElement,
-    HtmlInputElement, HtmlSelectElement, MouseEvent, PointerEvent, Response, WheelEvent, Window,
+    HtmlInputElement, HtmlSelectElement, MouseEvent, PointerEvent, Response, UrlSearchParams, WheelEvent, Window,
 };
 
 struct Viewer {
@@ -61,13 +64,12 @@ fn cards() -> Vec<HtmlElement> {
 /// Starts the page in objects.html.
 #[wasm_bindgen]
 pub fn start() {
-    on(&find::<EventTarget>("find"), "input", |_: Event| filter());
-    on(&find::<EventTarget>("place"), "change", |_: Event| filter());
-    let place = window().location().search().unwrap_or_default();
-    if let Some(place) = place.strip_prefix("?place=") {
-        find::<HtmlSelectElement>("place").set_value(place);
+    for (id, kind) in [("find", "input"), ("place", "change")] {
+        on(&find::<EventTarget>(id), kind, |_: Event| {
+            filter();
+            remember();
+        });
     }
-    filter();
     let dialog: HtmlDialogElement = find("viewer");
     on(&dialog, "close", |_: Event| {
         VIEWER.with_borrow_mut(|v| {
@@ -77,9 +79,7 @@ pub fn start() {
             }
         });
         // Leaves no entry behind that would open it again.
-        let here = window().location();
-        let clean = here.pathname().unwrap_or_default() + &here.search().unwrap_or_default();
-        window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&clean))).ok();
+        remember();
     });
     let outside = dialog.clone();
     on(&dialog, "click", move |e: MouseEvent| {
@@ -89,10 +89,50 @@ pub fn start() {
     });
     let button = dialog.clone();
     on(&find::<EventTarget>("close"), "click", move |_: Event| button.close());
-    on(&window(), "hashchange", |_: Event| open());
+    // Back, forward, and every link to an object.
+    on(&window(), "popstate", |_: Event| follow());
     on(&window(), "resize", |_: Event| wake());
     pointers();
+    follow();
+}
+
+/// Shows what the address says.
+fn follow() {
+    let asked = address();
+    find::<HtmlInputElement>("find").set_value(&asked.get("q").unwrap_or_default());
+    let place: HtmlSelectElement = find("place");
+    place.set_value(&asked.get("place").unwrap_or_default());
+    if place.selected_index() < 0 {
+        // A place we don't have.
+        place.set_value("");
+    }
+    filter();
     open();
+}
+
+/// Writes the filters into the address, without an object. It replaces the
+/// entry in the history: going back doesn't undo letter by letter.
+fn remember() {
+    let asked = address();
+    let words = find::<HtmlInputElement>("find").value();
+    for (name, value) in [("q", words.trim()), ("place", &find::<HtmlSelectElement>("place").value())] {
+        if value.is_empty() {
+            asked.delete(name);
+        } else {
+            asked.set(name, value);
+        }
+    }
+    let mut to = window().location().pathname().unwrap_or_default();
+    let asked = String::from(asked.to_string());
+    if !asked.is_empty() {
+        to = to + "?" + &asked;
+    }
+    window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&to))).ok();
+}
+
+fn address() -> UrlSearchParams {
+    let search = window().location().search().unwrap_or_default();
+    UrlSearchParams::new_with_str(&search).expect("any text will do")
 }
 
 fn plain(text: &str) -> String {
@@ -118,10 +158,12 @@ fn filter() {
     find::<Element>("count").set_text_content(Some(&count));
 }
 
-/// Opens the object in the address, if there is one.
+/// Opens the object in the address, or closes the viewer if there is none.
 fn open() {
     let hash = window().location().hash().unwrap_or_default();
-    let Some(card) = cards().into_iter().find(|c| hash.strip_prefix('#') == Some(&c.id())) else { return };
+    let Some(card) = cards().into_iter().find(|c| hash.strip_prefix('#') == Some(&c.id())) else {
+        return find::<HtmlDialogElement>("viewer").close();
+    };
     let facts: Element = find("facts");
     // The card has it all, more of it than it shows.
     facts.set_inner_html("");

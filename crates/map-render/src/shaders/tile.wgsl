@@ -138,6 +138,10 @@ fn vs_tile(@location(0) a: vec4u, @location(1) b: u32) -> TileOut {
     out.lane = vec2f(cos(way), sin(way));
     out.aside = f32(b >> 16u) * 0.01;
     out.kind = vec3u(material, select(0u, 1u, (a.w & 0xffffffu) != 0u && material != FACADE), a.w >> 24u);
+    if (material == WALL && out.kind.z >= 128u) {
+        out.along = (along - 32768.0) / 1024.0;
+        out.aside = (f32(b >> 16u) - 32768.0) / 1024.0;
+    }
     if (material == WALL && out.kind.z == SHOWCASE) {
         out.along = along / 65535.0;
         out.aside = f32(b >> 16u) / 65535.0;
@@ -1130,6 +1134,16 @@ fn marble(uv: vec2f, foot: f32, base: vec3f) -> vec3f {
     return base * (0.92 + 0.72 * fold + 0.54 * seam + 0.44 * grain) + vec3f(0.11, 0.135, 0.12) * veins;
 }
 
+// Group 3 belongs to the current layer. Facades use it for designs.
+@group(3) @binding(0) var landmarks: texture_2d_array<f32>;
+
+fn mapped_coord(x: f32, mode: u32) -> f32 {
+    if (mode == 0u) { return x; }
+    let half_texel = 0.5 / 512.0;
+    let mirrored = 1.0 - abs(2.0 * fract(0.5 * x) - 1.0);
+    return clamp(select(x, mirrored, mode == 2u), half_texel, 1.0 - half_texel);
+}
+
 @fragment
 fn fs_built(in: TileOut) -> @location(0) vec4f {
     dithered(in.clip);
@@ -1140,6 +1154,13 @@ fn fs_built(in: TileOut) -> @location(0) vec4f {
     let p = in.site;
     let plane = surface_uv(p, n);
     let finish = in.kind.z;
+    if (in.kind.x == WALL && finish >= 128u) {
+        let code = finish - 128u;
+        let st = vec2f(in.along, in.aside);
+        let coord = vec2f(mapped_coord(st.x, code % 3u), mapped_coord(st.y, (code / 3u) % 3u));
+        let colour = textureSampleGrad(landmarks, tiled, coord, i32(code / 9u), dpdx(st), dpdy(st)).rgb;
+        return finished(lit(in.rgb * colour, n, in.rel, 1.0), in.rel);
+    }
     let upright_boards = finish == VERTICAL_TIMBER;
     let uv = select(plane, plane.yx, upright_boards);
     if (finish == GLASS || finish == SHOWCASE || finish == BACKLIT) { return finished(glazing(in, n, uv, foot), in.rel); }

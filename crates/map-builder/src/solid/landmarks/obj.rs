@@ -2,16 +2,26 @@
 //! unsupported records instead of quietly dropping faces or materials.
 use super::{Material, Model, Paint, P, V};
 use map_format::proto::Finish;
+use base64::prelude::*;
+use sha2::{Digest, Sha256};
+
+struct Image {
+    key: [u8; 32],
+    bytes: Vec<u8>,
+    wrap: u32,
+}
 
 pub(super) struct Geometry {
     vertices: Vec<V>,
     faces: Vec<Face>,
     shell: usize,
+    images: Vec<Image>,
 }
 
 struct Face {
     indices: [usize; 3],
     paint: Paint,
+    image: Option<usize>,
     uv: [[i32; 2]; 3],
     connected: bool,
 }
@@ -21,6 +31,8 @@ impl Geometry {
         let mut vertices = vec![];
         let mut faces = vec![];
         let mut texture = vec![];
+        let mut images = vec![];
+        let mut image = None;
         let mut shell = None;
         let mut finish = None;
         let mut smooth = false;
@@ -39,9 +51,13 @@ impl Geometry {
                     if !v.is_finite() || v.truncate().abs().max_element() > map_core::MARGIN || v.z.abs() > 1000. { return Err(n); }
                     vertices.push(v);
                 }
+                "albedo" => {
+                    let wrap = next()?.parse::<u32>().ok().filter(|&w| w < 9).ok_or(n)?;
+                    let bytes = BASE64_STANDARD.decode(next()?).map_err(|_| n)?;
+                    images.push(Image { key: Sha256::digest(&bytes).into(), bytes, wrap });
+                }
                 "vt" => {
-                    let mut coordinate = || next()?.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v))
-                        .map(|v| (v * 65535.).round() as i32).ok_or(n);
+                    let mut coordinate = || next()?.parse::<f64>().ok().filter(|v| (-32.0..=32767.0 / 1024.).contains(v)).ok_or(n);
                     texture.push([coordinate()?, coordinate()?]);
                 }
                 // A smoothing group shares vertices across adjacent faces.
@@ -55,6 +71,7 @@ impl Geometry {
                 }
                 "usemtl" => {
                     connected = false;
+                    image = None;
                     let (name, rgb) = next()?.split_once('_').ok_or(n)?;
                     let (kind, surface) = match name {
                         "timber" => (Material::Wall, Finish::Timber),
@@ -83,6 +100,9 @@ impl Geometry {
                         _ => return Err(n),
                     };
                     if rgb.len() != 6 { return Err(n); }
+                    if let Ok(id) = next() {
+                        image = Some(id.parse::<usize>().ok().filter(|&i| i < images.len()).ok_or(n)?);
+                    }
                     finish = Some((kind, u32::from_str_radix(rgb, 16).map_err(|_| n)?, surface));
                 }
                 "f" => {
@@ -90,9 +110,12 @@ impl Geometry {
                     let index = |s: &str, len: usize| s.parse::<usize>().ok().filter(|i| (1..=len).contains(i)).map(|i| i - 1).ok_or(n);
                     let mut corner = || {
                         let key = next()?;
-                        let (position, uv) = if paint.2 == Finish::Showcase {
+                        let (position, uv) = if image.is_some() || paint.2 == Finish::Showcase {
                             let (v, t) = key.split_once('/').ok_or(n)?;
-                            (v, texture[index(t, texture.len())?])
+                            let pair = texture[index(t, texture.len())?];
+                            if image.is_none() && !pair.iter().all(|v| (0.0..=1.0).contains(v)) { return Err(n); }
+                            let scale = if image.is_some() { 1024. } else { 65535. };
+                            (v, pair.map(|x| (x * scale).round() as i32))
                         } else { (key, [0; 2]) };
                         Ok::<_, usize>((index(position, vertices.len())?, uv))
                     };
@@ -100,7 +123,7 @@ impl Geometry {
                     let indices = corners.map(|c| c.0);
                     let [a, b, c] = indices;
                     if a == b || a == c || b == c { return Err(n); }
-                    faces.push(Face { indices, paint, uv: corners.map(|c| c.1), connected });
+                    faces.push(Face { indices, paint, image, uv: corners.map(|c| c.1), connected });
                     connected = smooth;
                 }
                 "g" if next()? == "detail" && shell.is_none() => {
@@ -113,7 +136,7 @@ impl Geometry {
         }
         let shell = shell.unwrap_or(faces.len());
         if shell == 0 { return Err(text.lines().count() + 1); }
-        Ok(Self { vertices, faces, shell })
+        Ok(Self { vertices, faces, shell, images })
     }
 
     /// Match original paint once so even a two-way swap is well defined.
@@ -149,14 +172,29 @@ impl Geometry {
             off.abs(), if off > 0. { "beyond" } else { "short of" }))
     }
 
+    pub fn mapped_faces(&self) -> usize {
+        self.faces.iter().filter(|f| f.image.is_some()).count()
+    }
+
     pub fn draw(&self, m: &mut Model<'_>) {
         self.draw_scaled(m, 1.);
     }
 
     pub fn draw_scaled(&self, m: &mut Model<'_>, scale: f64) {
         let count = if m.part == 0 { self.faces.len() } else { self.shell };
-        for face in &self.faces[..count] {
-            m.facet(face.paint, face.indices.map(|i| self.vertices[i] * scale), face.connected, face.uv);
+        for group in self.faces[..count].chunk_by(|a, b| a.paint == b.paint && a.image == b.image) {
+            let mut paint = group[0].paint;
+            if let Some(i) = group[0].image.filter(|_| m.part == 0) {
+                let image = &self.images[i];
+                let out = super::mesh(m.meshes, Material::Wall);
+                out.part(m.part);
+                if out.albedo(paint.1, image.key, &image.bytes, image.wrap) {
+                    paint = (Material::Wall, paint.1, Finish::Albedo);
+                }
+            }
+            for face in group {
+                m.facet(paint, face.indices.map(|i| self.vertices[i] * scale), face.connected, face.uv);
+            }
         }
     }
 }

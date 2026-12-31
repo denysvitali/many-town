@@ -309,6 +309,8 @@ to refit that model. Normal builds use the checked-in weights. Run
 
 Models and the layout of places come from packages. `many-town plan` writes them as a [protobuf text catalogue](../proto/fsdviz/map/v1/landmarks.proto) with OBJ files into `assets/landmarks/`, which stays out of git. The builder reads it from the folder it runs in, and won't build a region without one.
 
+Detail tiles preserve embedded GLB base colour images and transformed UVs on solid landmarks. The compiler stores JPEG or PNG data inline in the generated OBJ and shares each image across tints in the tile. A tile holds up to 12 images and 3 MiB of encoded data. Models with more textured faces get priority. The worker prepares 512 × 512 sRGB layers and their mipmaps. Overview tiles and faces outside the budget keep the procedural material. The object viewer reads the full model directly, so it can show a newer revision while a map rebuild is pending.
+
 - Each model goes into one z16 tile and the matching part of the z14 overview, where parts in a node named `detail` are left out.
 - A building takes the place of the ways and relations in `same`. `validate` says which one didn't fit and why. The ordinary building then stays.
 - What isn't a house but has a height above the sea, such as a bridge, a platform or a wall, gets a footprint that streets pass below.

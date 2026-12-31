@@ -51,9 +51,31 @@ pub struct Builder {
     out: Triangles,
     seen: HashMap<Vertex, u32>,
     part: u32,
+    images: HashMap<[u8; 32], u32>,
+    image_bytes: usize,
 }
 
 impl Builder {
+    /// Share one copy across materials, buildings and repeated props in this tile.
+    pub fn albedo(&mut self, rgb: u32, key: [u8; 32], bytes: &[u8], wrap: u32) -> bool {
+        use map_format::mesh::{MAX_ALBEDOS, MAX_ALBEDO_BYTES};
+        let (layer, image) = if let Some(&layer) = self.images.get(&key) {
+            (layer, vec![])
+        } else {
+            if self.images.len() >= MAX_ALBEDOS || self.image_bytes + bytes.len() > MAX_ALBEDO_BYTES { return false; }
+            let layer = self.images.len() as u32;
+            self.images.insert(key, layer);
+            self.image_bytes += bytes.len();
+            (layer, bytes.to_vec())
+        };
+        self.begin(Run {
+            rgb, finish: Finish::Albedo as i32,
+            albedo: Some(map_format::proto::Albedo { layer, image, wrap }),
+            ..Default::default()
+        });
+        true
+    }
+
     pub fn vertex(&mut self, vertex: Vertex, rgb: u32) -> u32 {
         self.coloured(vertex, rgb, Finish::Unspecified)
     }

@@ -76,6 +76,40 @@ impl Ready {
         Self::mipped(level, true, if matches!(index, 0 | 3 | 7) { 6 } else { 12 })
     }
 
+    /// Decode only bounded, embedded colour maps in the tile worker. Array
+    /// layers share dimensions even when the source images have different aspects.
+    pub(crate) fn albedo(bytes: &[u8]) -> Option<Self> {
+        use zune_jpeg::{JpegDecoder, zune_core::{bytestream::ZCursor, options::DecoderOptions}};
+        let (width, height, channels, pixels) = if bytes.starts_with(b"\x89PNG") {
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+            decoder.set_transformations(png::Transformations::normalize_to_color8());
+            let mut reader = decoder.read_info().ok()?;
+            let (w, h) = reader.info().size();
+            if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) { return None; }
+            let mut data = vec![0; reader.output_buffer_size()?];
+            let frame = reader.next_frame(&mut data).ok()?;
+            if (frame.width, frame.height) != (w,h) { return None; }
+            (w as usize, h as usize, frame.color_type.samples(), data)
+        } else {
+            let options = DecoderOptions::default().set_max_width(2048).set_max_height(2048);
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+            decoder.decode_headers().ok()?;
+            let (w,h) = decoder.dimensions()?;
+            if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) { return None; }
+            (w, h, 3, decoder.decode().ok()?)
+        };
+        if pixels.len() != width * height * channels { return None; }
+        let rgba = pixels.chunks_exact(channels).flat_map(|c| {
+            if channels < 3 { [c[0], c[0], c[0], 255] } else { [c[0], c[1], c[2], 255] }
+        }).collect();
+        let source = Level::photo(&Picture { size: [width as u32, height as u32], rgba });
+        Some(Self::mipped(source.resized([SIDE as usize; 2], height), true, SIDE.ilog2() + 1))
+    }
+
+    pub(crate) fn append(self, blob: &mut Vec<u8>) {
+        for mip in self.mips { blob.extend_from_slice(&mip); }
+    }
+
     fn mipped(mut level: Level, srgb: bool, most: u32) -> Self {
         let size = level.size.map(|s| s as u32);
         let count = (size[0].max(size[1]).ilog2() + 1).min(most);
@@ -228,6 +262,22 @@ pub struct Textures {
     /// The noise, then in the order of [`PICTURES`].
     pub views: Vec<TextureView>,
     pub bytes: u64,
+}
+
+// RGBA8, 512² through 1². Keep the whole array in the worker's
+// transfer buffer until upload, without a second copy on the main thread.
+const SIDE: u32 = 512;
+pub(crate) const LAYER_BYTES: usize = ((4 * SIDE * SIDE - 1) / 3 * 4) as usize;
+
+pub(crate) fn albedos(device: &Device, queue: &Queue, bytes: &[u8]) -> TextureView {
+    use wgpu::util::DeviceExt;
+    let size = wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: (bytes.len() / LAYER_BYTES) as u32 };
+    let texture = device.create_texture_with_data(queue, &wgpu::TextureDescriptor {
+        label: Some("landmarks"), size, mip_level_count: SIDE.ilog2() + 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format: TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[], texture_binding_view_dimension: None,
+    }, wgpu::util::TextureDataOrder::LayerMajor, bytes);
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
 }
 
 impl Textures {

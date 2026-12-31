@@ -1,4 +1,4 @@
-//! Optional base colour maps for the object viewer. Geometry-only clients never
+//! Optional base colour maps for the object viewer and map compiler. Geometry-only clients never
 //! allocate UVs or copy image data. Unsupported maps retain their material tint.
 use super::{index, Column, Reader};
 use serde_json::Value;
@@ -145,6 +145,8 @@ mod tests {
 
     fn model(width: u32, uv_size: usize) -> Vec<u8> {
         let mut bin = vec![0; 36];
+        bin[12..16].copy_from_slice(&1f32.to_le_bytes());
+        bin[28..32].copy_from_slice(&1f32.to_le_bytes());
         bin.extend([2, 0, 1, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0]);
         bin.extend(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
         bin.extend(width.to_be_bytes());
@@ -185,6 +187,17 @@ mod tests {
         assert_eq!(maps.faces[0].as_ref().unwrap().uv, [[0.5, 1.], [0.5, 0.], [2.5, 0.]]);
         assert_eq!(shape.paints[0].color, [1.; 3]);
         assert!(maps.faces[1].is_none());
+    }
+
+    #[test]
+    fn map_conversion_keeps_the_image_and_transformed_corner_order() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("test.glb"), model(16, 12)).unwrap();
+        let obj = crate::compile::glb_to_obj(dir.path(), "test.glb", 0.).unwrap();
+        assert!(obj.contains("albedo 1 iVBOR"));
+        assert!(obj.contains("vt 0.5 1\nvt 0.5 0\nvt 2.5 0"));
+        assert!(obj.contains("usemtl wall_ffffff 0"));
+        assert_eq!(obj.lines().filter(|line| line.starts_with("f ") && line.contains('/')).count(), 1);
     }
 
     #[test]

@@ -41,6 +41,10 @@ pub struct Vertex {
     pub uv: [i32; 2],
 }
 
+/// Limit image transfer and GPU residency per detailed tile.
+pub const MAX_ALBEDOS: usize = 12;
+pub const MAX_ALBEDO_BYTES: usize = 3 << 20;
+
 /// A mesh before encoding and after decoding.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Triangles {

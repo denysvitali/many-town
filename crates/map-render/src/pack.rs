@@ -5,6 +5,8 @@ use crate::sectors::{self, Sector};
 use crate::facade::{facades, Facade};
 use crate::grass::{self, Plot};
 use crate::trim::Fronts;
+use crate::texture::{Ready, LAYER_BYTES};
+use map_format::mesh::{MAX_ALBEDOS, MAX_ALBEDO_BYTES};
 use crate::water::Patch;
 use map_format::wire::{put, take};
 use glam::Vec3;
@@ -24,6 +26,7 @@ use std::ops::Range;
 /// | 3 | rgb, then the finish for solids or the street's way in 1/256 of half a turn for paving and kerbs. Facades: their number in the tile |
 /// | 3, 4 | Marked pools: lane count above rgb, signed u,v biased by 32768 as for wire mesh |
 /// | 2, 4 | Site paving: bit 29 for a local grid, the finish in word 3 and signed u,v biased by 32768 |
+/// | 3, 4 | Landmark colour maps: finish byte 128 + 9 × layer + wrap, signed UVs in 1/1024 periods biased by 32768 |
 /// | 4 | Wire mesh: two 16-bit coordinates in periods / 64, biased by 32768 |
 /// | 3, 4 | Pitch: RGB ground, 8 + 16 bits RGB markings, distance in 1/256 of a half-width from -128 |
 /// | 4 | facades: 16 bits of centimetres along, 16 of those from 10 m below its base. Modelled walls: same height offset, then total height in cm. Paving and kerbs: how far along its kerb, in steps of [`ALONG`], then centimetres to it. Asphalt and paint have the same offsets as paving. Water and sand: proximity to a bank in per cent there |
@@ -97,6 +100,7 @@ pub struct Packed {
     pub(crate) sectors: Vec<Sector>,
     pub(crate) copies: Option<Copies>,
     pub(crate) fronts: Option<Fronts>,
+    pub(crate) albedos: Range<usize>,
 }
 
 impl Packed {
@@ -108,7 +112,7 @@ impl Packed {
         let site = Site::new(id, base);
         let water = Patch::collect(of(Material::Water), &site, metres);
         let grass = grass::collect(of(Material::Grass), &site);
-        let mut out = Vertices { lanes, site, all: Vec::with_capacity(meshes.iter().map(|m| m.1.vertices.len()).sum()), bounds: [[i32::MAX; 3], [i32::MIN; 3]], facades: vec![] };
+        let mut out = Vertices { lanes, site, all: Vec::with_capacity(meshes.iter().map(|m| m.1.vertices.len()).sum()), bounds: [[i32::MAX; 3], [i32::MIN; 3]], facades: vec![], albedos: vec![], budget: MAX_ALBEDO_BYTES };
         let mut indices: Vec<u32> = Vec::with_capacity(meshes.iter().map(|m| m.1.indices.len()).sum());
         let mut layers = Layers::default();
         // Classify once, preserving input order within each layer.
@@ -125,12 +129,14 @@ impl Packed {
         }
         let sectors = sectors::partition(&site, &out.all, &mut indices, &layers.0[1..=Layer::Translucent as usize]);
         let middle = out.all.len() * size_of::<Vertex>();
-        let mut blob: Vec<u8> = Vec::with_capacity(middle + indices.len() * 4);
+        let mut blob: Vec<u8> = Vec::with_capacity(middle + indices.len() * 4 + out.albedos.len() * LAYER_BYTES);
         blob.extend_from_slice(bytemuck::cast_slice(&out.all));
         out.all = vec![];
         blob.extend_from_slice(bytemuck::cast_slice(&indices));
         drop(indices);
-        Self { id, base, vertices: 0..middle, indices: middle..blob.len(), blob, layers, bounds: out.bounds, water, grass, sectors, copies: Copies::new(&site, instances), fronts: Fronts::new(&out.facades, &site) }
+        let end = blob.len();
+        for image in out.albedos { image.append(&mut blob); }
+        Self { id, base, vertices: 0..middle, indices: middle..end, layers, bounds: out.bounds, water, grass, sectors, copies: Copies::new(&site, instances), fronts: Fronts::new(&out.facades, &site), albedos: end..blob.len(), blob }
     }
 
     pub fn id(&self) -> TileId {
@@ -139,12 +145,14 @@ impl Packed {
 
     /// What it takes on the GPU, and of memory but for a little.
     pub fn bytes(&self) -> u64 {
-        (self.vertices.len() + self.indices.len()) as u64 + self.copies.as_ref().map_or(0, Copies::bytes) + self.fronts.as_ref().map_or(0, Fronts::bytes)
+        (self.vertices.len() + self.indices.len()) as u64 + self.copies.as_ref().map_or(0, Copies::bytes) + self.fronts.as_ref().map_or(0, Fronts::bytes) + self.albedos.len() as u64
     }
 
     /// For [`Self::read`], in another memory of the same program.
     pub fn write(&self, out: &mut Vec<u8>) {
-        put(out, &[u32::from(self.id.z), self.id.x, self.id.y, u32::from(self.copies.is_some()) | u32::from(self.fronts.is_some()) << 1, self.vertices.len() as u32, self.indices.len() as u32]);
+        let more = u32::from(self.copies.is_some()) | u32::from(self.fronts.is_some()) << 1
+            | ((self.albedos.len() / LAYER_BYTES) as u32) << 2;
+        put(out, &[u32::from(self.id.z), self.id.x, self.id.y, more, self.vertices.len() as u32, self.indices.len() as u32]);
         put(out, &self.layers.0);
         put(out, &[self.base]);
         put(out, &self.bounds);
@@ -154,9 +162,10 @@ impl Packed {
         if let Some(copies) = &self.copies { copies.write(out); }
         if let Some(fronts) = &self.fronts { fronts.write(out); }
         // Growing by itself would double tens of megabytes.
-        out.reserve_exact(self.vertices.len() + self.indices.len());
+        out.reserve_exact(self.vertices.len() + self.indices.len() + self.albedos.len());
         out.extend_from_slice(&self.blob[self.vertices.clone()]);
         out.extend_from_slice(&self.blob[self.indices.clone()]);
+        out.extend_from_slice(&self.blob[self.albedos.clone()]);
     }
 
     /// Keeps the bytes, in which it starts at `at` and ends at the end.
@@ -175,9 +184,13 @@ impl Packed {
         let copies = if more & 1 != 0 { Some(Copies::read(&mut rest)?) } else { None };
         let fronts = if more & 2 != 0 { Some(Fronts::read(&mut rest)?) } else { None };
         let start = blob.len() - rest.len();
-        let middle = start + vertices as usize;
-        (rest.len() == vertices as usize + indices as usize).then_some(())?;
-        Some(Self { id: TileId::new(u8::try_from(z).ok()?, x, y)?, base, vertices: start..middle, indices: middle..blob.len(), blob, layers, bounds, water, grass, sectors, copies, fronts })
+        let middle = start.checked_add(vertices as usize)?;
+        let end = middle.checked_add(indices as usize)?;
+        let size = blob.len().checked_sub(end)?;
+        let count = (more >> 2) as usize;
+        if count > MAX_ALBEDOS || size != count * LAYER_BYTES { return None; }
+        let albedos = end..blob.len();
+        Some(Self { id: TileId::new(u8::try_from(z).ok()?, x, y)?, base, vertices: start..middle, indices: middle..end, blob, layers, bounds, water, grass, sectors, copies, fronts, albedos })
     }
 }
 
@@ -187,6 +200,8 @@ struct Vertices {
     all: Vec<Vertex>,
     bounds: [[i32; 3]; 2],
     facades: Vec<Facade>,
+    albedos: Vec<Ready>,
+    budget: usize,
 }
 
 /// A vertex to send: which of the mesh, its sixteenth and millimetres down.
@@ -249,8 +264,21 @@ impl Vertices {
         let normals = normals(mesh, metres, !built(material) && !matches!(material, Material::Facade | Material::Kerb));
         let first = self.facades.len() as u32;
         let (mut fronts, of) = if material == Material::Facade { facades(mesh) } else { Default::default() };
+        // Each mesh numbers its own layers. The GPU shares one array across the tile.
+        let mut layers = [None; MAX_ALBEDOS];
         let mut colours: Vec<u32> = mesh.runs.iter().flat_map(|r| {
-            let finish = if built(material) || material == Material::Paving { r.finish() as u32 }
+            let finish = if material == Material::Wall && r.finish() == Finish::Albedo {
+                r.albedo.as_ref().filter(|a| a.wrap < 9).and_then(|a| {
+                    let slot = layers.get_mut(a.layer as usize)?;
+                    if !a.image.is_empty() && self.albedos.len() < MAX_ALBEDOS {
+                        self.budget = self.budget.checked_sub(a.image.len())?;
+                        let image = Ready::albedo(&a.image)?;
+                        *slot = Some(self.albedos.len() as u32);
+                        self.albedos.push(image);
+                    }
+                    Some(128 + (*slot)? * 9 + a.wrap)
+                }).unwrap_or(0)
+            } else if built(material) || material == Material::Paving { r.finish() as u32 }
                 else if material == Material::Water && r.rgb != 0 && r.pool_lanes <= 20 { r.pool_lanes }
                 else { 0 };
             std::iter::repeat_n((r.rgb & 0xff_ffff) | (finish << 24), r.vertices as usize)
@@ -293,6 +321,10 @@ impl Vertices {
                     let ink = v.uv[1] as u32;
                     let across = v.uv[0].clamp(-32768, 32767) + 32768;
                     (rgb | (ink >> 16) << 24, (ink & 0xffff) | (across as u32) << 16)
+                }
+                Material::Wall if rgb >> 24 >= 128 => {
+                    let [u, v] = v.uv.map(|q| (q.clamp(-32768, 32767) + 32768) as u32);
+                    (rgb, u | (v << 16))
                 }
                 Material::Wall if rgb >> 24 == Finish::Showcase as u32 => {
                     let [u, v] = v.uv.map(|q| q.clamp(0, 65535) as u32);
@@ -816,6 +848,35 @@ mod tests {
             assert_eq!(vertices.len(), 3);
             assert!(vertices.iter().all(|v| v[2] >> 29 == 1 && v[3] == (byte << 24 | 0x123456)));
             assert_eq!(vertices[0][4], (32768 << 16) | (32768 - 256));
+        }
+    }
+
+    #[test]
+    fn landmark_maps_cross_the_worker_boundary_and_bad_images_keep_the_tint() {
+        use map_format::proto::{Albedo, Finish};
+        let mut png = vec![];
+        {
+            let mut encoder = png::Encoder::new(&mut png, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.write_header().unwrap().write_image_data(&[47, 90, 180]).unwrap();
+        }
+        for (image, valid) in [(png, true), (vec![1,2,3], false)] {
+            let mesh = Triangles {
+                vertices: vec![vertex(0, 0, 0, [-256, 1024]), vertex(500, 0, 0, [1024, 0]), vertex(0, 0, 9000, [0, 0])],
+                indices: vec![0, 1, 2],
+                runs: vec![Run {
+                    vertices: 3, rgb: 0x123456, finish: Finish::Albedo as i32,
+                    albedo: Some(Albedo { layer: 0, image, wrap: 7 }), ..Default::default()
+                }],
+            };
+            let mut wire = vec![];
+            Packed::new(TILE, 0, vec![(Material::Wall, mesh)], &[]).write(&mut wire);
+            let p = Packed::read(wire, 0).unwrap();
+            assert_eq!(p.albedos.len(), usize::from(valid) * LAYER_BYTES);
+            if valid { assert_eq!(&p.blob[p.albedos.clone()][..4], &[47, 90, 180, 255]); }
+            let vertices: Vec<Vertex> = bytemuck::pod_collect_to_vec(&p.blob[p.vertices]);
+            assert_eq!(vertices[0][3], if valid { 0x87123456 } else { 0x123456 });
+            if valid { assert_eq!(vertices[0][4], (33792 << 16) | 32512); }
         }
     }
 

@@ -1121,15 +1121,16 @@ fn site_layout(s: &ResolvedSite, landmarks: &Path) -> Result<String, String> {
 pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, String> {
     let path = folder.join(file);
     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let shape = glb::read(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
+    use base64::prelude::*;
+    let (shape, maps) = glb::read_for_viewer(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
     let (sin, cos) = heading.to_radians().sin_cos();
 
     // Grouped by `usemtl` to keep the file compact, what only shows from close by last.
     // Triangles that share corners stay together, or a smooth surface would get edges.
-    type Patches = Vec<Vec<[[f64; 3]; 3]>>;
-    let mut groups: BTreeMap<(bool, String), Patches> = BTreeMap::new();
+    type Patches = Vec<Vec<([[f64; 3]; 3], Option<[[f32; 2]; 3]>)>>;
+    let mut groups: BTreeMap<(bool, String, Option<usize>), Patches> = BTreeMap::new();
     let all_detail = shape.paints.iter().all(|p| p.detail);
-    for (tri, paint) in shape.triangles.iter().zip(&shape.paints) {
+    for ((tri, paint), face) in shape.triangles.iter().zip(&shape.paints).zip(&maps.faces) {
         let mat_name = shape.material_names.get(paint.material).map_or("plaster", String::as_str);
         let enu = tri.map(|[x, y, z]| [x * cos - z * sin, -x * sin - z * cos, y]);
         // Skip degenerate triangles that collapse after f32 rounding
@@ -1146,7 +1147,13 @@ pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, Str
         let finish =
             if mat_name == "paving.deck" && nz > nx.hypot(ny) { "paving" } else { map_material_to_finish(mat_name) };
         let mtl = format!("{}_{}", finish, linear_rgb_to_srgb_hex(paint.color));
-        let patches = groups.entry((paint.detail && !all_detail, mtl)).or_default();
+        // Paving and water have geometry semantics beyond their colour.
+        let face = face.as_ref().filter(|f| {
+            !matches!(finish, "water" | "paving" | "cascade")
+                && f.uv.iter().flatten().all(|v| (-32.0..=32767.0 / 1024.).contains(v))
+        });
+        let patches = groups.entry((paint.detail && !all_detail, mtl, face.map(|f| f.image))).or_default();
+        let enu = (enu, face.map(|f| f.uv));
         match patches.last_mut().filter(|_| paint.joined) {
             Some(patch) => patch.push(enu),
             None => patches.push(vec![enu]),
@@ -1156,12 +1163,26 @@ pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, Str
     let mut known: BTreeMap<[i64; 3], usize> = BTreeMap::new();
     let (mut places, mut faces) = (String::new(), String::new());
     let mut close = false;
-    for ((detail, mtl), patches) in groups {
+    // Inline records keep the cache digest self-contained. Never emit a path from the GLB.
+    for image in &maps.images {
+        let [s, t] = image.wrap.map(|v| match v {
+            33071 => 1,
+            33648 => 2,
+            _ => 0,
+        });
+        let _ = writeln!(places, "albedo {} {}", s + 3 * t, BASE64_STANDARD.encode(&image.bytes));
+    }
+    let mut coords = BTreeMap::new();
+    for ((detail, mtl, image), patches) in groups {
         if detail && !close {
             faces.push_str("g detail\n");
             close = true;
         }
-        let _ = writeln!(faces, "usemtl {mtl}");
+        if let Some(i) = image {
+            let _ = writeln!(faces, "usemtl {mtl} {i}");
+        } else {
+            let _ = writeln!(faces, "usemtl {mtl}");
+        }
         let mut smooth = false;
         for patch in patches {
             // Each statement starts a new patch.
@@ -1169,7 +1190,7 @@ pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, Str
                 smooth = patch.len() > 1;
                 faces.push_str(if smooth { "s 1\n" } else { "s off\n" });
             }
-            for tri in patch {
+            for (tri, uv) in patch {
                 let [a, b, c] = tri.map(|p| {
                     let next = known.len() + 1;
                     *known.entry(p.map(|v| (v * 10_000.0).round() as i64)).or_insert_with(|| {
@@ -1178,7 +1199,19 @@ pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, Str
                     })
                 });
                 if a != b && b != c && a != c {
-                    let _ = writeln!(faces, "f {a} {b} {c}");
+                    if let Some(uv) = uv {
+                        let [u, v, w] = uv.map(|pair| {
+                            let next = coords.len() + 1;
+                            let [x, y] = pair.map(|v| (v * 1024.).round() as i32);
+                            *coords.entry([x, y]).or_insert_with(|| {
+                                let _ = writeln!(places, "vt {} {}", x as f64 / 1024., y as f64 / 1024.);
+                                next
+                            })
+                        });
+                        let _ = writeln!(faces, "f {a}/{u} {b}/{v} {c}/{w}");
+                    } else {
+                        let _ = writeln!(faces, "f {a} {b} {c}");
+                    }
                 }
             }
         }

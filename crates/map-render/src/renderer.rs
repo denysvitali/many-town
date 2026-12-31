@@ -125,6 +125,7 @@ struct GpuTile {
     grass: Vec<Plot>,
     copies: Option<Copies>,
     fronts: Option<GpuFronts>,
+    albedos: Option<BindGroup>,
     bytes: u64,
     #[cfg(feature = "inspector")]
     edges: (Buffer, u32),
@@ -258,6 +259,7 @@ pub struct MapRenderer {
     passes: [Pass; CONTACT_PASS + 1],
     slots: Buffer,
     slot_group: BindGroup,
+    no_albedos: BindGroup,
     models: (Buffer, Buffer, Vec<[Part; LODS]>),
     copies: Buffer,
     // Keep the CPU staging allocations between frames.
@@ -315,6 +317,13 @@ fn slots(device: &Device, layout: &BindGroupLayout, count: u64) -> (Buffer, Bind
 /// WebGL has sixteen texture units for the *whole* pipeline, including
 /// vertex lookups and unused bindings. Tile surfaces and instanced models
 /// never need each other's materials. They share slots 3 and 4.
+fn albedo_group(device: &Device, pipelines: &Pipelines, view: &TextureView) -> BindGroup {
+    device.create_bind_group(&BindGroupDescriptor {
+        label: Some("landmarks"), layout: &pipelines.albedos,
+        entries: &[BindGroupEntry { binding: 0, resource: BindingResource::TextureView(view) }],
+    })
+}
+
 fn frame_groups(device: &Device, layout: &BindGroupLayout, uniform: &Buffer, textures: &Textures, [tiled, clamped]: &[Sampler; 2], [lamps, seen]: [&TextureView; 2]) -> (BindGroup, BindGroup) {
     let [noise, leaf, bark, grain, room, turf, sky, relief, shops] = textures.views.as_slice() else { unreachable!() };
     let bind = |label, a, b| {
@@ -541,6 +550,8 @@ impl MapRenderer {
     fn create(device: &Device, queue: &Queue, format: TextureFormat, samples: u32, depth: Depth, hosted: bool, pictures: impl Iterator<Item = Ready>) -> Self {
         let pipelines = Pipelines::new(device, format, samples, depth, hosted);
         let textures = Textures::new(device, queue, pictures);
+        // An existing array satisfies the binding on tiles without any mapped walls.
+        let no_albedos = albedo_group(device, &pipelines, &textures.views[0]);
         let tiled = device.create_sampler(&SamplerDescriptor {
             label: Some("tiled"),
             address_mode_u: AddressMode::Repeat, address_mode_v: AddressMode::Repeat,
@@ -592,7 +603,7 @@ impl MapRenderer {
             wireframe: false,
             #[cfg(feature = "inspector")]
             lines: (vec![], filled(device, queue, "lines", &[0; 32], BufferUsages::VERTEX)),
-            device: device.clone(), queue: queue.clone(), format, samples, depth, host: None, quality, light: Light::DAY, lit: Vec3::ZERO, pipelines, tiles: HashMap::new(), coming: None, passes, slots, slot_group,
+            device: device.clone(), queue: queue.clone(), format, samples, depth, host: None, quality, light: Light::DAY, lit: Vec3::ZERO, pipelines, tiles: HashMap::new(), coming: None, passes, slots, slot_group, no_albedos,
             staging: Default::default(), lists: Lists::default(), cascades: [None; CASCADES + 1], stale: true, drawn: vec![], anchor: None, stats: Cell::default(), settled: false, exposure: (1., None),
         }
     }
@@ -713,13 +724,17 @@ impl MapRenderer {
             (filled(&self.device, &self.queue, "tile edges", bytemuck::cast_slice(&edges), BufferUsages::INDEX), edges.len() as u32 * 2)
         };
         let fronts = tile.fronts.as_ref().map(|f| GpuFronts::new(&self.device, &self.queue, &self.pipelines.designs, f, Site::new(tile.id, tile.base).pose, tile.id.z == map_format::LEVELS[map_format::LEVELS.len() - 1]));
+        let albedos = (!tile.albedos.is_empty()).then(|| {
+            let view = crate::texture::albedos(&self.device, &self.queue, &tile.blob[tile.albedos.clone()]);
+            albedo_group(&self.device, &self.pipelines, &view)
+        });
         let bytes = tile.bytes();
         let old = self.tiles.insert(tile.id, GpuTile {
             vertices, indices, layers: tile.layers, base: tile.base,
             pose: crate::batch::Site::new(tile.id, tile.base).pose,
             sectors: tile.sectors.clone(),
             hull: GpuTile::hull(tile.id, tile.base, if tile.vertices.is_empty() { [[0; 3]; 2] } else { tile.bounds }),
-            water: tile.water.clone(), grass: tile.grass.clone(), copies: tile.copies.clone(), fronts, bytes,
+            water: tile.water.clone(), grass: tile.grass.clone(), copies: tile.copies.clone(), fronts, albedos, bytes,
             #[cfg(feature = "inspector")]
             edges,
         });
@@ -1209,6 +1224,7 @@ impl MapRenderer {
                 let Some(tile) = self.tiles.get(id) else { continue };
                 let range = tile.layers.range(layer);
                 if range.is_empty() { continue; }
+                if layer == Layer::Built { pass.set_bind_group(3, tile.albedos.as_ref().unwrap_or(&self.no_albedos), &[]); }
                 if let (Layer::Facade, Some(f)) = (layer, &tile.fronts) { pass.set_bind_group(3, &f.designs, &[]); }
                 pass.set_bind_group(2, &self.slot_group, &[*slot]);
                 pass.set_vertex_buffer(0, tile.vertices.slice(..));

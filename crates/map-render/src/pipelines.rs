@@ -14,6 +14,7 @@ pub struct Pipelines {
     pub bounce: RenderPipeline,
     pub tile: BindGroupLayout,
     pub designs: BindGroupLayout,
+    pub albedos: BindGroupLayout,
     pub sky: RenderPipeline,
     pub glow: RenderPipeline,
     pub reflected_lens: RenderPipeline,
@@ -218,6 +219,8 @@ impl Pipelines {
         // wgpu's WebGL backend assigns each texture a unit, even in the
         // vertex stage. Check the largest layout also on desktop and in CI.
         debug_assert!(entries.iter().chain(&light).chain(&faces).filter(|e| matches!(e.1, BindingType::Texture { .. })).count() <= 16);
+        // Solids have the same one spare texture unit as facades.
+        let albedos = layout(device, "landmarks", &entries[2..3]);
         let designs = layout(device, "designs", &faces);
         let tile = layout(device, "tile", &[(ShaderStages::VERTEX_FRAGMENT, uniform(true))]);
         let module = |name| compile(device, name, hosted);
@@ -233,6 +236,7 @@ impl Pipelines {
         let filter_layout = groups("filter", &[Some(&frame), None, Some(&sources)]);
         let model_layout = groups("model", &[Some(&frame), Some(&shadow)]);
         let tile_layout = groups("tile", &[Some(&frame), Some(&shadow), Some(&tile)]);
+        let built_layout = groups("built", &[Some(&frame), Some(&shadow), Some(&tile), Some(&albedos)]);
         let facade_layout = groups("facade", &[Some(&frame), Some(&shadow), Some(&tile), Some(&designs)]);
         let model_shadow = groups("model shadow", &[Some(&frame)]);
         let tile_shadow = groups("tile shadow", &[Some(&frame), None, Some(&tile)]);
@@ -291,7 +295,7 @@ impl Pipelines {
             sky: make(Look { label: "sky", layout: &model_layout, module: &sky_module, entries: ["vs_sky", "fs_sky"], buffers: &[], cover: false }),
             facade: make(Look { label: "facade", layout: &facade_layout, module: &facade_module, entries: ["vs_facade", "fs_facade"], buffers: &tiles, cover: false }),
             trim: make(Look { label: "trim", layout: &tile_layout, module: &trim_module, entries: ["vs_trim", "fs_trim"], buffers: &slabs, cover: false }),
-            built: make(Look { label: "built", layout: &tile_layout, module: &tile_module, entries: ["vs_tile", "fs_built"], buffers: &tiles, cover: false }),
+            built: make(Look { label: "built", layout: &built_layout, module: &tile_module, entries: ["vs_tile", "fs_built"], buffers: &tiles, cover: false }),
             land: make(Look { label: "land", layout: &tile_layout, module: &tile_module, entries: ["vs_land", "fs_land"], buffers: &tiles, cover: false }),
             water: make(Look { label: "water", layout: &tile_layout, module: &tile_module, entries: ["vs_tile", "fs_water"], buffers: &tiles, cover: false }),
             ground: make(Look { label: "ground", layout: &tile_layout, module: &tile_module, entries: ["vs_tile", "fs_ground"], buffers: &tiles, cover: false }),
@@ -323,7 +327,7 @@ impl Pipelines {
             shadow,
             sun,
             tile,
-            designs,
+            designs, albedos,
         }
     }
 }

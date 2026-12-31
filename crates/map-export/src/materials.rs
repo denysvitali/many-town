@@ -77,6 +77,7 @@ pub fn finish_slug(finish: Finish) -> &'static str {
         Finish::Ribbed => "ribbed",
         Finish::ExposedAggregate => "exposed-aggregate",
         Finish::Setts => "setts",
+        Finish::Albedo => "albedo",
     }
 }
 
@@ -112,7 +113,7 @@ pub fn spec(material: Material, finish: Finish) -> MaterialSpec {
     let (mut color, mut alpha, mut roughness, mut metallic, mut double_sided) = base;
     let mut emissive = [0.0; 3];
     match finish {
-        Finish::Unspecified => {}
+        Finish::Unspecified | Finish::Albedo => {}
         Finish::Ashlar => {
             color = [0.47, 0.42, 0.35];
             roughness = 0.86;

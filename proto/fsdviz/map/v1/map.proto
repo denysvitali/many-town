@@ -158,6 +158,16 @@ message Run {
   Finish finish = 9;
   // Tinted water only. Zero for a surface without lane markings.
   uint32 pool_lanes = 10;
+  // Optional wall colour map. UVs in 1/1024 periods from top left.
+  Albedo albedo = 11;
+}
+
+message Albedo {
+  // Zero-based within this mesh. Only the first use carries the JPEG/PNG.
+  uint32 layer = 1;
+  bytes image = 2;
+  // S + 3*T, where repeat = 0, clamp = 1, mirrored repeat = 2.
+  uint32 wrap = 3;
 }
 
 enum Finish {
@@ -192,6 +202,7 @@ enum Finish {
   // Paving in a street's local frame. U and V in 1/128 m.
   FINISH_EXPOSED_AGGREGATE = 20;
   FINISH_SETTS = 21;
+  FINISH_ALBEDO = 22; // Wall coloured by Run.albedo and rgb.
 }
 
 enum GroundFloor {

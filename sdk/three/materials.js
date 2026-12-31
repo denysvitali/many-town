@@ -65,6 +65,7 @@ export const FINISHES = {
   ribbed: { roughness: 0.42, metalness: 0.80 },
   "exposed-aggregate": { roughness: 0.82 },
   setts: { roughness: 0.80 },
+  albedo: {}, // Keep the authored tint.
 };
 
 /** Lighting presets matching Light::DAY, Light::SUNSET and Light::NIGHT in crates/map-render/src/light.rs. */

@@ -311,8 +311,13 @@ impl Landmarks {
     }
 
     pub fn draw(&self, meshes: &mut Meshes, local: &Local, surface: &Surface) {
-        for l in &self.0 {
-            if !local.owns(l.centre) && !l.site.groups().iter().any(|g| g.surface != 0) { continue; }
+        let mut sites: Vec<_> = self.0.iter().filter(|l| local.owns(l.centre) || l.site.groups().iter().any(|g| g.surface != 0)).collect();
+        // Spend a crowded tile's limited layers on the most extensively
+        // mapped models first. Keep catalogue order for ties and overviews.
+        if local.tile.z == map_format::LEVELS[2] {
+            sites.sort_by_cached_key(|l| std::cmp::Reverse(l.geometry.mapped_faces()));
+        }
+        for l in sites {
             let foot = l.foot(surface);
             let height = match l.building.anchor {
                 Some(Anchor::GroundHeight(h)) => Some(h),
@@ -426,7 +431,7 @@ impl Model<'_> {
             let p = points[i];
             let uv = match (material, self.height) {
                 (Material::Metal, _) if matches!(finish, proto::Finish::Tread | proto::Finish::Ribbed) => [p.x, p.y].map(|a| (a * 256.).round() as i32),
-                (Material::Wall, _) if finish == proto::Finish::Showcase => texture[i],
+                (Material::Wall, _) if matches!(finish, proto::Finish::Showcase | proto::Finish::Albedo) => texture[i],
                 (Material::Wall, _) if finish == proto::Finish::Riprap => [(p.z * 100.).round() as i32, 1],
                 (Material::Wall, Some(h)) => [(p.z * 100.).round() as i32, (h * 100.).round() as i32],
                 _ => [0; 2],
@@ -759,6 +764,30 @@ mod tests {
         let p = &props[0];
         assert_eq!(p.model, proto::Model::TreeBroadleaf);
         assert_eq!((p.at, p.height, p.width, p.foot), (P::new(3., 2.), 10.5, 6., Some(401.)));
+    }
+
+    #[test]
+    fn a_landmark_shares_one_image_across_tints_only_at_street_level() {
+        let text = "albedo 3 AQID\nv 0 0 0\nv 1 0 0\nv 1 0 1\nvt -1 2\nvt 1 0\nvt 0 0\nusemtl marble_abcdef 0\nf 1/1 2/2 3/3\nusemtl marble_fedcba 0\nf 1/1 2/2 3/3";
+        let geometry = obj::Geometry::read(text).unwrap();
+        assert!(obj::Geometry::read(&text.replace("abcdef 0", "abcdef 1")).is_err());
+        let tile = TileId::containing(0., 0., UNIT);
+        let bounds = Frame::new(tile).bounds(tile);
+        let local = Local { tile, bounds, rim: bounds, base: 0., grain: [1.; 2] };
+        let draw = |part| {
+            let mut meshes = Meshes::new();
+            geometry.draw(&mut Model {
+                meshes: &mut meshes, local: &local, part, centre: P::ZERO, along: P::X, foot: 0., height: Some(3.),
+            });
+            meshes.remove(&(Material::Wall as i32)).unwrap().finish()
+        };
+        let wall = draw(0).encode(Material::Wall).decode().unwrap();
+        assert_eq!(wall.vertices[0].uv, [-1024, 2048]);
+        let maps: Vec<_> = wall.runs.iter().map(|r| r.albedo.as_ref().unwrap()).collect();
+        assert_eq!(maps[0].image, [1,2,3]);
+        assert!(maps[1].image.is_empty());
+        assert!(maps.iter().all(|a| a.layer == 0 && a.wrap == 3));
+        assert!(draw(1).runs.iter().all(|r| r.albedo.is_none() && r.finish() == proto::Finish::Marble));
     }
 
     #[test]

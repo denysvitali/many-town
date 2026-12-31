@@ -1,0 +1,31 @@
+name: Seed OSM release
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/osm-seed.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency: osm-publish
+jobs:
+  seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Import the checked plan from main at 23270c6
+        run: |
+          set -euo pipefail
+          gh run download 52980798024 -p 'osm-*' -D previous-run
+          mkdir inputs
+          mv previous-run/osm-inputs/*.json previous-run/osm-[0-5]/*.osm.pbf inputs/
+          if ! gh release view osm >/dev/null; then
+            gh release create osm --prerelease --title "OpenStreetMap inputs" --notes \
+              '© OpenStreetMap contributors, [ODbL 1.0](https://www.openstreetmap.org/copyright). Extracts and index from [Geofabrik](https://download.geofabrik.de/). The newest generation manifest lists the current checksums. See docs/maps.md.'
+          fi
+          node scripts/osm-release.mjs publish

@@ -30,6 +30,71 @@
         "id": "letzigraben",
         "name": "Fountain at the Letzigraben",
         "link": "#47.3799000,8.5014700,413.5,326,-6"
+      },
+      {
+        "id": "eth",
+        "name": "ETH Zürich Hauptgebäude",
+        "link": "#47.375605,8.546115,540,57,-26"
+      },
+      {
+        "id": "polybahn",
+        "name": "Polybahn",
+        "link": "#47.376671,8.545684,450,72,-9"
+      },
+      {
+        "id": "usz",
+        "name": "Universitätsspital Zürich",
+        "link": "#47.37545,8.54912,616,32,-34"
+      },
+      {
+        "id": "eth-dome",
+        "name": "The ETH dome",
+        "link": "#47.376142,8.548545,503.8,312,-22"
+      },
+      {
+        "id": "urania",
+        "name": "Urania-Sternwarte",
+        "link": "#47.374585,8.539769,452,217,-10"
+      },
+      {
+        "id": "swissmill",
+        "name": "Swissmill Tower",
+        "link": "#47.39078,8.52853,481,221,-9"
+      },
+      {
+        "id": "viadukt",
+        "name": "Im Viadukt",
+        "link": "#47.386775,8.524115,407,295,8"
+      },
+      {
+        "id": "freitag",
+        "name": "Freitag Tower",
+        "link": "#47.385346,8.51914,423,34,-4"
+      },
+      {
+        "id": "schiffbau",
+        "name": "Schiffbau",
+        "link": "#47.38858,8.51962,416,296,-5"
+      },
+      {
+        "id": "puls",
+        "name": "Puls 5",
+        "link": "#47.39195,8.51726,522,158,-35"
+      },
+      {
+        "id": "fifty-one",
+        "name": "Swisscom Fifty-One",
+        "link": "#47.387939,8.514989,420,359,-6"
+      },
+      {
+        "id": "mobimo",
+        "name": "Renaissance Zürich Tower Hotel",
+        "link": "#47.38749,8.51553,465,310,-12"
+      },
+      {
+        "id": "sheraton",
+        "name": "Sheraton Zürich Hotel",
+        "link": "#47.38994,8.50932,453,41,-7"
       }
     ]
   },

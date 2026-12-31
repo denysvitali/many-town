@@ -1143,11 +1143,8 @@ pub fn glb_to_obj(folder: &Path, file: &str, heading: f64) -> Result<String, Str
         }
         // A single slab can have the same paint on its top, sides and soffit.
         // Only the upward walking surface should enter the height raster.
-        let finish = if mat_name == "paving.deck" && nz > nx.hypot(ny) {
-            "paving"
-        } else {
-            map_material_to_finish(mat_name)
-        };
+        let finish =
+            if mat_name == "paving.deck" && nz > nx.hypot(ny) { "paving" } else { map_material_to_finish(mat_name) };
         let mtl = format!("{}_{}", finish, linear_rgb_to_srgb_hex(paint.color));
         let patches = groups.entry((paint.detail && !all_detail, mtl)).or_default();
         match patches.last_mut().filter(|_| paint.joined) {

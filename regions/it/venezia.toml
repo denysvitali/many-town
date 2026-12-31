@@ -3,7 +3,7 @@ name = "Venezia"
 country = "IT"
 publish = true
 full_coverage = true
-parts = 13
+parts = 4
 start = [45.4340361, 12.33904428, 60.0]
 # All 198 z14 tiles intersecting ISTAT comune 027042 (2026-01-01).
 columns = [

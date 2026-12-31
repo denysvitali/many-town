@@ -125,9 +125,15 @@ export function restore(remote) {
   writeFileSync('previous.json', JSON.stringify(latest.gen.extracts))
 }
 
-export function fetchRegion(remote, region) {
+export function fetchRegion(remote, regions) {
+  const list = Array.isArray(regions) ? regions : [regions]
   const plan = json('world/plan.json')
-  const wanted = plan.regions.find(r => r.id === region.split('@')[0]).osm_urls
+  const wanted = new Set()
+  for (const region of list) {
+    const entry = plan.regions.find(r => r.id === region.split('@')[0])
+    if (!entry) throw Error('Unknown region: ' + region)
+    for (const url of entry.osm_urls) wanted.add(url)
+  }
   const sums = new Map(plan.extracts.map(e => [e.url, e.md5]))
   const dir = '.maps/osm'
   mkdirSync(dir, { recursive: true })
@@ -147,7 +153,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   switch (process.argv[2]) {
     case 'publish': publish(remote, 'inputs', process.env.GITHUB_RUN_ID + '-' + process.env.GITHUB_RUN_ATTEMPT); break
     case 'restore': restore(remote); break
-    case 'fetch': fetchRegion(remote, process.env.REGION); break
+    case 'fetch': fetchRegion(remote, process.env.REGIONS ? JSON.parse(process.env.REGIONS) : process.env.REGION); break
     default: throw Error('Expected publish, restore or fetch')
   }
 }

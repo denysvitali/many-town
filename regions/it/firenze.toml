@@ -3,7 +3,6 @@ name = "Firenze"
 country = "IT"
 publish = true
 full_coverage = true
-parts = 4
 start = [43.77284905, 11.25569695, 60.0]
 # All 52 z14 tiles intersecting ISTAT comune 048017 (2026-01-01).
 columns = [

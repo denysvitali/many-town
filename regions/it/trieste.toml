@@ -3,7 +3,6 @@ name = "Trieste"
 country = "IT"
 publish = true
 full_coverage = true
-parts = 4
 start = [45.6756261, 13.7569915, 60.0]
 # All 56 z14 tiles intersecting ISTAT comune 032006 (2026-01-01).
 columns = [

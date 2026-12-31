@@ -64,8 +64,17 @@ test('verified generations, interrupted uploads and a pinned border job', t => {
   mkdirSync('world')
   writeFileSync('world/plan.json', JSON.stringify({
     extracts: Object.entries(old).map(([url, md5]) => ({ url, md5 })),
-    regions: [{ id: 'border', osm_urls: [a, b] }]
+    regions: [
+      { id: 'border', osm_urls: [a, b] },
+      { id: 'inner', osm_urls: [a] }
+    ]
   }))
+  let downloads = 0
+  const counted = { ...remote, get(name, dir) { downloads++; remote.get(name, dir) } }
+  fetchRegion(counted, ['border@1/3', 'border@2/3', 'inner'])
+  assert.equal(downloads, 2)
+  assert.equal(readFileSync('.maps/osm/a.osm.pbf', 'utf8'), 'one')
+  assert.equal(readFileSync('.maps/osm/b.osm.pbf', 'utf8'), 'fixed')
   fetchRegion(remote, 'border@2/3')
   assert.equal(readFileSync('.maps/osm/a.osm.pbf', 'utf8'), 'one')
   assert.equal(readFileSync('.maps/osm/b.osm.pbf', 'utf8'), 'fixed')

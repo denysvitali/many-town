@@ -3,7 +3,7 @@ name = "Roma"
 country = "IT"
 publish = true
 full_coverage = true
-parts = 31
+parts = 8
 start = [41.8901986, 12.4923196, 60.0]
 # All 484 z14 tiles intersecting ISTAT comune 058091 (2026-01-01).
 columns = [

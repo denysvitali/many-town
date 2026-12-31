@@ -16,13 +16,27 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-/// Maximum z14 units per CI shard before cutting a region into `REGION@I/N` jobs.
-/// Kept at 16 (matching standing city regions) so sparse thematic maps scale
-/// cleanly and stay well below GitHub Actions' 256-job matrix limit.
-const UNITS_PER_JOB: usize = 16;
+/// Maximum z14 units per part for OSM-only regions (`map-ingest` caps parts at 64).
+const UNITS_PER_JOB_PLAIN: usize = 64;
+
+/// Maximum z14 units per part for regions that also fetch aerial imagery, LiDAR
+/// scans or cantonal surveys.
+const UNITS_PER_JOB_HEAVY: usize = 32;
+
+/// Target weighted units packed into each CI worker batch.
+/// Plain units weigh 1, full-coverage aerial/scan units weigh 4, and bbox
+/// aerial/scan units (where roadless tiles are skipped) weigh 2.
+const TARGET_WORKER_WEIGHT: usize = 320;
 
 /// `map-ingest` caps a single region file at 4096 z14 units.
 const MAX_UNITS_PER_REGION: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedWorker {
+    pub id: String,
+    pub name: String,
+    pub jobs: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedRegion {
@@ -43,6 +57,7 @@ pub struct PlannedRegion {
 pub struct WorldPlan {
     pub regions: Vec<PlannedRegion>,
     pub jobs: Vec<String>,
+    pub workers: Vec<PlannedWorker>,
     pub extracts: Vec<(String, String)>,
     pub landmarks: usize,
     pub overlays: usize,
@@ -52,6 +67,11 @@ impl WorldPlan {
     pub fn to_json(&self) -> Value {
         json!({
             "jobs": self.jobs,
+            "workers": self.workers.iter().map(|w| json!({
+                "id": w.id,
+                "name": w.name,
+                "jobs": w.jobs,
+            })).collect::<Vec<_>>(),
             "landmarks": self.landmarks,
             "overlays": self.overlays,
             "extracts": self.extracts.iter().map(|(url, md5)| json!({ "url": url, "md5": md5 })).collect::<Vec<_>>(),
@@ -158,6 +178,7 @@ pub fn plan_world(
 
     let mut planned_regions = Vec::new();
     let mut jobs = Vec::new();
+    let mut weighted_jobs: Vec<(Vec<String>, String, usize)> = Vec::new();
     let mut unique_extracts: BTreeMap<String, String> = BTreeMap::new();
     let mut total_landmarks = 0usize;
     let mut total_overlays = 0usize;
@@ -431,12 +452,27 @@ pub fn plan_world(
         }
         fs::write(&region_path, region_toml).map_err(|e| format!("{}: {e}", region_path.display()))?;
 
-        let parts = cluster.standing.map_or(cluster.unit_count.div_ceil(UNITS_PER_JOB).max(1), |s| s.parts);
+        let heavy = cluster.standing.map_or(cluster.country == "CH", Standing::heavy);
+        let full_coverage = cluster.standing.is_none_or(Standing::full_coverage);
+        let parts = cluster.standing.map_or_else(|| auto_parts(cluster.unit_count, heavy), |s| s.parts);
+        let unit_weight = if !heavy {
+            1
+        } else if full_coverage {
+            4
+        } else {
+            2
+        };
+        let part_weight = (cluster.unit_count.div_ceil(parts) * unit_weight).max(1);
+        let mut extract_key = cluster.pbf_urls.clone();
+        extract_key.sort();
         if parts == 1 {
             jobs.push(cluster.id.clone());
+            weighted_jobs.push((extract_key, cluster.id.clone(), part_weight));
         } else {
             for i in 1..=parts {
-                jobs.push(format!("{}@{i}/{parts}", cluster.id));
+                let job = format!("{}@{i}/{parts}", cluster.id);
+                jobs.push(job.clone());
+                weighted_jobs.push((extract_key.clone(), job, part_weight));
             }
         }
 
@@ -457,9 +493,11 @@ pub fn plan_world(
 
     fs::write(landmarks_dir.join("catalog.textproto"), catalog).map_err(|e| format!("catalog.textproto: {e}"))?;
 
+    let workers = pack_workers(&weighted_jobs);
     let plan = WorldPlan {
         regions: planned_regions,
         jobs,
+        workers,
         extracts: unique_extracts.into_iter().collect(),
         landmarks: total_landmarks,
         overlays: total_overlays,
@@ -486,6 +524,118 @@ pub fn needed_extracts(
     let urls: BTreeSet<String> =
         build_clusters(&blended.features, &extracts, standing)?.into_iter().flat_map(|c| c.pbf_urls).collect();
     Ok(urls.into_iter().collect())
+}
+
+fn auto_parts(units: usize, heavy: bool) -> usize {
+    let per_job = if heavy { UNITS_PER_JOB_HEAVY } else { UNITS_PER_JOB_PLAIN };
+    units.div_ceil(per_job).max(1)
+}
+
+/// Packs planned region parts into balanced CI worker batches, keeping parts
+/// that share the same OSM extracts together and coalescing tiny stragglers.
+fn pack_workers(weighted_jobs: &[(Vec<String>, String, usize)]) -> Vec<PlannedWorker> {
+    let mut by_extract: BTreeMap<&[String], Vec<(String, usize)>> = BTreeMap::new();
+    for (urls, job, weight) in weighted_jobs {
+        by_extract.entry(urls.as_slice()).or_default().push((job.clone(), *weight));
+    }
+
+    let mut raw: Vec<(Vec<String>, usize)> = Vec::new();
+    for items in by_extract.into_values() {
+        let total: usize = items.iter().map(|(_, w)| *w).sum();
+        let count = total.div_ceil(TARGET_WORKER_WEIGHT).max(1).min(items.len());
+        let mut idx = 0;
+        let mut remaining = total;
+        for slot in 0..count {
+            let left = count - slot;
+            if left == 1 {
+                let jobs = items[idx..].iter().map(|(j, _)| j.clone()).collect();
+                raw.push((jobs, remaining));
+                break;
+            }
+            let max_take = items.len() - idx - (left - 1);
+            let target = remaining.div_ceil(left);
+            let mut sum = 0;
+            let mut take = 0;
+            while take < max_take {
+                let w = items[idx + take].1;
+                if take > 0 && sum + w > target && (sum + w - target) > target.saturating_sub(sum) {
+                    break;
+                }
+                sum += w;
+                take += 1;
+                if sum >= target {
+                    break;
+                }
+            }
+            let jobs = items[idx..idx + take].iter().map(|(j, _)| j.clone()).collect();
+            raw.push((jobs, sum));
+            idx += take;
+            remaining -= sum;
+        }
+    }
+
+    // Coalesce small extract groups so tiny single-region extracts don't each
+    // spin up a dedicated runner, without adding extra PBF downloads to already
+    // well-filled workers.
+    let small = TARGET_WORKER_WEIGHT / 2;
+    let mut packed: Vec<(Vec<String>, usize)> = Vec::new();
+    for (jobs, weight) in raw {
+        if weight <= small {
+            if let Some(slot) = packed.iter_mut().find(|(_, bw)| *bw <= small && *bw + weight <= TARGET_WORKER_WEIGHT) {
+                slot.0.extend(jobs);
+                slot.1 += weight;
+                continue;
+            }
+        }
+        packed.push((jobs, weight));
+    }
+
+    let width = if packed.len() >= 100 { 3 } else { 2 };
+    packed
+        .into_iter()
+        .enumerate()
+        .map(|(i, (jobs, _))| PlannedWorker {
+            id: format!("worker-{:0width$}", i + 1),
+            name: worker_label(&jobs),
+            jobs,
+        })
+        .collect()
+}
+
+fn worker_label(jobs: &[String]) -> String {
+    let mut regions: Vec<&str> = Vec::new();
+    for job in jobs {
+        let region = job.split('@').next().unwrap_or(job.as_str());
+        if !regions.contains(&region) {
+            regions.push(region);
+        }
+    }
+    match regions.as_slice() {
+        [] => "empty".into(),
+        [only] => {
+            let parts: Vec<(usize, usize)> = jobs
+                .iter()
+                .filter_map(|j| j.split_once('@')?.1.split_once('/'))
+                .filter_map(|(i, n)| Some((i.parse().ok()?, n.parse().ok()?)))
+                .collect();
+            if parts.len() == jobs.len() && !parts.is_empty() {
+                let total = parts[0].1;
+                let first = parts[0].0;
+                let last = parts[parts.len() - 1].0;
+                if first == 1 && last == total && parts.len() == total {
+                    (*only).to_owned()
+                } else if first == last {
+                    format!("{only} {first}/{total}")
+                } else {
+                    format!("{only} {first}-{last}/{total}")
+                }
+            } else {
+                (*only).to_owned()
+            }
+        }
+        [a, b] => format!("{a} + {b}"),
+        [first, ..] => format!("{first} + {} more", regions.len() - 1),
+    }
 }
 
 struct Cluster<'a> {
@@ -952,7 +1102,7 @@ fn render_region_toml(
         let _ = writeln!(out, "neighbour = {neighbour:?}");
     }
 
-    let parts = c.unit_count.div_ceil(UNITS_PER_JOB).max(1);
+    let parts = auto_parts(c.unit_count, c.country == "CH");
     if parts > 1 {
         let _ = writeln!(out, "parts = {parts}");
     }
@@ -1000,6 +1150,43 @@ fn surveys_follow_the_canton_in_the_feature_id() {
     assert_eq!(swiss_canton("ch/fr/fribourg/grand-rue-66"), None);
     assert_eq!(swiss_canton("ch/be/bern/tower"), Some("be"));
     assert_eq!(swiss_canton("ch/be/tower"), None);
+}
+
+#[test]
+fn worker_packing_groups_by_extract_balances_and_coalesces_small_groups() {
+    let ch = vec!["https://example/ch.osm.pbf".to_owned()];
+    let it_c = vec!["https://example/centro.osm.pbf".to_owned()];
+    let it_s = vec!["https://example/sud.osm.pbf".to_owned()];
+    let de = vec!["https://example/bw.osm.pbf".to_owned()];
+
+    let mut weighted = vec![
+        (de.clone(), "de-bw".into(), 9),
+        (it_s.clone(), "it-sud@1/2".into(), 60),
+        (it_s.clone(), "it-sud@2/2".into(), 60),
+    ];
+    for i in 1..=8 {
+        weighted.push((it_c.clone(), format!("it-roma@{i}/8"), 61));
+    }
+    for i in 1..=6 {
+        weighted.push((ch.clone(), format!("ch-switzerland@{i}/6"), 120));
+    }
+
+    let workers = pack_workers(&weighted);
+    // Exact partition of all jobs without drops or duplicates.
+    let flat: BTreeSet<String> = workers.iter().flat_map(|w| w.jobs.iter().cloned()).collect();
+    let expected: BTreeSet<String> = weighted.iter().map(|(_, j, _)| j.clone()).collect();
+    assert_eq!(flat, expected);
+    assert_eq!(workers.iter().map(|w| w.jobs.len()).sum::<usize>(), weighted.len());
+
+    // Tiny de-bw (9w) + it-sud (120w) coalesce into one worker, while heavy ch
+    // (720w -> 3 workers) and it-roma (488w -> 2 workers) stay on their own extracts.
+    assert_eq!(workers.len(), 6, "{workers:?}");
+    assert!(workers.iter().any(|w| w.name == "de-bw + it-sud"));
+    assert!(workers.iter().any(|w| w.name == "it-roma 1-4/8"));
+    assert!(workers.iter().any(|w| w.name == "it-roma 5-8/8"));
+    assert!(workers.iter().any(|w| w.name == "ch-switzerland 1-2/6"));
+    // Deterministic across runs.
+    assert_eq!(pack_workers(&weighted), workers);
 }
 
 fn add_subdivided_way(

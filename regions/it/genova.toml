@@ -3,7 +3,7 @@ name = "Genova"
 country = "IT"
 publish = true
 full_coverage = true
-parts = 8
+parts = 2
 start = [44.4045519, 8.9046428, 60.0]
 # All 126 z14 tiles intersecting ISTAT comune 010025 (2026-01-01).
 columns = [

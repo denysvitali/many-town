@@ -1,10 +1,9 @@
 # The whole map, from our regions/ and every package in towns/. See docs/build.md.
 #
-#   plan    discover towns/**/*.toml, fetch and check each package, blend all
-#           packages and plan regions (many-town plan)
-#   build   compile map-builder
-#   osm     verify and publish changed inputs before any region downloads them
-#   region  one job per region (or part of one)
+#   plan    compile many-town (+ map-builder on main), fetch and check each
+#           package, blend all packages and pack regions into worker batches
+#   osm     verify and publish changed inputs before any worker downloads them
+#   region  one batched worker per packed extract group (bounded max-parallel)
 #   publish join them and move the `maps` release
 #
 # Packages are hostile input: plan has a read-only token and no secrets, and
@@ -30,6 +29,7 @@ on:
       - "!crates/map-explorer/**"
       - "!crates/map-render/**"
       - "scripts/maps-release.sh"
+      - "scripts/world-worker.sh"
       - ".github/fetch-towns.sh"
       - ".github/world-sources.sh"
       - "scripts/osm-release.mjs"
@@ -61,9 +61,10 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      workers: ${{ steps.plan.outputs.workers }}
       towns: ${{ steps.plan.outputs.towns }}
       checksums: ${{ steps.plan.outputs.checksums }}
       refreshed: ${{ steps.plan.outputs.complete != 'false' && steps.plan.outputs.refreshed || '0' }}
@@ -74,7 +75,14 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --locked --release -p map-package --bin many-town
+      - name: Build tools
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            cargo build --locked --release -p map-package --bin many-town
+          else
+            cargo build --locked --release -p map-package --bin many-town -p map-builder
+            cp scripts/maps-release.sh target/release/
+          fi
       - name: Read the current OSM generation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -95,18 +103,26 @@ jobs:
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
+            echo "workers=$(jq -c .workers world/plan.json)"
             echo "towns=$(cat towns.json)"
           } | tee -a "$GITHUB_OUTPUT"
           {
             echo "### World plan"
-            jq -r '"\(.regions | length) regions, \(.landmarks) landmarks, \(.overlays) overlays, \(.jobs | length) jobs"' world/plan.json
+            jq -r '"\(.regions | length) regions, \(.landmarks) landmarks, \(.overlays) overlays, \(.jobs | length) parts in \(.workers | length) workers"' world/plan.json
             jq -r '.ambiguous[] | "- ambiguous: \(.key): \(.detail)"' world/blend-report.json
           } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: map-builder
+          path: |
+            target/release/map-builder
+            target/release/maps-release.sh
+          retention-days: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: world
           path: world
-          compression-level: 1
           retention-days: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
@@ -136,35 +152,21 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: node scripts/osm-release.mjs publish
 
-  build:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - *checkout
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --locked --release -p map-builder
-      - run: cp scripts/maps-release.sh target/release/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: map-builder
-          path: |
-            target/release/map-builder
-            target/release/maps-release.sh
-          retention-days: 5
-
   region:
-    needs: [plan, build, osm]
-    name: region (${{ matrix.region }})
+    needs: [plan, osm]
+    if: needs.plan.outputs.workers != '[]'
+    name: build (${{ matrix.worker.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
-        region: ${{ fromJSON(needs.plan.outputs.jobs) }}
+        worker: ${{ fromJSON(needs.plan.outputs.workers) }}
     env:
-      REGION: ${{ matrix.region }}
+      WORKER_ID: ${{ matrix.worker.id }}
+      JOBS: ${{ toJSON(matrix.worker.jobs) }}
+      REGIONS: ${{ toJSON(matrix.worker.jobs) }}
       FSDVIZ_MAP_CACHE: ${{ github.workspace }}/.maps
     steps:
       - *checkout
@@ -176,65 +178,37 @@ jobs:
         with:
           name: world
           path: world
-      - name: Fetch this region's pinned extracts
+      - name: Fetch pinned extracts and build batch
         env:
           GH_REPO: ${{ github.repository }}
-        run: node scripts/osm-release.mjs fetch
-      - name: Put the planned regions, landmarks and overlays where the builder looks
         run: |
           set -euo pipefail
+          node scripts/osm-release.mjs fetch
           cp -r world/regions world/assets .
           # Pinned by checksum, so the builder never needs to download them.
           mkdir -p .maps/osm
           mv world/osm/*.osm.pbf .maps/osm/
-      - run: |
-          set -euo pipefail
           chmod +x bin/map-builder
-          for pause in 60 300 0; do
-            bin/map-builder fetch "$REGION" 2>&1 | sed -u "s|^Without |::warning title=$REGION::&|" && break
-            [ "$pause" -gt 0 ] && sleep "$pause" || exit 1
-          done
-          bin/map-builder build "$REGION"
-          bin/map-builder validate | tee -a "$GITHUB_STEP_SUMMARY"
-          bin/map-builder prune 1
-          name="region-${REGION//\//-of-}"
-          tar -C .maps -cf "$name.tar" maps
-          echo "NAME=$name" >> "$GITHUB_ENV"
-      - name: Compare finished road markings with SWISSIMAGE
-        if: startsWith(matrix.region, 'ch-ticino-south')
-        run: |
-          # Cassarate, a nearby arrow, LAC, Manno and Melide. Each part
-          # compares only its own sites, before the photo cache is dropped.
-          status=0
-          bin/map-builder compare "$REGION" --to paint-review \
-            46.00594,8.96106,76 46.00584,8.96084,18 46.006195,8.961078,9 \
-            46.0059234,8.961315,10 46.005955,8.96104,10 46.005888,8.960930,10 \
-            46.005924,8.961202,30 46.006105,8.961145,20 \
-            45.998775,8.948725,50 46.03154,8.92222,72 45.95354,8.95838,100 \
-            | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
-          if [ "$status" = 2 ]; then
-            echo "::warning title=Road marking differences::Inspect paint-$NAME for aerial overlays and coordinates"
-          else
-            exit "$status"
-          fi
+          bash scripts/world-worker.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: hashFiles('paint-review/index.html') != ''
+        if: ${{ !cancelled() && hashFiles('paint-review/**/index.html') != '' }}
         with:
-          name: paint-${{ env.NAME }}
+          name: paint-${{ matrix.worker.id }}
           path: paint-review
           retention-days: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('out/region-*.tar') != '' }}
         with:
-          name: ${{ env.NAME }}
-          path: ${{ env.NAME }}.tar
+          name: ${{ matrix.worker.id }}
+          path: out
           compression-level: 0
           retention-days: 5
 
   publish:
-    needs: [plan, build, region]
+    needs: [plan, region]
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
-          needs.plan.result == 'success' && needs.build.result == 'success' &&
+          needs.plan.result == 'success' &&
           (needs.region.result == 'success' || needs.region.result == 'failure') }}
     outputs:
       partial: ${{ steps.merge.outputs.published == 'true' && steps.merge.outputs.complete == 'false' }}
@@ -252,7 +226,7 @@ jobs:
           name: map-builder
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: region-*
+          pattern: worker-*
           path: in
           merge-multiple: true
       - name: Merge the regions and move the rolling channel
@@ -261,6 +235,7 @@ jobs:
           JOBS: ${{ needs.plan.outputs.jobs }}
         run: |
           chmod +x ./map-builder
+          mkdir -p in
           bash maps-release.sh restore
           bash maps-release.sh merge
           bash maps-release.sh publish
@@ -286,7 +261,7 @@ jobs:
           gh release upload maps towns.json osm.json --clobber
 
   report:
-    needs: [plan, build, osm, region, publish]
+    needs: [plan, osm, region, publish]
     if: failure()
     runs-on: ubuntu-24.04
     permissions:

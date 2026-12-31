@@ -3,7 +3,7 @@ name = "Milano"
 country = "IT"
 publish = true
 full_coverage = true
-parts = 6
+parts = 2
 start = [45.4756924, 9.1724253, 60.0]
 # All 87 z14 tiles intersecting ISTAT comune 015146 (2026-01-01).
 columns = [

@@ -30,6 +30,7 @@ jobs:
       - run: cargo fmt -p map-export -p map-package -p globe -p map-page -p object-page -p site -- --check
       - run: bash .github/world-sources.test.sh
       - run: bash scripts/maps-release.test.sh
+      - run: bash scripts/world-worker.test.sh
       - run: cargo test --locked --workspace
       - run: node --test scripts/osm-release.test.mjs worker/worker.test.mjs sdk/three/materials.test.mjs examples/skate/skate.test.mjs
 

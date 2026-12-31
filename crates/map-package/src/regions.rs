@@ -101,6 +101,19 @@ impl Standing {
         self.units.iter().any(|[x, y]| (west..=east).contains(x) && (north..=south).contains(y))
     }
 
+    /// True when the region downloads aerial photos, LiDAR scans or cantonal surveys.
+    pub fn heavy(&self) -> bool {
+        ["photo", "scan", "survey"]
+            .iter()
+            .any(|key| self.file.get(*key).and_then(Value::as_array).is_some_and(|a| !a.is_empty()))
+    }
+
+    /// True when every listed unit is built (columns or `full_coverage = true`),
+    /// rather than skipping roadless tiles in a bounding box.
+    pub fn full_coverage(&self) -> bool {
+        self.file.get("columns").is_some() || self.file.get("full_coverage").and_then(Value::as_bool) == Some(true)
+    }
+
     /// Its extracts in today's edition. The files pin a day for builds by hand.
     pub fn extracts(&self) -> Vec<String> {
         list(self.file.get("osm")).iter().filter_map(|t| t.get("url")?.as_str()).map(latest).collect()

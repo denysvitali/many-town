@@ -35,6 +35,36 @@ bash "$script" merge > log
 grep -Fxq 'merge in/region-a@1-of-2/maps in/region-a@2-of-2/maps --store maps' calls
 grep -Fxq 'complete=true' output
 
+# Complete builds retire regions no longer in JOBS; partial builds keep them.
+cat > map-builder <<'BUILDER'
+#!/usr/bin/env bash
+echo "$*" >> calls
+if [[ $1 == inspect ]]; then
+  cat <<'EOF'
+rolling → 0123456789abcdef0123
+a (Alpha) at 47.0000, 8.0000
+it-motorways-1 (Motorways) at 45.0000, 9.0000
+it-motorways-2 (Motorways) at 44.0000, 10.0000
+  osm-it 1 · OSM · ODbL
+z14: 10 tiles, 1.00 MB
+EOF
+fi
+BUILDER
+chmod +x map-builder
+rm -rf in/* calls output
+export JOBS='["a","b"]'
+tar -cf in/region-a.tar maps
+bash "$script" merge > log
+grep -Fxq 'merge in/region-a/maps --store maps' calls
+grep -Fxq 'complete=false' output
+
+rm -rf in/* calls output
+tar -cf in/region-a.tar maps
+tar -cf in/region-b.tar maps
+bash "$script" merge > log
+grep -Fxq 'merge in/region-a/maps in/region-b/maps --drop it-motorways-1 it-motorways-2 --store maps' calls
+grep -Fxq 'complete=true' output
+
 # The channel is live by the time we retire old packs. GitHub can return
 # an error either before or after it has actually deleted an asset.
 export PATH="$tmp:$PATH" GH_REPO=owner/repo

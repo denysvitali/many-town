@@ -137,12 +137,13 @@ publish() {
 # merge replaces a whole region on seeing its first part. Only hand it
 # regions with every planned artifact, each uploaded after validation.
 merge() {
-  local job region file complete=true
-  local -a stores=()
-  local -A missing=()
+  local job region file complete=true line existing
+  local -a stores=() drop=() retired=()
+  local -A missing=() planned=()
   jq -er '.[]' <<< "$JOBS" > jobs
   while read -r job; do
     region=${job%@*}
+    planned[$region]=1
     if [[ ! -s in/region-${job//\//-of-}.tar ]]; then
       echo "::warning::Missing $job. Leaving $region unchanged."
       echo "- Missing $job. Leaving $region unchanged." >> "$GITHUB_STEP_SUMMARY"
@@ -161,9 +162,26 @@ merge() {
   done < jobs
   if (( ! ${#stores[@]} )); then echo "::error::No complete regions"; exit 1; fi
 
+  # On a complete world build, retire any region that is no longer planned
+  # (for instance when old per-cluster regions fold into extract profiles).
+  if [[ $complete == true && -f maps/channels/rolling.pb ]]; then
+    while IFS= read -r line; do
+      if [[ $line =~ ^([a-z0-9-]+)[[:space:]]\( ]]; then
+        existing=${BASH_REMATCH[1]}
+        if [[ -z ${planned[$existing]:-} ]]; then
+          retired+=("$existing")
+        fi
+      fi
+    done < <(./map-builder inspect --store maps)
+    if ((${#retired[@]})); then
+      echo "Retiring obsolete regions: ${retired[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      drop=(--drop "${retired[*]}")
+    fi
+  fi
+
   # Immutable objects and atomically replaced channels make hard links safe.
   if [[ -f maps/channels/rolling.pb ]]; then cp -al maps previous; fi
-  ./map-builder merge "${stores[@]}" --store maps | tee -a "$GITHUB_STEP_SUMMARY"
+  ./map-builder merge "${stores[@]}" "${drop[@]}" --store maps | tee -a "$GITHUB_STEP_SUMMARY"
   if [[ -d previous ]]; then
     ./map-builder diff previous --store maps | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
     rm -r previous

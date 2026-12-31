@@ -90,24 +90,30 @@ pub fn split_region_id(id: &str) -> (String, String) {
     (String::new(), id.to_ascii_lowercase())
 }
 
-/// Combines curated site places (with landmark viewpoints & object counts) with
-/// snapshot regions, deduplicating by town slug and sorting alphabetically.
+/// Returns the sorted place list for the picker.
+///
+/// When the site supplies curated places (derived from `places.json` and the
+/// live object catalogue), we keep that list as-is so internal build-shard
+/// regions (e.g. `it-nord-ovest`, `ch-be`) do not clutter the place picker.
+/// Standalone explorer builds without `#places-data` fall back to the
+/// snapshot's regions.
 pub fn merge(mut curated: Vec<PlaceItem>, regions: &[(String, String, String)]) -> Vec<PlaceItem> {
-    let mut seen: HashSet<String> = curated.iter().map(|p| p.id.to_ascii_lowercase()).collect();
-    for (id, name, link) in regions {
-        let (cc, slug) = split_region_id(id);
-        if seen.contains(&slug) {
-            continue;
+    if curated.is_empty() {
+        let mut seen: HashSet<String> = HashSet::new();
+        for (id, name, link) in regions {
+            let (cc, slug) = split_region_id(id);
+            if !seen.insert(slug.clone()) {
+                continue;
+            }
+            curated.push(PlaceItem {
+                id: slug,
+                name: name.clone(),
+                country: cc,
+                link: link.clone(),
+                landmark: String::new(),
+                objects: 0,
+            });
         }
-        seen.insert(slug.clone());
-        curated.push(PlaceItem {
-            id: slug,
-            name: name.clone(),
-            country: cc,
-            link: link.clone(),
-            landmark: String::new(),
-            objects: 0,
-        });
     }
     curated.sort_by(|a, b| fold(&a.name).cmp(&fold(&b.name)).then_with(|| a.id.cmp(&b.id)));
     curated
@@ -155,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn merges_deduplicates_and_sorts_diacritics_cleanly() {
+    fn sorts_curated_places_without_leaking_build_shard_regions() {
         let curated = vec![
             item("zurich", "Zürich", "CH", "Zürich HB", 73),
             item("zermatt", "Zermatt", "CH", "Hinterdorfstrasse 7", 6),
@@ -164,18 +170,20 @@ mod tests {
         ];
         let regions = vec![
             ("ch-zurich".into(), "Zürich".into(), "#0,0,-".into()),
-            ("de-bettingen".into(), "Bettingen".into(), "#0,0,-".into()),
-            ("ch-ticino-south".into(), "Southern Ticino".into(), "#46,8.95,-".into()),
-            ("it-firenze".into(), "Firenze".into(), "#43.77,11.25,-".into()),
+            ("ch-be".into(), "Switzerland · BE".into(), "#46.68,7.86,-".into()),
+            ("it-nord-ovest".into(), "Nord Ovest".into(), "#45.0,8.0,-".into()),
         ];
         let merged = merge(curated, &regions);
         let names: Vec<_> = merged.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["Bettingen", "Firenze", "Roma", "Southern Ticino", "Zermatt", "Zürich"]);
-        // Curated Bettingen (CH) wins over border region de-bettingen.
+        assert_eq!(names, ["Bettingen", "Roma", "Zermatt", "Zürich"]);
         assert_eq!(merged[0].country, "CH");
         assert_eq!(merged[0].link, "#1,2,3");
-        // Snapshot-only Firenze gets IT from its prefix.
-        assert_eq!(merged[1].country, "IT");
+
+        // Standalone explorer without #places-data falls back to snapshot regions.
+        let fallback = merge(vec![], &regions);
+        let fallback_names: Vec<_> = fallback.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(fallback_names, ["Nord Ovest", "Switzerland · BE", "Zürich"]);
+        assert_eq!(fallback[0].country, "IT");
     }
 
     #[test]

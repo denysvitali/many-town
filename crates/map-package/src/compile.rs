@@ -17,9 +17,12 @@ use std::fs;
 use std::path::Path;
 
 /// Maximum z14 units per CI shard before cutting a region into `REGION@I/N` jobs.
-/// Kept at 16 (matching standing city regions) so a single 3×3 landmark halo
-/// stays in one job and total matrix jobs stay well below GitHub's 256 limit.
+/// Kept at 16 (matching standing city regions) so sparse thematic maps scale
+/// cleanly and stay well below GitHub Actions' 256-job matrix limit.
 const UNITS_PER_JOB: usize = 16;
+
+/// `map-ingest` caps a single region file at 4096 z14 units.
+const MAX_UNITS_PER_REGION: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedRegion {
@@ -418,7 +421,7 @@ pub fn plan_world(
         let overlay_url = format!("https://many.town/overlays/{overlay_name}");
         let region_toml = match cluster.standing {
             Some(s) => s.text(&cluster.pbf_urls, osm_md5s, (&overlay_url, &overlay_md5))?,
-            None => render_region_toml(&cluster, &blended.features, &osm_md5, &overlay_url, &overlay_md5),
+            None => render_region_toml(&cluster, &unique_extracts, &overlay_url, &overlay_md5),
         };
         let cc_lower = cluster.country.to_ascii_lowercase();
         let region_path = out_dir.join("regions").join(&cc_lower).join(format!("{}.toml", cluster.place_slug));
@@ -492,6 +495,8 @@ struct Cluster<'a> {
     place_slug: String,
     display_name: String,
     country: String,
+    neighbour: Option<String>,
+    survey_canton: Option<String>,
     pbf_urls: Vec<String>,
     /// West, north, east and south.
     tiles: [u32; 4],
@@ -502,6 +507,11 @@ struct Cluster<'a> {
     feature_indices: Vec<usize>,
 }
 
+/// Groups blended features into standing regions and feature-driven build
+/// regions keyed purely by data-source profile (country, Geofabrik extract,
+/// national survey, border neighbour). Overlapping thematic maps (e.g.
+/// churches, post offices, Autogrills) blend into the exact same z14 tiles and
+/// overlays instead of fighting over per-town bounding boxes.
 fn build_clusters<'a>(
     features: &[ResolvedFeature],
     extracts: &[GeoExtract],
@@ -510,16 +520,19 @@ fn build_clusters<'a>(
     // Those stand also without a package.
     let mut clusters: Vec<Cluster> = standing.iter().map(|s| Cluster::standing(s, extracts)).collect();
 
-    struct Item {
-        fi: usize,
-        tile: [u32; 2],
+    struct TileBucket {
         country: String,
-        pbf_url: String,
-        hint_slug: String,
-        hint_name: String,
+        extract_slug: String,
+        extract_name: String,
+        pbf_urls: BTreeSet<String>,
+        survey_canton: Option<String>,
+        neighbour: Option<String>,
+        feature_indices: Vec<usize>,
     }
 
-    let mut items = Vec::with_capacity(features.len());
+    // Resolve build inputs at the z14 tile level so features from different
+    // packages on the same tile always merge into the same build region.
+    let mut tiles_map: BTreeMap<[u32; 2], TileBucket> = BTreeMap::new();
     for (fi, f) in features.iter().enumerate() {
         let tile = unit(f.at[0], f.at[1]);
         let matched = best_extract(f.at[0], f.at[1], extracts)
@@ -532,105 +545,121 @@ fn build_clusters<'a>(
             home.feature_indices.push(fi);
             continue;
         }
-        let (hint_slug, hint_name) = place_hint_from_id(&f.id, &matched.name);
-        items.push(Item { fi, tile, country, pbf_url: matched.pbf_url.clone(), hint_slug, hint_name });
+        let canton = (country == "CH").then(|| swiss_canton(&f.id)).flatten().map(str::to_owned);
+        let neighbour = border_neighbour(&country, f.at[0]).map(str::to_owned);
+        let (extract_slug, extract_name) = extract_slug_and_name(matched, &country);
+        let entry = tiles_map.entry(tile).or_insert_with(|| TileBucket {
+            country: country.clone(),
+            extract_slug,
+            extract_name,
+            pbf_urls: BTreeSet::new(),
+            survey_canton: None,
+            neighbour: None,
+            feature_indices: Vec::new(),
+        });
+        entry.pbf_urls.insert(matched.pbf_url.clone());
+        if entry.survey_canton.is_none() {
+            entry.survey_canton = canton;
+        }
+        if entry.neighbour.is_none() {
+            entry.neighbour = neighbour;
+        }
+        entry.feature_indices.push(fi);
     }
 
-    // Connected components of features in the same country within 4 z14 tiles (~6.8 km).
-    let n = items.len();
-    let mut parent: Vec<usize> = (0..n).collect();
-    let find = |p: &mut [usize], mut x: usize| {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    };
-    for i in 0..n {
-        for j in (i + 1)..n {
-            if items[i].country == items[j].country
-                && items[i].tile[0].abs_diff(items[j].tile[0]) <= 4
-                && items[i].tile[1].abs_diff(items[j].tile[1]) <= 4
-            {
-                let (ra, rb) = (find(&mut parent, i), find(&mut parent, j));
-                if ra != rb {
-                    parent[rb.max(ra)] = ra.min(rb);
-                }
-            }
-        }
+    struct ProfileGroup {
+        extract_name: String,
+        pbf_urls: BTreeSet<String>,
+        tiles: Vec<([u32; 2], Vec<usize>)>,
     }
 
-    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..n {
-        let r = find(&mut parent, i);
-        groups.entry(r).or_default().push(i);
+    let mut groups: BTreeMap<ProfileKey, ProfileGroup> = BTreeMap::new();
+    for (tile, bucket) in tiles_map {
+        let key = ProfileKey {
+            country: bucket.country,
+            extract_slug: bucket.extract_slug,
+            survey_canton: bucket.survey_canton,
+            neighbour: bucket.neighbour,
+        };
+        let group = groups.entry(key).or_insert_with(|| ProfileGroup {
+            extract_name: bucket.extract_name,
+            pbf_urls: BTreeSet::new(),
+            tiles: Vec::new(),
+        });
+        group.pbf_urls.extend(bucket.pbf_urls);
+        group.tiles.push((tile, bucket.feature_indices));
     }
 
     let mut used_ids: BTreeSet<String> = standing.iter().map(|s| s.id.clone()).collect();
+    let max_tile = (1u32 << UNIT_Z) - 1;
 
-    for member_is in groups.into_values() {
-        let country = items[member_is[0]].country.clone();
-        let cc_lower = country.to_ascii_lowercase();
+    for (key, group) in groups {
+        let cc_lower = key.country.to_ascii_lowercase();
+        let (base_slug, base_name) = profile_slug_and_name(&key, &group.extract_name);
 
-        // Most frequent place hint in this cluster
-        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-        let mut url_counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for &mi in &member_is {
-            *counts.entry((&items[mi].hint_slug, &items[mi].hint_name)).or_default() += 1;
-            *url_counts.entry(&items[mi].pbf_url).or_default() += 1;
-        }
-        let ((base_slug, base_name), _) = counts.into_iter().max_by_key(|(_, c)| *c).unwrap();
-        let (pbf_url, _) = url_counts.into_iter().max_by_key(|(_, c)| *c).unwrap();
-
-        let mut place_slug = sanitize_slug(base_slug);
-        if place_slug.is_empty() || place_slug == cc_lower {
-            place_slug = "town".into();
-        }
-        let mut candidate_id = format!("{cc_lower}-{place_slug}");
-        let mut suffix = 2usize;
-        while !used_ids.insert(candidate_id.clone()) {
-            let next_slug = format!("{place_slug}-{suffix}");
-            candidate_id = format!("{cc_lower}-{next_slug}");
-            suffix += 1;
-        }
-        let final_slug = candidate_id.strip_prefix(&format!("{cc_lower}-")).unwrap().to_owned();
-
-        // Union of ±1 z14 tile halos around each feature tile.
-        let max_tile = (1u32 << UNIT_Z) - 1;
-        let mut units = BTreeSet::new();
-        for &i in &member_is {
-            let [fx, fy] = items[i].tile;
-            for x in fx.saturating_sub(1)..=(fx + 1).min(max_tile) {
-                for y in fy.saturating_sub(1)..=(fy + 1).min(max_tile) {
-                    units.insert([x, y]);
+        // Chunk spatially (by sorted tile order) if a profile ever exceeds
+        // map-ingest's 4096-unit region cap.
+        let mut chunks: Vec<(BTreeSet<[u32; 2]>, Vec<usize>)> = Vec::new();
+        let mut cur_units = BTreeSet::new();
+        let mut cur_feats = Vec::new();
+        for (tile, feats) in group.tiles {
+            let mut halo = BTreeSet::new();
+            for x in tile[0].saturating_sub(1)..=(tile[0] + 1).min(max_tile) {
+                for y in tile[1].saturating_sub(1)..=(tile[1] + 1).min(max_tile) {
+                    halo.insert([x, y]);
                 }
             }
+            if !cur_units.is_empty() && cur_units.len() + halo.len() > MAX_UNITS_PER_REGION {
+                chunks.push((std::mem::take(&mut cur_units), std::mem::take(&mut cur_feats)));
+            }
+            cur_units.extend(halo);
+            cur_feats.extend(feats);
         }
-        let (tiles, bbox, unit_count) = units_bounds(&units);
+        if !cur_units.is_empty() {
+            chunks.push((cur_units, cur_feats));
+        }
 
-        // Pick start camera outside the highest-triangle landmark, looking back at it.
-        let start_fi = member_is
-            .iter()
-            .map(|&i| items[i].fi)
-            .max_by_key(|&fi| features[fi].model.as_ref().map_or(0, |m| m.triangles))
-            .unwrap();
-        let start = landmark_start(&features[start_fi], &units);
+        let pbf_urls: Vec<String> = group.pbf_urls.into_iter().collect();
+        for (units, feature_indices) in chunks {
+            let mut place_slug = sanitize_slug(&base_slug);
+            if place_slug.is_empty() || place_slug == cc_lower {
+                place_slug = "region".into();
+            }
+            let mut candidate_id = format!("{cc_lower}-{place_slug}");
+            let mut suffix = 2usize;
+            while !used_ids.insert(candidate_id.clone()) {
+                candidate_id = format!("{cc_lower}-{place_slug}-{suffix}");
+                suffix += 1;
+            }
+            let final_slug = candidate_id.strip_prefix(&format!("{cc_lower}-")).unwrap().to_owned();
+            let (tiles, bbox, unit_count) = units_bounds(&units);
 
-        clusters.push(Cluster {
-            standing: None,
-            explicit_bounds: false,
-            tiles,
-            units,
-            id: candidate_id,
-            place_slug: final_slug,
-            display_name: title_case(base_name),
-            country,
-            pbf_urls: vec![pbf_url.to_owned()],
-            bbox,
-            start,
-            unit_count,
-            feature_indices: member_is.into_iter().map(|i| items[i].fi).collect(),
-        });
+            // Pick start camera outside the highest-triangle landmark, looking back at it.
+            let start_fi = feature_indices
+                .iter()
+                .copied()
+                .max_by_key(|&fi| features[fi].model.as_ref().map_or(0, |m| m.triangles))
+                .unwrap();
+            let start = landmark_start(&features[start_fi], &units);
+
+            clusters.push(Cluster {
+                standing: None,
+                explicit_bounds: false,
+                tiles,
+                units,
+                id: candidate_id,
+                place_slug: final_slug,
+                display_name: base_name.clone(),
+                country: key.country.clone(),
+                neighbour: key.neighbour.clone(),
+                survey_canton: key.survey_canton.clone(),
+                pbf_urls: pbf_urls.clone(),
+                bbox,
+                start,
+                unit_count,
+                feature_indices,
+            });
+        }
     }
 
     // Both the download cache and the world artifact store extracts by filename.
@@ -643,6 +672,52 @@ fn build_clusters<'a>(
     }
     clusters.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(clusters)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ProfileKey {
+    country: String,
+    extract_slug: String,
+    survey_canton: Option<String>,
+    neighbour: Option<String>,
+}
+
+fn border_neighbour(country: &str, lat: f64) -> Option<&'static str> {
+    if country != "CH" {
+        return None;
+    }
+    if lat < 46.2 {
+        Some("IT")
+    } else if lat > 47.45 {
+        Some("DE")
+    } else {
+        None
+    }
+}
+
+fn extract_slug_and_name(extract: &GeoExtract, country: &str) -> (String, String) {
+    let raw = extract.id.rsplit('/').next().unwrap_or(&extract.id);
+    let slug = sanitize_slug(raw);
+    let name = if extract.name.is_empty() { title_case(&slug.replace('-', " ")) } else { extract.name.clone() };
+    let slug = if slug.is_empty() || slug == country.to_ascii_lowercase() { "region".into() } else { slug };
+    (slug, name)
+}
+
+fn profile_slug_and_name(key: &ProfileKey, extract_name: &str) -> (String, String) {
+    let mut slug = match &key.survey_canton {
+        Some(canton) => canton.clone(),
+        None => key.extract_slug.clone(),
+    };
+    let mut name = match &key.survey_canton {
+        Some(canton) => format!("{extract_name} · {}", canton.to_ascii_uppercase()),
+        None => extract_name.to_owned(),
+    };
+    if let Some(n) = &key.neighbour {
+        let n_low = n.to_ascii_lowercase();
+        slug = format!("{slug}-{n_low}");
+        name = format!("{name} ({n})");
+    }
+    (slug, name)
 }
 
 /// Places the region's start camera outside the landmark footprint (sunlit SE
@@ -788,6 +863,8 @@ impl<'a> Cluster<'a> {
             place_slug: place.to_owned(),
             display_name: title_case(&place.replace('-', " ")),
             country: country.to_ascii_uppercase(),
+            neighbour: None,
+            survey_canton: None,
             pbf_urls: s.extracts().into_iter().map(|url| indexed_url(url, extracts)).collect(),
             bbox,
             start: [0.0; 3],
@@ -861,8 +938,7 @@ fn tile_bounds([min_x, min_y]: [u32; 2], [max_x, max_y]: [u32; 2]) -> ([f64; 4],
 
 fn render_region_toml(
     c: &Cluster<'_>,
-    features: &[ResolvedFeature],
-    osm_md5: &str,
+    extract_md5s: &BTreeMap<String, String>,
     overlay_url: &str,
     overlay_md5: &str,
 ) -> String {
@@ -871,12 +947,8 @@ fn render_region_toml(
     let _ = writeln!(out, "name = {:?}", c.display_name);
     let _ = writeln!(out, "country = {:?}", c.country);
 
-    if c.country == "CH" {
-        if c.bbox[1] < 46.2 {
-            let _ = writeln!(out, "neighbour = \"IT\"");
-        } else if c.bbox[3] > 47.45 {
-            let _ = writeln!(out, "neighbour = \"DE\"");
-        }
+    if let Some(neighbour) = &c.neighbour {
+        let _ = writeln!(out, "neighbour = {neighbour:?}");
     }
 
     let parts = c.unit_count.div_ceil(UNITS_PER_JOB).max(1);
@@ -899,13 +971,16 @@ fn render_region_toml(
     let _ = writeln!(out, "full_coverage = true");
     if c.country == "CH" {
         let _ = writeln!(out, "photo = [\"swissimage\"]");
-        if let Some(canton) = c.feature_indices.iter().find_map(|&i| swiss_canton(&features[i].id)) {
+        if let Some(canton) = &c.survey_canton {
             let _ = writeln!(out, "survey = [\"av-{canton}\", \"gwr-{canton}\"]");
         }
         let _ = writeln!(out, "scan = [\"swisssurface3d\"]");
     }
 
-    let _ = writeln!(out, "\n[[osm]]\nurl = {:?}\nmd5 = {osm_md5:?}", c.pbf_urls[0]);
+    for url in &c.pbf_urls {
+        let md5 = &extract_md5s[url];
+        let _ = writeln!(out, "\n[[osm]]\nurl = {url:?}\nmd5 = {md5:?}");
+    }
     let _ = writeln!(out, "\n[[osm]]\nurl = {overlay_url:?}\nmd5 = {overlay_md5:?}");
     out
 }
@@ -1247,17 +1322,6 @@ fn best_extract(lat: f64, lon: f64, extracts: &[GeoExtract]) -> Option<&GeoExtra
 fn country_from_id(id: &str) -> Option<String> {
     let first = id.split('/').next()?;
     (first.len() == 2 && first.bytes().all(|b| b.is_ascii_alphabetic())).then(|| first.to_ascii_uppercase())
-}
-
-fn place_hint_from_id(id: &str, fallback_name: &str) -> (String, String) {
-    let parts: Vec<&str> = id.split('/').collect();
-    if parts.len() >= 4 && parts[0].len() == 2 {
-        (sanitize_slug(parts[2]), parts[2].replace(['-', '_'], " "))
-    } else if parts.len() == 3 && parts[0].len() == 2 {
-        (sanitize_slug(parts[1]), parts[1].replace(['-', '_'], " "))
-    } else {
-        (sanitize_slug(fallback_name), fallback_name.to_owned())
-    }
 }
 
 fn sanitize_slug(s: &str) -> String {

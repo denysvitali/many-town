@@ -78,11 +78,15 @@ pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Pa
     Ok(list.len())
 }
 
-/// The place and the name in `models/<country>/<region>/<location>/<poi>.glb`,
-/// else the package's place.
+/// The place and the name in `models/<country>/<region>/<location>/<poi>.glb`
+/// or `models/<country>/<location>/<poi>.glb`, else the package's place.
 fn place_of(model: &ResolvedModel) -> (String, String) {
     let parts: Vec<&str> = model.file.trim_end_matches(".glb").split('/').collect();
-    let place = if parts.len() == 5 { parts[3] } else { model.package.rsplit('/').next().unwrap_or_default() };
+    let place = match parts.as_slice() {
+        ["models", _, _, loc, _] => *loc,
+        ["models", _, loc, _] => *loc,
+        _ => model.package.rsplit('/').next().unwrap_or_default(),
+    };
     (place.to_ascii_lowercase(), parts.last().unwrap_or(&"object").to_ascii_lowercase())
 }
 

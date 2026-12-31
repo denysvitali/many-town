@@ -456,11 +456,11 @@ fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
     let plan_dir = tmp.path().join("world-plan");
     let plan = plan_world(&baseline, &geofabrik, &md5s, &BTreeMap::new(), &[], &plan_dir).unwrap();
     assert_eq!(plan.regions.len(), 1);
-    assert_eq!(plan.regions[0].id, "ch-zurich");
+    assert_eq!(plan.regions[0].id, "ch-zh");
     assert_eq!(plan.landmarks, 3);
-    assert!(plan_dir.join("regions/ch/zurich.toml").is_file());
+    assert!(plan_dir.join("regions/ch/zh.toml").is_file());
     assert!(plan_dir.join("assets/landmarks/catalog.textproto").is_file());
-    assert!(plan_dir.join("osm/overlay-ch-zurich.osm.pbf").is_file());
+    assert!(plan_dir.join("osm/overlay-ch-zh.osm.pbf").is_file());
 }
 
 const SWITZERLAND: &str = "https://download.geofabrik.de/europe/switzerland-latest.osm.pbf";
@@ -505,7 +505,7 @@ fn standing_and_package_regions_share_one_indexed_extract() {
     let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
     assert_eq!(plan.regions.len(), 2);
     assert_eq!(plan.extracts.len(), 1);
-    for name in ["bern", "zurich"] {
+    for name in ["bern", "zh"] {
         let file = fs::read_to_string(out.join(format!("regions/ch/{name}.toml"))).unwrap();
         assert!(file.contains(url), "{file}");
     }
@@ -533,7 +533,7 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     let out = tmp.path().join("plan");
     let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
     let with_bounds = |bounds: &str| {
-        let decisions = BTreeMap::from([("bbox:ch-zurich".to_owned(), bounds.to_owned())]);
+        let decisions = BTreeMap::from([("bbox:ch-zh".to_owned(), bounds.to_owned())]);
         plan_world(&blended, &geofabrik, &md5s, &decisions, &[], &out)
     };
     // Bounds of our own replace the planned 3 × 3 tiles, but may not lose anything.
@@ -701,17 +701,195 @@ fn auto_cluster_halo_carves_around_standing_region() {
     let out = tmp.path().join("plan");
 
     let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
-    let motorway = plan.regions.iter().find(|r| r.id == "ch-motorways").unwrap();
+    let motorway = plan.regions.iter().find(|r| r.id == "ch-switzerland").unwrap();
     // 3×3 halo minus the 1 standing tile = 8 carved units, emitted as columns.
     assert_eq!(motorway.units, 8);
     assert_eq!(motorway.parts, 1);
-    let toml = fs::read_to_string(out.join("regions/ch/motorways.toml")).unwrap();
+    let toml = fs::read_to_string(out.join("regions/ch/switzerland.toml")).unwrap();
     assert!(toml.contains("columns = ["), "{toml}");
     assert!(!toml.contains("bbox = ["), "{toml}");
 
     // An explicit bbox in decisions.toml that overlaps a standing region is still refused.
-    let bad = BTreeMap::from([("bbox:ch-motorways".to_owned(), "8.50, 47.36, 8.56, 47.39".to_owned())]);
+    let bad = BTreeMap::from([("bbox:ch-switzerland".to_owned(), "8.50, 47.36, 8.56, 47.39".to_owned())]);
     assert!(plan_world(&blended, &index, &md5s, &bad, &standing, &out)
         .unwrap_err()
         .contains("shares tiles with ch-city"));
+}
+
+#[test]
+fn thematic_maps_merge_by_features_across_shared_tiles_and_standing_cities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let it_nw = "https://download.geofabrik.de/europe/italy/nord-ovest-latest.osm.pbf";
+    let it_centro = "https://download.geofabrik.de/europe/italy/centro-latest.osm.pbf";
+    let index = json!({
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": { "id": "italy/nord-ovest", "name": "Nord Ovest", "iso3166-1:alpha2": ["IT"], "urls": { "pbf": it_nw } },
+                "geometry": { "type": "Polygon", "coordinates": [[[6.5, 43.5], [10.5, 43.5], [10.5, 46.5], [6.5, 46.5], [6.5, 43.5]]] }
+            },
+            {
+                "type": "Feature",
+                "properties": { "id": "italy/centro", "name": "Centro", "iso3166-1:alpha2": ["IT"], "urls": { "pbf": it_centro } },
+                "geometry": { "type": "Polygon", "coordinates": [[[10.5, 41.0], [14.0, 41.0], [14.0, 44.0], [10.5, 44.0], [10.5, 41.0]]] }
+            }
+        ]
+    });
+
+    // Standing regions for Genova (in NW) and Roma (in Centro).
+    let reg_dir = tmp.path().join("regions/it");
+    fs::create_dir_all(&reg_dir).unwrap();
+    let genova_at = [44.4071, 8.9340];
+    let roma_at = [41.8902, 12.4922];
+    let [gx, gy] = map_package::geo::unit(genova_at[0], genova_at[1]);
+    let [rx, ry] = map_package::geo::unit(roma_at[0], roma_at[1]);
+    fs::write(
+        reg_dir.join("genova.toml"),
+        format!(
+            "id = \"it-genova\"\nname = \"Genova\"\ncountry = \"IT\"\npublish = true\n\
+             start = [{}, {}, 60.0]\ncolumns = [[{gx}, {gy}, {gy}]]\n[[osm]]\nurl = \"{it_nw}\"\n",
+            genova_at[0], genova_at[1]
+        ),
+    )
+    .unwrap();
+    fs::write(
+        reg_dir.join("roma.toml"),
+        format!(
+            "id = \"it-roma\"\nname = \"Roma\"\ncountry = \"IT\"\npublish = true\n\
+             start = [{}, {}, 60.0]\ncolumns = [[{rx}, {ry}, {ry}]]\n[[osm]]\nurl = \"{it_centro}\"\n",
+            roma_at[0], roma_at[1]
+        ),
+    )
+    .unwrap();
+    let standing = map_package::regions::read(&tmp.path().join("regions")).unwrap();
+
+    // Outside standing cities: one spot 1 tile east of Genova (halo touches it-genova)
+    // and one distant rural NW Italy spot (Villoresi / Milan motorway).
+    let near_genova = [44.4071, 8.9580];
+    assert_eq!(map_package::geo::unit(near_genova[0], near_genova[1]), [gx + 1, gy]);
+    let rural_a = [45.5500, 9.0200];
+    let rural_b = Plane::new(rural_a[0], rural_a[1]).degrees(80.0, 0.0);
+    assert_eq!(map_package::geo::unit(rural_a[0], rural_a[1]), map_package::geo::unit(rural_b[0], rural_b[1]));
+    let distant_nw = [45.0500, 7.6500];
+
+    let mk = |id: &str, at: [f64; 2], file: &str, way: u64| {
+        json!({
+            "id": id, "kind": "building", "at": at, "same": [format!("osm:way/{way}")],
+            "outline": rect_outline(&Plane::new(at[0], at[1]), 0.0, 0.0, 20.0, 12.0),
+            "outline_source": "osm",
+            "model": {
+                "file": file, "at": at, "heading": 0, "base": "ground",
+                "licence": "CC0-1.0", "evidence": "observed", "source": "me", "observed": "2026-04"
+            }
+        })
+    };
+
+    // Package 1: Churches of Italy (Roma, Genova, and rural NW Italy)
+    let churches = write_pkg(
+        tmp.path(),
+        "italy-churches",
+        "Churches Author",
+        &[
+            mk("it/rm/roma/san-pietro", roma_at, "models/it/rm/roma/san-pietro.glb", 1001),
+            mk("it/ge/genova/san-lorenzo", genova_at, "models/it/ge/genova/san-lorenzo.glb", 1002),
+            mk("it/mi/lainate/chiesa", rural_a, "models/it/mi/lainate/chiesa.glb", 1003),
+        ],
+        &[
+            ("models/it/rm/roma/san-pietro.glb", rect_glb(20.0, 12.0, 25.0)),
+            ("models/it/ge/genova/san-lorenzo.glb", rect_glb(20.0, 12.0, 20.0)),
+            ("models/it/mi/lainate/chiesa.glb", rect_glb(20.0, 12.0, 16.0)),
+        ],
+    );
+
+    // Package 2: Post offices of Italy (same tiles as churches in Roma, Genova, and rural NW)
+    let post_offices = write_pkg(
+        tmp.path(),
+        "italy-post-offices",
+        "Poste Author",
+        &[
+            mk(
+                "it/rm/roma/poste-centrali",
+                Plane::new(roma_at[0], roma_at[1]).degrees(60.0, 0.0),
+                "models/it/rm/roma/poste-centrali.glb",
+                2001,
+            ),
+            mk("it/mi/lainate/poste", rural_b, "models/it/mi/lainate/poste.glb", 2002),
+            mk("it/to/torino/poste", distant_nw, "models/it/to/torino/poste.glb", 2003),
+        ],
+        &[
+            ("models/it/rm/roma/poste-centrali.glb", rect_glb(20.0, 12.0, 12.0)),
+            ("models/it/mi/lainate/poste.glb", rect_glb(20.0, 12.0, 10.0)),
+            ("models/it/to/torino/poste.glb", rect_glb(20.0, 12.0, 11.0)),
+        ],
+    );
+
+    // Package 3: Autogrills of Italy (one right next to Genova, one in the same rural tile)
+    let autogrills = write_pkg(
+        tmp.path(),
+        "italy-autogrills",
+        "Autogrill Author",
+        &[
+            mk("it/motorways/autogrill-genova-est", near_genova, "models/it/motorways/autogrill-genova-est.glb", 3001),
+            mk(
+                "it/motorways/autogrill-villoresi",
+                Plane::new(rural_a[0], rural_a[1]).degrees(0.0, 70.0),
+                "models/it/motorways/autogrill-villoresi.glb",
+                3002,
+            ),
+        ],
+        &[
+            ("models/it/motorways/autogrill-genova-est.glb", rect_glb(20.0, 12.0, 9.0)),
+            ("models/it/motorways/autogrill-villoresi.glb", rect_glb(20.0, 12.0, 14.0)),
+        ],
+    );
+
+    // Order-independent feature blending across all 3 thematic packages.
+    let a = blend(&[churches.clone(), post_offices.clone(), autogrills.clone()], &BTreeMap::new()).unwrap();
+    let b = blend(&[autogrills, churches, post_offices], &BTreeMap::new()).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.features.len(), 8);
+
+    let md5s = BTreeMap::from([(it_nw.to_owned(), "a".repeat(32)), (it_centro.to_owned(), "b".repeat(32))]);
+    let out = tmp.path().join("plan");
+    let plan = plan_world(&a, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
+
+    // Only 3 regions total: the 2 standing cities + ONE merged `it-nord-ovest` region
+    // containing the rural church, both post offices, and both Autogrills.
+    let ids: Vec<&str> = plan.regions.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["it-genova", "it-nord-ovest", "it-roma"]);
+    assert_eq!(plan.landmarks, 8);
+
+    let nw = plan.regions.iter().find(|r| r.id == "it-nord-ovest").unwrap();
+    // 3 separate 3×3 halos (27) minus 1 tile carved out for standing `it-genova` = 26 units.
+    assert_eq!(nw.units, 26);
+    let nw_toml = fs::read_to_string(out.join("regions/it/nord-ovest.toml")).unwrap();
+    assert!(nw_toml.contains("columns = ["), "{nw_toml}");
+    assert!(nw_toml.contains(it_nw), "{nw_toml}");
+
+    // Every landmark across all 3 thematic packages is in the merged catalog.
+    let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
+    for id in [
+        "san-pietro",
+        "san-lorenzo",
+        "chiesa",
+        "poste-centrali",
+        "poste",
+        "autogrill-genova-est",
+        "autogrill-villoresi",
+    ] {
+        assert!(catalog.contains(id), "missing {id} from catalog:\n{catalog}");
+    }
+
+    // 4-segment motorway models get place "motorways" rather than bogus "it".
+    let cat_out = tmp.path().join("cat");
+    let towns = json!([
+        { "id": "italy-churches", "repository": "https://github.com/a/c", "commit": "111" },
+        { "id": "italy-post-offices", "repository": "https://github.com/a/p", "commit": "222" },
+        { "id": "italy-autogrills", "repository": "https://github.com/a/a", "commit": "333" }
+    ]);
+    assert_eq!(catalogue::write(&a, &catalogue::origins(&towns).unwrap(), &cat_out).unwrap(), 8);
+    let objs: Value = serde_json::from_slice(&fs::read(cat_out.join("objects.json")).unwrap()).unwrap();
+    let villoresi = objs.as_array().unwrap().iter().find(|o| o["id"] == "autogrill-villoresi").unwrap();
+    assert_eq!(villoresi["place"], "motorways");
 }

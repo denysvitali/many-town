@@ -894,7 +894,7 @@ impl Camera {
             if world.town.solid(self.lat, self.lon, over) && !world.town.solid(was.lat, was.lon, over) {
                 if let Some([x, y]) = world.town.wall_push(self.lat, self.lon, over, WALK_RADIUS + 0.001) {
                     // Never push forward through the far side of a thin wall.
-                    if x * self.velocity[0] + y * self.velocity[1] < 0. { self.step(x, y); }
+                    if x.hypot(y) <= WALK_RADIUS || x * self.velocity[0] + y * self.velocity[1] < 0. { self.step(x, y); }
                 }
                 if world.town.solid(self.lat, self.lon, over) {
                     (self.lat, self.lon) = (was.lat, was.lon);

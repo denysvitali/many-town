@@ -97,7 +97,24 @@ prepare() {
   jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {}' md5.txt > md5.json
 }
 
+# Upload each checked file once. Six artifact slots cover today's six
+# extracts. Additional ones share slots, without a limit on border regions.
+bundle() {
+  local slot url
+  jq -er '.extracts | to_entries[] | [(.key % 6), .value.url] | @tsv' world/plan.json > slots
+  while read -r slot url; do
+    mkdir -p "osm-$slot"
+    ln ".maps/osm/${url##*/}" "osm-$slot/"
+  done < slots
+  jq -ce '
+    (.extracts | to_entries | map({key: .value.url, value: (.key % 6)}) | from_entries) as $slots |
+    (.regions | map({key: .id, value: (.osm_urls | map(. as $url | $slots[$url] // error($url)) | unique | join(""))}) | from_entries) as $regions |
+    [.jobs[] | {region: ., pattern: ("osm-[" + ($regions[split("@")[0]] // error(.)) + "]")}]
+  ' world/plan.json
+}
+
 case "$1" in
+  bundle) bundle ;;
   follow) follow ;;
   probe) probe ;;
   prepare) prepare ;;

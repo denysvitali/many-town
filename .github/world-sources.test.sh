@@ -95,3 +95,21 @@ MODELS=original CHECK_OSM=true bash "$script" follow
 [[ $(wc -l < dispatches) == 3 ]]
 MODELS=unavailable bash "$script" follow
 [[ $(wc -l < dispatches) == 4 ]]
+
+# One download per extract, including a border split into jobs. A seventh
+# extract shares a slot with the first, without losing either file.
+mkdir world
+for name in a b c d e f g; do
+  echo "$name" > ".maps/osm/$name.osm.pbf"
+done
+jq -n '{
+  extracts: (["a","b","c","d","e","f","g"] | map({url: ("https://example.org/" + . + ".osm.pbf")})),
+  jobs: ["one", "border@1/2", "border@2/2"]
+} | .regions = [{id: "one", osm_urls: [.extracts[3].url]},
+                {id: "border", osm_urls: [.extracts[6,1,0].url]}]' > world/plan.json
+bash "$script" bundle > matrix
+jq -e 'map(.pattern) == ["osm-[3]", "osm-[01]", "osm-[01]"] and
+       map(.region) == ["one", "border@1/2", "border@2/2"]' matrix >/dev/null
+cmp osm-0/a.osm.pbf .maps/osm/a.osm.pbf
+cmp osm-0/g.osm.pbf .maps/osm/g.osm.pbf
+cmp osm-1/b.osm.pbf .maps/osm/b.osm.pbf

@@ -62,6 +62,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      matrix: ${{ steps.bundle.outputs.matrix }}
       towns: ${{ steps.plan.outputs.towns }}
       checksums: ${{ steps.plan.outputs.checksums }}
       refreshed: ${{ steps.plan.outputs.complete != 'false' && steps.plan.outputs.refreshed || '0' }}
@@ -119,16 +120,58 @@ jobs:
           path: .maps/osm
           key: world-osm-${{ steps.plan.outputs.extracts }}
       # The shared cache can be evicted partway through the matrix.
-      # Ship exactly the checked extracts with this run's overlays.
-      - if: github.event_name != 'pull_request'
+      - id: bundle
+        if: github.event_name != 'pull_request'
         run: |
-          while read -r url; do
-            ln ".maps/osm/${url##*/}" world/osm/
-          done < extracts.txt
+          echo "count=$(jq '.extracts | length' world/plan.json)" >> "$GITHUB_OUTPUT"
+          matrix=$(bash .github/world-sources.sh bundle)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: world
           path: world
+          compression-level: 1
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bundle.outputs.count > 0
+        with:
+          name: osm-0
+          path: osm-0
+          compression-level: 0
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bundle.outputs.count > 1
+        with:
+          name: osm-1
+          path: osm-1
+          compression-level: 0
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bundle.outputs.count > 2
+        with:
+          name: osm-2
+          path: osm-2
+          compression-level: 0
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bundle.outputs.count > 3
+        with:
+          name: osm-3
+          path: osm-3
+          compression-level: 0
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bundle.outputs.count > 4
+        with:
+          name: osm-4
+          path: osm-4
+          compression-level: 0
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bundle.outputs.count > 5
+        with:
+          name: osm-5
+          path: osm-5
           compression-level: 0
           retention-days: 5
 
@@ -152,12 +195,13 @@ jobs:
 
   region:
     needs: [plan, build]
+    name: region (${{ matrix.region }})
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        region: ${{ fromJSON(needs.plan.outputs.jobs) }}
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       REGION: ${{ matrix.region }}
       FSDVIZ_MAP_CACHE: ${{ github.workspace }}/.maps
@@ -182,6 +226,11 @@ jobs:
             !.maps/registers
           key: world-${{ matrix.region }}-${{ github.run_id }}
           restore-keys: world-${{ matrix.region }}-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ matrix.pattern }}
+          merge-multiple: true
+          path: .maps/osm
       - name: Put the planned regions, landmarks and overlays where the builder looks
         run: |
           set -euo pipefail

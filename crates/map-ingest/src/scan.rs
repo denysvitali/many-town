@@ -74,10 +74,11 @@ pub fn fetch(store: &Store, region: &str, units: &[TileId], items: &[Item], cata
     for &unit in units { flights(store, unit, catalogue, &mut sheets)?; }
     if sheets.is_empty() { return Err(Error("no coverage".into())); }
     let path = |cell: &Cell, sheet: &stac::Flight| format!("scan/{}/{}-{}-v{RASTER}.png", sheet.0, cell.0, cell.1);
-    // One at a time: a sheet takes up to 200 MB on disk and in memory.
-    for (cell, sheet) in &sheets {
+    // Each sheet takes up to 200 MB on disk and in memory. Keep at most
+    // three in flight, even when the download pool has more workers.
+    let prepare = |(cell, sheet): (&Cell, &stac::Flight)| -> Result<(), Error> {
         let kept = store.root.join(path(cell, sheet));
-        if kept.exists() { continue; }
+        if kept.exists() { return Ok(()); }
         let archive = store.root.join(format!("scan/{}-{}.zip", cell.0, cell.1));
         if !hash::<Sha256>(&archive).is_ok_and(|h| h.0 == sheet.2) && store.download::<Sha256>(&archive, &sheet.1, Check::Sha256(&sheet.2))?.is_none() {
             return Err(Error(format!("{}: not found", sheet.1)));
@@ -85,7 +86,10 @@ pub fn fetch(store: &Store, region: &str, units: &[TileId], items: &[Item], cata
         let raster = rasterise(&mut unzip(&archive)?, *cell).map_err(Error::at(&archive))?;
         write(&kept, &raster.png())?;
         let _ = std::fs::remove_file(archive);
-    }
+        Ok(())
+    };
+    let work: Vec<_> = sheets.iter().collect();
+    work.par_chunks(work.len().div_ceil(3)).try_for_each(|chunk| chunk.iter().copied().try_for_each(prepare))?;
     // A sheet at a time with those around it: all of a canton's would take
     // tens of gigabytes.
     let mut near: BTreeMap<Cell, Raster> = BTreeMap::new();

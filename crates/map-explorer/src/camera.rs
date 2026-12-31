@@ -3,7 +3,7 @@
 use map_runtime::ground::Ground;
 use crate::place::Place;
 use crate::roads::{aim, wrap, Aim};
-use crate::town::{Site, Town};
+use crate::town::{Site, Town, WALK_RADIUS};
 use glam::DVec3;
 use map_format::geo;
 use map_render::{Pose, View};
@@ -888,12 +888,17 @@ impl Camera {
         if wish == [0.; 2] && self.velocity[0].hypot(self.velocity[1]) < speed * 0.01 { self.velocity = [0.; 2]; }
         if self.velocity != [0.; 2] {
             let was = self.clone();
-            // Along a wall rather than through it. Who is inside may leave.
-            let free = |c: &Self| !world.town.solid(c.lat, c.lon, over) || world.town.solid(was.lat, was.lon, over);
-            for v in [self.velocity, [self.velocity[0], 0.], [0., self.velocity[1]], [0.; 2]] {
-                (self.lat, self.lon) = (was.lat, was.lon);
-                self.step(v[0] * dt, v[1] * dt);
-                if free(self) { break; }
+            // Slide along the actual wall, including diagonal alleys. Allow
+            // leaving a building when its collision data arrives late.
+            self.step(self.velocity[0] * dt, self.velocity[1] * dt);
+            if world.town.solid(self.lat, self.lon, over) && !world.town.solid(was.lat, was.lon, over) {
+                if let Some([x, y]) = world.town.wall_push(self.lat, self.lon, over, WALK_RADIUS + 0.001) {
+                    // Never push forward through the far side of a thin wall.
+                    if x * self.velocity[0] + y * self.velocity[1] < 0. { self.step(x, y); }
+                }
+                if world.town.solid(self.lat, self.lon, over) {
+                    (self.lat, self.lon) = (was.lat, was.lon);
+                }
             }
             let floor = self.floor;
             // Low flight follows the land, high flight keeps its height.
@@ -1229,6 +1234,32 @@ mod tests {
         c.look(1.3, -0.3, p.world());
         let now = c.pick([0.; 2], p.world()).0;
         assert!(geo::ecef(now.0, now.1, now.2).distance(geo::ecef(middle.0, middle.1, middle.2)) < 8.);
+    }
+
+    #[test]
+    fn slides_along_a_diagonal_wall_into_a_pedestrian_passage() {
+        use map_format::{proto::{Building, Line, Polygon, SemanticTile}, SEMANTIC_EXTENT, UNIT};
+        let unit = TILE.ancestor(UNIT);
+        let mut c = camera(0.5, 0.5, 277.73);
+        c.heading = -25.4_f64.to_radians();
+        let start = c.eye();
+        // An oblique approach just catches the corner of a pier, as at
+        // the entrance to the clock tower in Piazza San Marco.
+        let (s, k) = (-31_f64).to_radians().sin_cos();
+        let at = |x: f64, y: f64| {
+            let mut point = c.clone();
+            point.step(k * x + s * y, s * x - k * y);
+            unit.fraction(point.lat, point.lon).map(|v| (v * SEMANTIC_EXTENT).round() as i32)
+        };
+        let volume = |a, b, min_height_cm| Building {
+            polygon: Some(Polygon { rings: vec![Line::new([at(a, 4.), at(b, 4.), at(b, 12.), at(a, 12.)])] }),
+            min_height_cm, height_cm: 2000, ..Default::default()
+        };
+        let buildings = vec![volume(-10., 0.35, 0), volume(0.35, 3., 300), volume(3., 10., 0)];
+        let mut town = Town::default();
+        town.follow(&[SemanticTile { x: unit.x, y: unit.y, buildings, ..Default::default() }.into()], vec![]);
+        Place3(slope(), town).run(&mut c, 6., AHEAD);
+        assert!(c.eye().distance(start) > 15.);
     }
 
     #[test]

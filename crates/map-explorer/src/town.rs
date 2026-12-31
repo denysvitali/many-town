@@ -21,6 +21,8 @@ pub struct Site {
 
 type P = [f64; 2];
 
+pub(crate) const WALK_RADIUS: f64 = 0.3;
+
 struct Street {
     line: Vec<P>,
     /// Metres from the line to the lane on its right.
@@ -35,6 +37,14 @@ struct House {
     /// Metres above the ground.
     from: f64,
     to: f64,
+}
+
+impl House {
+    /// The builder measures pedestrian clearance from the pavement. The
+    /// camera reports eye height, so only add space for the top of the head.
+    fn blocks_eye(&self, eye: f64) -> bool {
+        eye < self.to + 0.5 && (eye + 0.2).max(2.2) > self.from
+    }
 }
 
 /// One unit, in metres east and south of its north-west corner.
@@ -94,7 +104,7 @@ fn segment_hit(a: P, b: P, c: P, d: P) -> Option<f64> {
 
 /// One may come down there.
 fn open(road: &Road) -> bool {
-    road.structure() != Structure::Tunnel && (drivable(road) || road.class == "pedestrian")
+    road.structure() != Structure::Tunnel && (drivable(road) || matches!(road.class.as_str(), "pedestrian" | "footway" | "path" | "steps"))
 }
 
 fn tree(prop: &Prop) -> bool {
@@ -141,7 +151,7 @@ impl Block {
     }
 
     fn blocked(&self, p: P) -> bool {
-        self.near(p, 0.6).any(|h| h.from < 3. && (inside(&h.rings, p) || away(&h.rings, p) < 0.6))
+        self.near(p, 0.6).any(|h| h.blocks_eye(crate::camera::EYE) && (inside(&h.rings, p) || away(&h.rings, p) < 0.6))
             || self.obstacles.iter().any(|o| o.overlaps(p, 0.6))
             || self.crowns.iter().any(|(c, r)| (c[0] - p[0]).hypot(c[1] - p[1]) < *r)
     }
@@ -219,7 +229,7 @@ impl Town {
     pub fn solid(&self, lat: f64, lon: f64, above: f64) -> bool {
         self.blocks.values().any(|(_, b)| {
             let p = b.local(lat, lon);
-            b.near(p, 0.3).any(|h| above < h.to + 0.5 && above > h.from - 2.2 && (inside(&h.rings, p) || away(&h.rings, p) < 0.3))
+            b.near(p, WALK_RADIUS).any(|h| h.blocks_eye(above) && (inside(&h.rings, p) || away(&h.rings, p) < WALK_RADIUS))
         })
     }
 
@@ -235,7 +245,7 @@ impl Town {
         for (_, b) in self.blocks.values() {
             let p = b.local(lat, lon);
             for h in b.near(p, radius) {
-                if !(above < h.to + 0.5 && above > h.from - 2.2) { continue; }
+                if !h.blocks_eye(above) { continue; }
                 let Some((q, d)) = closest_point(&h.rings, p) else { continue };
                 let inside_now = inside(&h.rings, p);
                 if !inside_now && d >= radius { continue; }
@@ -349,6 +359,18 @@ pub(crate) mod tests {
         assert!((clear[0] - 0.7 * tile.metres()).abs() > 2.5);
         // On a bridge's ramp's underside there is no room.
         assert!(metres(&land(0.25, 0.5, 1.2))[0] > 0.3 * tile.metres());
+    }
+
+    #[test]
+    fn an_arcade_leaves_headroom_from_the_pavement() {
+        let mut t = town();
+        let (lat, lon) = map_runtime::ground::sample::TILE.at(0.5, 0.4);
+        for (from, eye, blocked) in [(3., 1.6, false), (3., 2.73, false), (3., 3.1, true), (2.2, 1.6, false), (2., 1.6, true)] {
+            t.blocks.values_mut().next().unwrap().1.houses[0].from = from;
+            assert_eq!(t.solid(lat, lon, eye), blocked);
+            assert_eq!(t.wall_push(lat, lon, eye, WALK_RADIUS).is_some(), blocked);
+            assert_eq!(t.blocked(lat, lon), from < 2.2);
+        }
     }
 
     #[test]

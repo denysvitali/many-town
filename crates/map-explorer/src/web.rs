@@ -427,7 +427,7 @@ impl Explorer {
             let start = r.start?;
             Some(object(&[
                 ("id", r.id.as_str().into()), ("name", r.name.as_str().into()),
-                ("link", format!("#{:.7},{:.7},-,{:.1}", start.latitude, start.longitude, start.heading).into()),
+                ("link", format!("#{:.7},{:.7},above,{:.1},-38", start.latitude, start.longitude, start.heading).into()),
             ]))
         }).collect()
     }

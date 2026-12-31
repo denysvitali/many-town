@@ -166,6 +166,8 @@ pub struct Camera {
 
 #[derive(Clone, Copy, Debug)]
 enum Arrival {
+    /// Metres above the terrain, once loaded.
+    Above(f64),
     /// Wait above a street for its details.
     Street,
     /// A precise link can point below a bridge or into a tunnel.
@@ -189,8 +191,8 @@ impl Camera {
         camera
     }
 
-    /// To a place. With `drop` it is a street's, seen from above until
-    /// [`Self::arrive`].
+    /// To a place. With `drop`, positive heights are relative to terrain.
+    /// Zero starts above a street and descends on [`Self::arrive`].
     pub fn go(&mut self, p: &Place, drop: bool) {
         (self.lat, self.lon, self.height) = (p.lat.to_radians(), p.lon.to_radians(), p.height);
         (self.heading, self.pitch) = (p.heading.to_radians(), p.pitch.to_radians().clamp(-FRAC_PI_2, FRAC_PI_2));
@@ -198,7 +200,11 @@ impl Camera {
         self.velocity = [0.; 2];
         self.direct = false;
         self.tilted = false;
-        self.arrival = (!drop).then_some(Arrival::Altitude(p.height));
+        self.arrival = if drop {
+            (p.height > 0.).then_some(Arrival::Above(p.height))
+        } else {
+            Some(Arrival::Altitude(p.height))
+        };
         // Until the ground is known, near enough to want all it will need.
         if drop { self.height = 1500.; }
         self.floor = self.height - 50.;
@@ -837,7 +843,14 @@ impl Camera {
         let dt = dt.clamp(0., 0.1);
         if self.drop {
             let Some(g) = world.ground.top(self.lat, self.lon) else { return false };
-            self.overlook(g, world);
+            if let Some(Arrival::Above(offset)) = self.arrival {
+                self.floor = g;
+                self.height = g + offset;
+                self.arrival = None;
+                self.drop = false;
+            } else {
+                self.overlook(g, world);
+            }
             return true;
         }
         if !input.idle() { self.arrival = None; }
@@ -1251,6 +1264,19 @@ mod tests {
         let mut underground = camera(0.10, 0.7, 267.);
         underground.height = 276. + CLEARANCE;
         assert!(!underground.detailed(&ground));
+    }
+
+    #[test]
+    fn overview_stays_above_the_terrain() {
+        let p = Place3::new();
+        let at = camera(0.8, 0.5, 0.).place();
+        let (place, drop) = Place::parse(&format!("#{}, {},above,60,-32", at.lat, at.lon)).unwrap();
+        let mut c = Camera::new(&place, drop);
+        assert!(c.update(0.1, &STILL, p.world(), None) && !c.waiting());
+        c.arrive(p.world());
+        p.run(&mut c, 8., STILL);
+        assert!((c.height - 418.).abs() < 0.01 && c.destination().is_none());
+        assert!((c.place().pitch + 32.).abs() < 0.01);
     }
 
     #[test]

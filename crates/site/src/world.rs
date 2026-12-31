@@ -1,5 +1,5 @@
 //! Satellite overview. Regions can have streets without a town page or a package.
-use crate::content::{country_name, escape, sort_key, Place};
+use crate::content::{country_name, escape, overview_link, sort_key, Place};
 use map_format::proto::{Region, Snapshot};
 use map_format::{TileId, UNIT};
 use std::fmt::Write;
@@ -26,7 +26,17 @@ pub fn overview(snapshot: &Snapshot, places: &[Place]) -> (String, String) {
             let (lat, lon) = destination(r)?;
             let country = country_name(r.id.split_once('-').map_or("", |(code, _)| code));
             let names = places.iter().filter(|p| p.in_region(r)).map(|p| p.name.as_str()).collect::<Vec<_>>().join(" ");
-            Some((country, &r.name, lat, lon, names))
+            // A region can contain several towns. Use its namesake's camera only
+            // when it still sits on a tile of this region.
+            let id = match r.id.as_str() {
+                "ch-ticino-south" => "lugano",
+                id => id.split_once('-').map_or(id, |(_, slug)| slug),
+            };
+            let link = places
+                .iter()
+                .find(|p| p.id == id && p.in_region(r))
+                .map_or_else(|| overview_link([lat, lon]), |p| p.start.clone());
+            Some((country, &r.name, lat, lon, names, link))
         })
         .collect();
     entries.sort_by_cached_key(|(country, name, ..)| (country.clone(), sort_key(name)));
@@ -35,7 +45,7 @@ pub fn overview(snapshot: &Snapshot, places: &[Place]) -> (String, String) {
     let mut groups: Vec<(f64, f64, usize)> = Vec::new();
     let mut links = String::new();
     let mut pins = String::new();
-    for (country, name, lat, lon, names) in entries {
+    for (country, name, lat, lon, names, link) in entries {
         let group = groups.iter().position(|&(a, b, _)| (lat - a).hypot(lon - b) < 16.0).unwrap_or_else(|| {
             groups.push((lat, lon, 0));
             groups.len() - 1
@@ -43,8 +53,9 @@ pub fn overview(snapshot: &Snapshot, places: &[Place]) -> (String, String) {
         groups[group].2 += 1;
         writeln!(
             links,
-            r##"<a data-group="{group}" data-towns="{}" href="#{lat},{lon}">{} <small>{}</small></a>"##,
+            r##"<a data-group="{group}" data-towns="{}" href="{}">{} <small>{}</small></a>"##,
             escape(&names),
+            escape(&link),
             escape(name),
             escape(&country)
         )
@@ -67,6 +78,23 @@ mod tests {
     use super::*;
     use map_format::proto::Place;
     #[test]
+    fn globe_uses_the_town_camera_only_inside_its_region() {
+        let places = serde_json::from_str::<Vec<crate::content::Place>>(include_str!("../pages/places.json")).unwrap();
+        let tile = TileId::containing(43.7706345_f64.to_radians(), 11.2538904_f64.to_radians(), UNIT);
+        let region = Region {
+            id: "it-firenze".into(),
+            name: "Firenze".into(),
+            units: vec![tile.x, tile.y],
+            ..Default::default()
+        };
+        let mut snapshot = Snapshot { regions: vec![region], ..Default::default() };
+        let (_, links) = overview(&snapshot, &places);
+        assert!(links.contains(r##"href="#43.7706345,11.2538904,158.1,36.9,-11.3""##));
+        snapshot.regions[0].units[0] += 1;
+        assert!(overview(&snapshot, &places).1.contains(",above,"));
+    }
+
+    #[test]
     fn only_published_regions_have_pins_and_links() {
         let region = |lon: f64| {
             let tile = TileId::containing(0., lon.to_radians(), UNIT);
@@ -87,7 +115,7 @@ mod tests {
         assert!(pins.contains(">2</button>"));
         assert_eq!(links.matches("A &amp; B").count(), 3);
         assert!(links.contains("Switzerland"));
-        assert!(links.contains("#0,-90"));
+        assert!(links.contains(",-90,above,"));
         let mut stale = region(1.);
         stale.start = Some(Place::default());
         let (lat, lon) = destination(&stale).unwrap();

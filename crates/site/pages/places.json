@@ -86,7 +86,7 @@
     "name": "Venezia",
     "country": "IT",
     "about": "Venice in 3D. Follow the Grand Canal from Rio dei Tolentini under the Rialto Bridge to Piazza San Marco and the Doge’s Palace.",
-    "start": "#45.4339025,12.3375715,39,66.8,1.1",
+    "start": "#45.4315830,12.3374139,105,25,-21",
     "scenes": [
       {
         "id": "piazza-san-marco",
@@ -119,5 +119,31 @@
         "link": "#45.4330165,12.3416077,66,306.8,-14.5"
       }
     ]
-  }
+  },
+  {"id": "alpnach", "name": "Alpnach", "country": "CH", "start": "#46.9770951,8.2560179,2220,326,-21"},
+  {"id": "arth", "name": "Arth", "country": "CH", "start": "#47.0541393,8.4875029,1885,326,-21"},
+  {"id": "basel", "name": "Basel", "country": "CH", "start": "#47.5654232,7.6019955,445,220,-21"},
+  {"id": "bern", "name": "Bern", "country": "CH", "start": "#46.9177548,7.4380165,946,340,-21"},
+  {"id": "bettingen", "name": "Bettingen", "country": "CH", "start": "#47.5678662,7.6911330,845,326,-21"},
+  {"id": "chur", "name": "Chur", "country": "CH", "start": "#46.8457773,9.5361110,715,326,-21"},
+  {"id": "coldrerio", "name": "Coldrerio", "country": "CH", "start": "#45.8483366,8.9836980,455,326,-21"},
+  {"id": "fieschertal", "name": "Fieschertal", "country": "CH", "start": "#46.5454639,7.9870231,3690,326,-21"},
+  {"id": "firenze", "name": "Firenze", "country": "IT", "start": "#43.7706345,11.2538904,158.1,36.9,-11.3"},
+  {"id": "fribourg", "name": "Fribourg", "country": "CH", "start": "#46.8036556,7.1649069,730,326,-21"},
+  {"id": "geneve", "name": "Geneve", "country": "CH", "start": "#46.2049370,6.1483112,480,300,-21"},
+  {"id": "genova", "name": "Genova", "country": "IT", "start": "#44.4020678,8.9019254,145,38,-21"},
+  {"id": "interlaken", "name": "Interlaken", "country": "CH", "start": "#46.6865599,7.8567534,675,326,-21"},
+  {"id": "lausanne", "name": "Lausanne", "country": "CH", "start": "#46.5196700,6.6311730,626,326,-21"},
+  {"id": "luzern", "name": "Luzern", "country": "CH", "start": "#47.0487597,8.3103604,535,326,-21"},
+  {"id": "milano", "name": "Milano", "country": "IT", "start": "#45.4772810,9.1701611,224,135,-21"},
+  {"id": "motorways", "name": "Motorways", "country": "IT", "start": "#41.8899785,12.7607774,260,326,-21"},
+  {"id": "reichenbach-im-kandertal", "name": "Reichenbach im Kandertal", "country": "CH", "start": "#46.6441993,7.6542994,2460,326,-21"},
+  {"id": "roma", "name": "Roma", "country": "IT", "start": "#41.8883488,12.4893564,161,50,-21"},
+  {"id": "sion", "name": "Sion", "country": "CH", "start": "#46.2328729,7.3623844,610,326,-21"},
+  {"id": "st-gallen", "name": "St. Gallen", "country": "CH", "start": "#47.4217193,9.3798943,790,326,-21"},
+  {"id": "thun", "name": "Thun", "country": "CH", "start": "#46.7579819,7.6318917,700,326,-21"},
+  {"id": "trieste", "name": "Trieste", "country": "IT", "start": "#45.6767711,13.7534978,117,115,-21"},
+  {"id": "wildhaus", "name": "Wildhaus", "country": "CH", "start": "#47.2462724,9.3457725,2650,326,-21"},
+  {"id": "winterthur", "name": "Winterthur", "country": "CH", "start": "#47.4905886,8.7191054,555,326,-21"},
+  {"id": "zermatt", "name": "Zermatt", "country": "CH", "start": "#46.0226786,7.7486296,1730,190,-21"}
 ]

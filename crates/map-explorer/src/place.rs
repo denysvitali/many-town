@@ -19,16 +19,18 @@ impl Place {
 
     /// Everything after latitude and longitude may be missing. Without a
     /// height, or "-" for it, the second result says that it is still to be
-    /// found: on the street.
+    /// found on the street. "above" requests an overview relative to the terrain.
     pub fn parse(text: &str) -> Option<(Self, bool)> {
         let text = text.trim().trim_start_matches('#').replace("%2C", ",");
         let parts: Vec<&str> = text.split([',', ';', ' ']).map(str::trim).filter(|p| !p.is_empty()).collect();
         if !(2..=5).contains(&parts.len()) { return None; }
         let mut n = [0., 0., 0., 0., -2.];
-        let drop = parts.get(2).is_none_or(|h| *h == "-");
+        let above = parts.get(2) == Some(&"above");
+        let drop = above || parts.get(2).is_none_or(|h| *h == "-");
         for (_, (n, part)) in n.iter_mut().zip(&parts).enumerate().filter(|(i, _)| *i != 2 || !drop) {
             *n = part.trim_end_matches(['°', 'm']).parse().ok().filter(|v: &f64| v.is_finite())?;
         }
+        if above { n[2] = 140.; }
         let [lat, lon, height, heading, pitch] = n;
         let ok = lat.abs() <= 85. && lon.abs() <= 180. && (-500. ..=60_000.).contains(&height);
         ok.then_some((Self { lat, lon, height, heading: heading.rem_euclid(360.), pitch: pitch.clamp(-90., 90.) }, drop))

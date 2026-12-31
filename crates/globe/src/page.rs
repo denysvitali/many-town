@@ -250,7 +250,8 @@ pub fn start() -> Result<(), JsValue> {
     for n in 0..entries.length() {
         let entry: HtmlElement = entries.get(n).unwrap().unchecked_into();
         let link = entry.get_attribute("href").unwrap();
-        let Some((a, b)) = link.trim_start_matches('#').split_once(',') else { continue };
+        let mut fields = link.trim_start_matches('#').split(',');
+        let (Some(a), Some(b)) = (fields.next(), fields.next()) else { continue };
         let (Ok(lat), Ok(lon)) = (a.parse::<f64>(), b.parse::<f64>()) else { continue };
         let name = entry.first_child().unwrap().text_content().unwrap_or_default().trim().to_owned();
         let marker: HtmlElement = window().document().unwrap().create_element("button")?.unchecked_into();

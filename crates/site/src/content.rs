@@ -61,8 +61,10 @@ pub struct Place {
     pub name: String,
     #[serde(default)]
     pub country: String,
+    #[serde(default)]
     pub about: String,
     pub start: String,
+    #[serde(default)]
     pub scenes: Vec<Scene>,
     #[serde(skip)]
     pub landmark: String,
@@ -189,6 +191,18 @@ fn place_name(slug: &str) -> String {
         .join(" ")
 }
 
+/// Frame the target from about 200 m back, staying in its published tile.
+/// The viewer resolves "above" against local terrain, including mountain towns.
+pub fn overview_link([lat, lon]: [f64; 2]) -> String {
+    let tile = unit_of(lat, lon);
+    for (offset, heading) in [(-0.0018, 0), (0.0018, 180)] {
+        if unit_of(lat + offset, lon) == tile {
+            return format!("#{:.7},{lon},above,{heading},-30", lat + offset);
+        }
+    }
+    format!("#{lat},{lon},above,0,-75")
+}
+
 fn link_has_altitude(link: &str) -> bool {
     link.trim().trim_start_matches('#').split(',').nth(2).is_some_and(|h| !h.is_empty() && h.trim() != "-")
 }
@@ -234,19 +248,23 @@ pub fn filter_live(known: Vec<Place>, objects: Vec<Object>, coverage: &Coverage)
             }
         } else {
             let name = place_name(&place_id);
-            let about = format!("{name} in 3D, built from open data and by people who live there.");
             live_places.push(Place {
                 id: place_id,
                 name,
                 country: cc,
-                about,
-                start: best_obj.link.clone(),
+                about: String::new(),
+                start: overview_link(best_obj.at),
                 scenes: vec![],
                 landmark: best_obj.name.clone(),
             });
         }
     }
 
+    for p in &mut live_places {
+        if p.about.is_empty() {
+            p.about = format!("{} in 3D, built from open data and by people who live there.", p.name);
+        }
+    }
     live_places.sort_by(|a, b| sort_key(&a.name).cmp(&sort_key(&b.name)).then_with(|| a.id.cmp(&b.id)));
     live_objects.sort_by(|a, b| sort_key(&a.name).cmp(&sort_key(&b.name)).then_with(|| a.id.cmp(&b.id)));
     (live_places, live_objects)
@@ -560,7 +578,7 @@ mod tests {
         assert_eq!(places.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["roma", "zermatt"]);
         assert_eq!(places[0].country, "IT");
         assert_eq!(places[1].country, "CH");
-        assert_eq!(places[1].start, "#46.02,7.75,1626.9,326,-26");
+        assert!(places[1].start.contains(",above,") && cov.has_link(&places[1].start));
         assert_eq!(places[1].landmark, "Hinterdorfstrasse 7");
 
         let grouped = towns_by_country(&places, &objects);
@@ -574,6 +592,17 @@ mod tests {
         let values = [("a", "{{b}}".to_owned()), ("b", "x".to_owned())];
         assert_eq!(fill("1{{a}}2{{b}}3", &values).unwrap(), "1{{b}}2x3");
         assert!(fill("{{c}}", &values).is_err());
+    }
+
+    #[test]
+    fn curated_towns_open_with_a_downward_view() {
+        let places: Vec<Place> = serde_json::from_str(include_str!("../pages/places.json")).unwrap();
+        let mut ids = HashSet::new();
+        for p in places {
+            assert!(ids.insert(p.id.clone()), "duplicate town {}", p.id);
+            let pose: Vec<f64> = p.start.strip_prefix('#').unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+            assert!(pose.len() == 5 && pose.iter().all(|v| v.is_finite()) && pose[4] < 0., "{}", p.id);
+        }
     }
 
     #[test]

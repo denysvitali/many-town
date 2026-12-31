@@ -1,26 +1,32 @@
 //! Draws one model with WebGL 2, in the colours it was given: sun, sky, and a
 //! shadow on the ground.
 use crate::orbit::{Orbit, Vec3};
-use map_package::glb::Shape;
+use map_package::glb::{
+    albedo::{Albedo, Image},
+    Shape,
+};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlBuffer, WebGlProgram, WebGlUniformLocation};
+use web_sys::{ImageBitmap, WebGlTexture};
 
 const SUN: Vec3 = [0.55, 0.72, 0.42];
-/// Floats for each corner: place, normal, colour, and how much it mirrors.
-const CORNER: usize = 10;
+/// Floats for each corner: place, normal, colour, and reflectivity and texture coordinates.
+const CORNER: usize = 12;
 
 const VERTEX: &str = "#version 300 es
 layout(location=0) in vec3 at; layout(location=1) in vec3 normal; layout(location=2) in vec4 paint;
+layout(location=3) in vec2 uv; out vec2 coord;
 uniform mat4 view; uniform vec3 sun; uniform int part;
 out vec3 p; out vec3 n; out vec4 c;
 void main() {
-  p = at; n = normal; c = paint;
+  p = at; coord = uv; n = normal; c = paint;
   // The shadow is the model itself, pressed onto the ground along the light.
   if (part == 1) { p.y = max(p.y, 0.0); p -= sun * (p.y / sun.y); }
   gl_Position = view * vec4(p, 1.0);
 }";
 const FRAGMENT: &str = "#version 300 es
 precision highp float; precision highp int;
+in vec2 coord; uniform sampler2D albedo; uniform bool textured;
 in vec3 p; in vec3 n; in vec4 c;
 uniform vec3 eye, sun; uniform vec4 round_; uniform int part;
 out vec4 color;
@@ -34,6 +40,7 @@ void main() {
   float up = 0.5 + 0.5 * m.y;
   vec3 light = mix(vec3(0.20, 0.19, 0.17), vec3(0.40, 0.46, 0.55), up) + vec3(1.02, 0.95, 0.84) * max(dot(m, sun), 0.0);
   vec3 lit = c.rgb * light;
+  if (textured) lit *= texture(albedo, coord).rgb;
   vec3 back = reflect(-to, m);
   vec3 sky = mix(vec3(0.55, 0.62, 0.68), vec3(0.24, 0.42, 0.72), clamp(back.y * 1.4, 0.0, 1.0));
   sky += vec3(1.4) * pow(max(dot(back, sun), 0.0), 220.0);
@@ -42,7 +49,16 @@ void main() {
   color = vec4(shown(lit), 1.0);
 }";
 
+struct Batch {
+    image: Option<usize>,
+    first: i32,
+    count: i32,
+}
+
 pub struct Stage {
+    textures: Vec<Option<WebGlTexture>>,
+    batches: Vec<Batch>,
+    textured: Option<WebGlUniformLocation>,
     gl: Gl,
     buffer: WebGlBuffer,
     corners: i32,
@@ -63,7 +79,7 @@ impl Stage {
         gl.use_program(Some(&program));
         let buffer = gl.create_buffer().ok_or("no buffer")?;
         gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&buffer));
-        for (i, (size, offset)) in [(3, 0), (3, 3), (4, 6)].into_iter().enumerate() {
+        for (i, (size, offset)) in [(3, 0), (3, 3), (4, 6), (2, 10)].into_iter().enumerate() {
             gl.enable_vertex_attrib_array(i as u32);
             gl.vertex_attrib_pointer_with_i32(i as u32, size, Gl::FLOAT, false, CORNER as i32 * 4, offset * 4);
         }
@@ -73,21 +89,46 @@ impl Stage {
         gl.enable(Gl::DEPTH_TEST);
         gl.blend_func_separate(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA, Gl::ONE, Gl::ONE_MINUS_SRC_ALPHA);
         let (view, eye, round, part) = (find("view"), find("eye"), find("round_"), find("part"));
-        Ok(Self { buffer, corners: 0, view, eye, round, part, gl })
+        Ok(Self {
+            textures: vec![],
+            batches: vec![],
+            textured: find("textured"),
+            buffer,
+            corners: 0,
+            view,
+            eye,
+            round,
+            part,
+            gl,
+        })
     }
 
     /// Takes a model, or with `None` forgets the last one.
-    pub fn load(&mut self, shape: Option<&Shape>) -> Option<Orbit> {
+    pub fn load(&mut self, model: Option<(&Shape, &Albedo, &[Option<ImageBitmap>])>) -> Option<Orbit> {
         let (mut corners, mut low, mut high) = (Vec::new(), [f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        if let Some(shape) = shape {
+        self.batches.clear();
+        for texture in self.textures.drain(..).flatten() {
+            self.gl.delete_texture(Some(&texture));
+        }
+        if let Some((shape, maps, bitmaps)) = model {
+            for (image, bitmap) in maps.images.iter().zip(bitmaps) {
+                self.textures.push(bitmap.as_ref().and_then(|b| upload(&self.gl, image, b)));
+            }
             corners.reserve(shape.triangles.len() * 3 * CORNER);
-            for (triangle, paint) in shape.triangles.iter().zip(&shape.paints) {
+            for ((triangle, paint), face) in shape.triangles.iter().zip(&shape.paints).zip(&maps.faces) {
+                let image = face.as_ref().map(|f| f.image);
+                if let Some(last) = self.batches.last_mut().filter(|b| b.image == image) {
+                    last.count += 3;
+                } else {
+                    self.batches.push(Batch { image, first: (corners.len() / CORNER) as i32, count: 3 });
+                }
                 let [a, b, c] = triangle.map(|p| p.map(|v| v as f32));
                 let normal = unit(cross(minus(b, a), minus(c, a)));
                 let name = shape.material_names.get(paint.material).map_or("", String::as_str);
                 let mirror = if name.starts_with("glass") { 1.0 } else { 0.0 };
-                for p in [a, b, c] {
+                for (k, p) in [a, b, c].into_iter().enumerate() {
                     corners.extend(p.iter().chain(&normal).chain(&paint.color).chain([&mirror]));
+                    corners.extend(face.as_ref().map_or([0.; 2], |f| f.uv[k]));
                     for i in 0..3 {
                         (low[i], high[i]) = (low[i].min(p[i]), high[i].max(p[i]));
                     }
@@ -102,7 +143,7 @@ impl Stage {
             let far = o.radius * GROUND;
             for [x, z] in [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [1.0, -1.0]] {
                 corners.extend([o.middle[0] + x * far, 0.0, o.middle[2] + z * far]);
-                corners.extend([0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                corners.extend([0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
             }
         }
         self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.buffer));
@@ -125,7 +166,12 @@ impl Stage {
         // The model hides the ground, then the shadow falls where nothing stands, once in each place.
         let part = |n| gl.uniform1i(self.part.as_ref(), n);
         part(0);
-        gl.draw_arrays(Gl::TRIANGLES, 0, self.corners);
+        for batch in &self.batches {
+            let tex = batch.image.and_then(|i| self.textures.get(i)).and_then(Option::as_ref);
+            gl.uniform1i(self.textured.as_ref(), tex.is_some() as i32);
+            gl.bind_texture(Gl::TEXTURE_2D, tex);
+            gl.draw_arrays(Gl::TRIANGLES, batch.first, batch.count);
+        }
         gl.enable(Gl::BLEND);
         gl.depth_mask(false);
         part(2);
@@ -177,4 +223,31 @@ fn program(gl: &Gl) -> Result<WebGlProgram, JsValue> {
         return Err(gl.get_program_info_log(&program).unwrap_or_default().into());
     }
     Ok(program)
+}
+
+// sRGB storage makes sampling linear, like the material's baseColorFactor.
+// glTF UVs already start at the top left. Do not flip the bitmap.
+fn upload(gl: &Gl, image: &Image, bitmap: &ImageBitmap) -> Option<WebGlTexture> {
+    let tex = gl.create_texture()?;
+    gl.bind_texture(Gl::TEXTURE_2D, Some(&tex));
+    if gl
+        .tex_image_2d_with_u32_and_u32_and_image_bitmap(
+            Gl::TEXTURE_2D,
+            0,
+            Gl::SRGB8_ALPHA8 as i32,
+            Gl::RGBA,
+            Gl::UNSIGNED_BYTE,
+            bitmap,
+        )
+        .is_err()
+    {
+        gl.delete_texture(Some(&tex));
+        return None;
+    }
+    for (axis, value) in [Gl::TEXTURE_WRAP_S, Gl::TEXTURE_WRAP_T].into_iter().zip(image.wrap) {
+        gl.tex_parameteri(Gl::TEXTURE_2D, axis, value);
+    }
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MIN_FILTER, Gl::LINEAR_MIPMAP_LINEAR as i32);
+    gl.generate_mipmap(Gl::TEXTURE_2D);
+    Some(tex)
 }

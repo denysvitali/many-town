@@ -14,6 +14,7 @@ use web_sys::{
     AddEventListenerOptions, Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlDialogElement, HtmlElement,
     HtmlInputElement, HtmlSelectElement, MouseEvent, PointerEvent, Response, UrlSearchParams, WheelEvent, Window,
 };
+use web_sys::{Blob, ImageBitmap};
 
 struct Viewer {
     stage: Stage,
@@ -217,16 +218,29 @@ async fn show(model: &str) -> Result<(), JsValue> {
         return Err(format!("{model}: {}", response.status()).into());
     }
     let bytes = Uint8Array::new(&JsFuture::from(response.array_buffer()?).await?).to_vec();
-    let shape = glb::read(&bytes, MAX_TRIANGLES)?;
+    if bytes.len() as u64 > map_package::rules::MAX_MODEL {
+        return Err("model too large".into());
+    }
+    let (shape, maps) = glb::read_for_viewer(&bytes, MAX_TRIANGLES)?;
+    let mut bitmaps = Vec::new();
+    for image in &maps.images {
+        if VIEWER.with_borrow(|v| v.as_ref().is_none_or(|v| v.model != model)) {
+            break;
+        }
+        bitmaps.push(decode(image).await.ok());
+    }
     let calm = window().match_media("(prefers-reduced-motion:reduce)")?.is_some_and(|m| m.matches());
     VIEWER.with_borrow_mut(|viewer| {
         // Another one may have been opened in the meantime.
         if let Some(v) = viewer.as_mut().filter(|v| v.model == model) {
-            v.orbit = v.stage.load(Some(&shape));
+            v.orbit = v.stage.load(Some((&shape, &maps, &bitmaps)));
             (v.idle, v.then) = (!calm, 0.0);
             say("");
         }
     });
+    for bitmap in bitmaps.into_iter().flatten() {
+        bitmap.close();
+    }
     wake();
     Ok(())
 }
@@ -320,4 +334,15 @@ fn pointers() {
 
 fn place(e: &MouseEvent) -> [f32; 2] {
     [e.client_x() as f32, e.client_y() as f32]
+}
+
+async fn decode(image: &glb::albedo::Image) -> Result<ImageBitmap, JsValue> {
+    let parts = js_sys::Array::of1(&Uint8Array::from(image.bytes.as_slice()));
+    let blob = Blob::new_with_u8_array_sequence(&parts)?;
+    let bitmap: ImageBitmap = JsFuture::from(window().create_image_bitmap_with_blob(&blob)?).await?.dyn_into()?;
+    if [bitmap.width(), bitmap.height()] != image.size {
+        bitmap.close();
+        return Err("unexpected image dimensions".into());
+    }
+    Ok(bitmap)
 }

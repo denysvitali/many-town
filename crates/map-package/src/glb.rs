@@ -1,4 +1,6 @@
 //! Reads what a check needs from a GLB, trusting nothing in it.
+pub mod albedo;
+use albedo::Albedo;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -58,6 +60,14 @@ fn index(v: &Value) -> Option<usize> {
 }
 
 pub fn read(bytes: &[u8], limit: usize) -> Result<Shape, String> {
+    parse(bytes, limit, None).map(|(shape, _)| shape)
+}
+
+pub fn read_for_viewer(bytes: &[u8], limit: usize) -> Result<(Shape, Albedo), String> {
+    parse(bytes, limit, Some(Albedo::default())).map(|(shape, maps)| (shape, maps.unwrap_or_default()))
+}
+
+fn parse(bytes: &[u8], limit: usize, maps: Option<Albedo>) -> Result<(Shape, Option<Albedo>), String> {
     let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     must(bytes.len() >= 20 && bytes.starts_with(b"glTF"), "not a GLB file")?;
     must(word(4) == Some(2), "not glTF 2.0")?;
@@ -98,6 +108,7 @@ pub fn read(bytes: &[u8], limit: usize) -> Result<Shape, String> {
     )?;
 
     let mut reader = Reader {
+        maps,
         seen: vec![false; list(&json["nodes"]).len()],
         json: &json,
         bin: bin.unwrap_or_default(),
@@ -109,10 +120,11 @@ pub fn read(bytes: &[u8], limit: usize) -> Result<Shape, String> {
         reader.visit(root, &ONE, 0, false)?;
     }
     must(!reader.shape.triangles.is_empty(), "has no triangles in its scene")?;
-    Ok(reader.shape)
+    Ok((reader.shape, reader.maps))
 }
 
 struct Reader<'a> {
+    maps: Option<Albedo>,
     json: &'a Value,
     bin: &'a [u8],
     limit: usize,
@@ -174,6 +186,16 @@ impl<'a> Reader<'a> {
             }
         };
         let mut paint = material_paint(mat);
+        if let Some(maps) = &mut self.maps {
+            maps.faces.resize_with(self.shape.triangles.len() + count / 3, || None);
+            if let Some(m) = mat {
+                if self.albedo(part, m, count, order.as_ref()).is_some()
+                    && m["pbrMetallicRoughness"].get("baseColorFactor").is_none()
+                {
+                    paint.color = [1.; 3];
+                }
+            }
+        }
         (paint.material, paint.detail) = (mat_idx, detail);
         for i in (0..count).step_by(3) {
             paint.joined = i > 0

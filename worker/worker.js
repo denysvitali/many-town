@@ -4,7 +4,7 @@
 //       serves byte ranges of them but no CORS headers, so a web page can't read them directly
 //   zurich.many.town                                  many.town/zurich/, and the site's other files
 const SITE = "https://many.town";
-const RELEASE = "https://github.com/denysvitali/many-town/releases/download/maps";
+const RELEASE = "https://github.com/many-town/many-town/releases/download/maps";
 const PACK = /^\/(?:[a-z0-9-]+\.fsdmap|snapshot-[0-9a-f]{20}\.pb|(?:tiles-v1-[0-9a-f]{64}|regions-v1-[0-9a-f]{20})-\d+\.zst)$/;
 const TOWN = /^([a-z0-9-]+)\.many\.town$/;
 // GitHub signs its addresses for longer than this.

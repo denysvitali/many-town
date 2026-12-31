@@ -7,7 +7,7 @@ A viewer loads only the part of a [map](maps.md) around its drive. A static host
 Point the native renderer at the channel file and give it a persistent cache. Without a URL it stays offline. Without a writable cache configured it skips speculative downloads.
 
 ```sh
-export FSDVIZ_MAPS_URL=https://github.com/denysvitali/many-town/releases/download/maps/rolling.fsdmap
+export FSDVIZ_MAPS_URL=https://github.com/many-town/many-town/releases/download/maps/rolling.fsdmap
 export FSDVIZ_MAPS_CACHE=/var/cache/fsdviz/maps
 ```
 

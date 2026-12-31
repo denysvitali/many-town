@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 /// The published map. Only web pages need the Worker in front of it.
-pub const DEFAULT_URL: &str = "https://github.com/denysvitali/many-town/releases/download/maps/rolling.fsdmap";
+pub const DEFAULT_URL: &str = "https://github.com/many-town/many-town/releases/download/maps/rolling.fsdmap";
 
 /// Axis-aligned WGS84 bounding box in degrees.
 #[derive(Clone, Copy, Debug)]

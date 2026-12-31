@@ -24,7 +24,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// Where the browser reads the map: our `maps` release, through worker/.
 const MAPS: &str = "https://many-town.denys-358.workers.dev/rolling.fsdmap";
-const RELEASE: &str = "https://github.com/denysvitali/many-town/releases/download/maps";
+const RELEASE: &str = "https://github.com/many-town/many-town/releases/download/maps";
 
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
@@ -255,7 +255,7 @@ authorship, licence and consent, and nothing may be published before they agree.
 - [use.md](use.md): the prompt to bring an area of the map into any 3D project (glTF, 3D Tiles 1.1, GeoParquet, Three.js materials)
 - [skate](skate/): live Three.js street-skating demo streaming the real many.town 3D world
 - [objects](objects/): every object on the map, with its place, licence and a link to its model as GLB
-- [Source](https://github.com/denysvitali/many-town): the checker, the exporter, the plan and the design
+- [Source](https://github.com/many-town/many-town): the checker, the exporter, the plan and the design
 ";
 
 /// What authors paste: PROMPT.md below its first line.

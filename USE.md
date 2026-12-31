@@ -42,12 +42,12 @@ Choose the format that fits this project:
 | `geoparquet` | Routing, simulation, AI, DuckDB, QGIS, PyArrow | `roads.parquet`, `buildings.parquet`, `crossings.parquet`, `props.parquet`, `credits.json`, `CREDITS.md` |
 | `all` | Projects that want meshes and structured street/building data together | All of the above |
 
-Run the exporter from a checkout of [many-town](https://github.com/denysvitali/many-town) (or use the `many-town-export` binary if already installed):
+Run the exporter from a checkout of [many-town](https://github.com/many-town/many-town) (or use the `many-town-export` binary if already installed):
 
 ```sh
 cargo run --release -p map-export --bin many-town-export -- glb \
   --lat <LAT> --lon <LON> --radius <METRES> \
-  --url https://github.com/denysvitali/many-town/releases/download/maps/rolling.fsdmap \
+  --url https://github.com/many-town/many-town/releases/download/maps/rolling.fsdmap \
   --elevation <ground|sea> \
   --out <OUTPUT_DIR>
 ```
@@ -59,7 +59,7 @@ Useful flags:
 - `--zoom 14` for lighter overview meshes (default `16` for full street detail)
 - `--no-props` to omit stylized tree/lamp proxy boxes (the exact prop positions remain in `area.glb`'s `asset.extras.manyTown.props` and `props.parquet`)
 
-The exporter fetches open tiles directly from our [GitHub release](https://github.com/denysvitali/many-town/releases/tag/maps) (no account or API key needed) and verifies every tile's SHA-256 hash.
+The exporter fetches open tiles directly from our [GitHub release](https://github.com/many-town/many-town/releases/tag/maps) (no account or API key needed) and verifies every tile's SHA-256 hash.
 
 ## Step 3. Place it in this project's frame
 
@@ -85,7 +85,7 @@ Never stretch the whole city by a wrong projection factor (e.g. raw Web Mercator
 
 Every mesh in `area.glb` uses standard PBR (`pbrMetallicRoughness`) plus linear `COLOR_0` vertex colours, and names its materials `many-town:<material>` or `many-town:<material>.<finish>` (with structured metadata in `extras.manyTown`). It looks right in any glTF viewer out of the box.
 
-- **Three.js projects:** Include `sdk/three/materials.js` from [many-town](https://github.com/denysvitali/many-town/blob/main/sdk/three/materials.js) (MIT, zero dependencies), load `area.glb` with `GLTFLoader` (`three/addons/loaders/GLTFLoader.js`), and call:
+- **Three.js projects:** Include `sdk/three/materials.js` from [many-town](https://github.com/many-town/many-town/blob/main/sdk/three/materials.js) (MIT, zero dependencies), load `area.glb` with `GLTFLoader` (`three/addons/loaders/GLTFLoader.js`), and call:
 
   ```js
   import * as THREE from "three";

@@ -33,6 +33,7 @@ test("passes a part of a pack on, readable by every page", async () => {
   }
   // GitHub was asked only once where it lies, until that gets old.
   assert.equal(asked.length, 3);
+  assert.equal(asked[0].url, `https://github.com/many-town/many-town/releases/download/maps${PACK}`);
   assert.equal(asked[2].headers.get("range"), "bytes=10-13");
   wait(11 * 60 * 1000);
   await get(`https://w.dev${PACK}`, range);

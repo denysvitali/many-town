@@ -42,11 +42,9 @@ mod tests {
 
     #[test]
     fn only_cities_have_pins_and_links() {
-        let place = |name: &str, city: bool, start: &str| -> Place {
-            serde_json::from_value(serde_json::json!({
-                "id": "x", "name": name, "country": "CH", "city": city, "start": start,
-            }))
-            .unwrap()
+        let place = |name: &str, city: bool, start: &str| {
+            let place = serde_json::json!({"id": "x", "name": name, "country": "CH", "start": start});
+            Place { city, ..serde_json::from_value(place).unwrap() }
         };
         let (pins, links) = overview(&[
             place("Zug", true, "#0,0,above,0,-30"),

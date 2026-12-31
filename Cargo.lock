@@ -1938,6 +1938,7 @@ dependencies = [
 name = "site"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "map-format",
  "serde",
  "serde_json",

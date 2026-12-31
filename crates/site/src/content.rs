@@ -61,9 +61,8 @@ pub struct Place {
     pub name: String,
     #[serde(default)]
     pub country: String,
-    /// Listed on the home page. Set by hand: a package's place may be a village
-    /// or a motorway stop.
-    #[serde(default)]
+    /// Listed on the home page, see `cities.rs`.
+    #[serde(skip)]
     pub city: bool,
     #[serde(default)]
     pub about: String,
@@ -93,7 +92,7 @@ pub struct Object {
     pub place: String,
     pub link: String,
     kind: String,
-    at: [f64; 2],
+    pub at: [f64; 2],
     size: [f64; 3],
     model: String,
     bytes: f64,
@@ -498,7 +497,7 @@ mod tests {
                 id: "zurich".into(),
                 name: "Zürich".into(),
                 country: "CH".into(),
-                city: true,
+                city: false,
                 about: "Zürich".into(),
                 start: "#47.3700,8.5440,500,345,-22".into(),
                 scenes: vec![
@@ -511,7 +510,7 @@ mod tests {
                 id: "lugano".into(),
                 name: "Lugano".into(),
                 country: "CH".into(),
-                city: true,
+                city: false,
                 about: "Lugano".into(),
                 start: format!("#{},{},420,345,-14", lugano[0], lugano[1]),
                 scenes: vec![],
@@ -585,14 +584,7 @@ mod tests {
         let mut ids = HashSet::new();
         for p in places {
             assert!(ids.insert(p.id.clone()), "duplicate town {}", p.id);
-            let pose: Vec<f64> = p
-                .start
-                .strip_prefix('#')
-                .unwrap()
-                .replace("above", "0")
-                .split(',')
-                .map(|v| v.parse().unwrap())
-                .collect();
+            let pose: Vec<f64> = p.start.strip_prefix('#').unwrap().split(',').map(|v| v.parse().unwrap()).collect();
             assert!(pose.len() == 5 && pose.iter().all(|v| v.is_finite()) && pose[4] < 0., "{}", p.id);
         }
     }

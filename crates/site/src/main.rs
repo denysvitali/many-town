@@ -3,6 +3,7 @@
 //! The prompt appears on it in three places, all made from PROMPT.md. What
 //! changes with the build lies in a folder named by its content, so that a
 //! browser never mixes two versions. `content.rs` has the places and objects.
+mod cities;
 mod content;
 mod world;
 
@@ -54,10 +55,11 @@ fn main() -> Result<()> {
     let coverage = Coverage::from_snapshot(&snapshot)?;
     let all_objects: Vec<Object> = serde_json::from_slice(&fs::read(assets.join("objects.json"))?)?;
     let total_objects = all_objects.len();
-    let (places, objects) = filter_live(serde_json::from_str(&read("places.json")?)?, all_objects, &coverage);
+    let (mut places, objects) = filter_live(serde_json::from_str(&read("places.json")?)?, all_objects, &coverage);
     if places.is_empty() {
         return Err("no places are covered by the live map".into());
     }
+    cities::mark(&mut places, &objects)?;
     prune_catalogue(&assets, &objects)?;
 
     // For the progress bar: a compressed download doesn't say its length.

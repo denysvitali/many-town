@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+object-page = { path = "../object-page" }
 flate2 = "1"
 map-format = { workspace = true }
 serde = { version = "1", features = ["derive"] }

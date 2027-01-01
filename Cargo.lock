@@ -1324,6 +1324,8 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "map-package",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -1941,6 +1943,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "map-format",
+ "object-page",
  "serde",
  "serde_json",
 ]

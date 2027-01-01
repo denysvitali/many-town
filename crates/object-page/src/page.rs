@@ -2,8 +2,9 @@
 //!
 //! The address always says what is shown, so that it can be shared:
 //! `?q=words&place=zurich#ch/zh/zurich/opernhaus`.
+use crate::catalogue::{self, Card, Detail};
 use crate::draw::Stage;
-use crate::link::{self, plain};
+use crate::link;
 use crate::orbit::Orbit;
 use js_sys::Uint8Array;
 use map_package::{glb, rules::MAX_TRIANGLES};
@@ -28,6 +29,10 @@ struct Viewer {
 }
 
 thread_local! {
+    static INDEX: RefCell<Option<Vec<Card>>> = const { RefCell::new(None) };
+    static FETCHING: Cell<bool> = const { Cell::new(false) };
+    static LIST_URL: RefCell<String> = const { RefCell::new(String::new()) };
+    static SELECTED: Cell<Option<usize>> = const { Cell::new(None) };
     static VIEWER: RefCell<Option<Viewer>> = const { RefCell::new(None) };
     static TICK: Closure<dyn FnMut(f64)> = Closure::new(tick);
     static ASKED: Cell<bool> = const { Cell::new(false) };
@@ -58,30 +63,27 @@ fn on<E: JsCast + 'static>(target: &EventTarget, kind: &str, mut act: impl FnMut
     listener.forget();
 }
 
-fn cards() -> Vec<HtmlElement> {
-    let all = document().query_selector_all(".card").expect("a selector");
-    (0..all.length()).filter_map(|i| all.item(i)?.dyn_into().ok()).collect()
-}
-
 /// Starts the page in objects.html.
 #[wasm_bindgen]
 pub fn start() {
+    // The static HTML corresponds to the path without any filters.
+    LIST_URL.set(window().location().pathname().unwrap_or_default());
     for (id, kind) in [("find", "input"), ("place", "change")] {
         on(&find::<EventTarget>(id), kind, |_: Event| {
-            filter();
-            remember();
+            // A new search always starts on the first page.
+            replace(&format!("./{}", query()));
+            refresh();
         });
+    }
+    for id in ["pages", "more-pages"] {
+        on(&find::<EventTarget>(id), "click", turn_page);
     }
     let dialog: HtmlDialogElement = find("viewer");
     on(&dialog, "close", |_: Event| {
-        VIEWER.with_borrow_mut(|v| {
-            if let Some(v) = v {
-                v.orbit = v.stage.load(None);
-                v.model.clear();
-            }
-        });
-        // Leaves no entry behind that would open it again.
-        remember();
+        SELECTED.set(None);
+        reset_model();
+        let path = window().location().pathname().unwrap_or_default();
+        replace(&format!("{path}{}", query()));
     });
     let outside = dialog.clone();
     on(&dialog, "click", move |e: MouseEvent| {
@@ -98,102 +100,201 @@ pub fn start() {
     follow();
 }
 
-/// Shows what the address says.
+/// Back, forward and links from other pages restore both filters.
 fn follow() {
-    let asked = address();
-    find::<HtmlInputElement>("find").set_value(&asked.get("q").unwrap_or_default());
+    let search = window().location().search().unwrap_or_default();
+    let params = UrlSearchParams::new_with_str(&search).expect("a query string");
+    find::<HtmlInputElement>("find").set_value(&params.get("q").unwrap_or_default());
     let place: HtmlSelectElement = find("place");
-    place.set_value(&asked.get("place").unwrap_or_default());
+    place.set_value(&params.get("place").unwrap_or_default());
     if place.selected_index() < 0 {
-        // A place we don't have.
         place.set_value("");
     }
-    filter();
-    open();
+    refresh();
 }
 
-/// Writes the filters into the address, without an object. It replaces the
-/// entry in the history: going back doesn't undo letter by letter.
-fn remember() {
-    let asked = address();
+fn query() -> String {
+    let params = UrlSearchParams::new().expect("a query string");
     let words = find::<HtmlInputElement>("find").value();
-    for (name, value) in [("q", words.trim()), ("place", &find::<HtmlSelectElement>("place").value())] {
-        if value.is_empty() {
-            asked.delete(name);
-        } else {
-            asked.set(name, value);
+    for (key, value) in [("q", words.trim()), ("place", &find::<HtmlSelectElement>("place").value())] {
+        if !value.is_empty() {
+            params.set(key, value);
         }
     }
-    let mut to = window().location().pathname().unwrap_or_default();
-    let asked = String::from(asked.to_string());
-    if !asked.is_empty() {
-        to = to + "?" + &asked;
+    let s = String::from(params.to_string());
+    if s.is_empty() {
+        s
+    } else {
+        format!("?{s}")
     }
-    window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&to))).ok();
 }
 
-fn address() -> UrlSearchParams {
-    let search = window().location().search().unwrap_or_default();
-    UrlSearchParams::new_with_str(&search).expect("any text will do")
+fn replace(url: &str) {
+    window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(url))).ok();
 }
 
-fn filter() {
-    let words = plain(&find::<HtmlInputElement>("find").value());
-    let place = find::<HtmlSelectElement>("place").value();
-    let mut shown = 0;
-    for card in cards() {
-        let text = plain(&card.text_content().unwrap_or_default());
-        let fits = (place.is_empty() || card.get_attribute("data-place").as_ref() == Some(&place))
-            && words.split_whitespace().all(|w| text.contains(w));
-        card.set_hidden(!fits);
-        shown += u32::from(fits);
+/// Ordinary links load their own HTML page. For search results the browser
+/// already has the index, so keep it through page turns and history changes.
+fn turn_page(event: MouseEvent) {
+    if event.button() != 0 || event.ctrl_key() || event.meta_key() || event.alt_key() || event.shift_key() {
+        return;
     }
-    let count = match shown {
-        0 => "Nothing found".into(),
-        1 => "1 object".into(),
-        n => format!("{n} objects"),
+    let Some(link) = event.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|e| e.get_attribute("href"))
+    else {
+        return;
     };
-    find::<Element>("count").set_text_content(Some(&count));
+    if !link.contains('?') {
+        return;
+    }
+    if window().history().and_then(|h| h.push_state_with_url(&JsValue::NULL, "", Some(&link))).is_ok() {
+        event.prevent_default();
+        follow();
+        find::<HtmlElement>("count").focus().ok();
+        find::<Element>("gallery").scroll_into_view();
+    }
 }
 
-/// Opens the object in the address, or closes the viewer if there is none.
-fn open() {
-    let hash = window().location().hash().unwrap_or_default();
-    let asked = hash.strip_prefix('#').unwrap_or_default();
-    let asked = js_sys::decode_uri_component(asked).map_or_else(|_| asked.to_owned(), String::from);
-    let cards = cards();
-    let ids: Vec<String> = cards.iter().map(|c| c.id()).collect();
-    let Some(card) = link::find(&ids, &asked).map(|i| &cards[i]) else {
-        return find::<HtmlDialogElement>("viewer").close();
+fn assets() -> String {
+    find::<Element>("gallery").get_attribute("data-assets").expect("the catalogue folder")
+}
+
+fn visible(asked: &str) -> Option<usize> {
+    let cards = find::<Element>("cards").query_selector_all(".card").ok()?;
+    (0..cards.length()).find_map(|i| {
+        let card: Element = cards.item(i)?.dyn_into().ok()?;
+        if card.id() != asked {
+            return None;
+        }
+        card.get_attribute("data-index")?.parse().ok()
+    })
+}
+
+/// The index is only needed to search or resolve a link outside the
+/// current page. Multiple keystrokes during the first fetch share it.
+fn load_index() {
+    if FETCHING.replace(true) {
+        return;
+    }
+    let count: Element = find("count");
+    let previous = count.text_content();
+    count.set_text_content(Some("Loading…"));
+    spawn_local(async move {
+        let result = json::<Vec<Card>>(&format!("{}objects/search.json", assets())).await;
+        FETCHING.set(false);
+        match result {
+            Ok(cards) => {
+                count.set_text_content(previous.as_deref());
+                INDEX.set(Some(cards));
+                refresh();
+            }
+            Err(error) => {
+                web_sys::console::error_1(&error);
+                count.set_text_content(Some("Couldn’t load the catalogue. Try again."));
+            }
+        }
+    });
+}
+
+fn refresh() {
+    let location = window().location();
+    let path = location.pathname().unwrap_or_default();
+    let query = query();
+    let key = format!("{path}{query}");
+    let hash = location.hash().unwrap_or_default();
+    let raw = hash.strip_prefix('#').unwrap_or_default();
+    let asked = js_sys::decode_uri_component(raw).map_or_else(|_| raw.to_owned(), String::from);
+    let current = if asked.is_empty() { None } else { visible(&asked) };
+    let redraw = LIST_URL.with_borrow(|last| last != &key);
+    if (redraw || (!asked.is_empty() && current.is_none())) && INDEX.with_borrow(Option::is_none) {
+        load_index();
+        return;
+    }
+    if redraw {
+        INDEX.with_borrow(|index| {
+            let cards = index.as_ref().expect("loaded");
+            let words = find::<HtmlInputElement>("find").value();
+            let place = find::<HtmlSelectElement>("place").value();
+            let results = catalogue::matches(cards, &words, &place);
+            let n = path.rsplit('/').next().unwrap_or_default().trim_end_matches(".html").parse().unwrap_or(1);
+            let page = catalogue::render(cards, &results, n, &assets(), &query);
+            document().set_title(&page.title);
+            find::<Element>("cards").set_inner_html(&page.cards);
+            find::<Element>("count").set_text_content(Some(&page.count));
+            for id in ["pages", "more-pages"] {
+                find::<Element>(id).set_inner_html(&page.pager);
+            }
+        });
+    }
+    LIST_URL.set(key);
+    let selected = current.or_else(|| {
+        if asked.is_empty() {
+            return None;
+        }
+        INDEX.with_borrow(|cards| {
+            let ids = cards.as_ref()?.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+            let i = link::find(&ids, &asked)?;
+            if ids[i] != asked {
+                replace(&format!("#{}", ids[i].replace('%', "%25")));
+            }
+            Some(i)
+        })
+    });
+    let Some(index) = selected else {
+        find::<HtmlDialogElement>("viewer").close();
+        return;
     };
-    // A short or older link becomes the lasting one.
-    if let Some(own) = card.query_selector("a").ok().flatten().and_then(|a| a.get_attribute("href")) {
-        if own != hash {
-            window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&own))).ok();
-        }
+    open(index);
+}
+
+async fn json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, JsValue> {
+    let response: Response = JsFuture::from(window().fetch_with_str(url)).await?.dyn_into()?;
+    if !response.ok() {
+        return Err(format!("{url}: {}", response.status()).into());
     }
-    let facts: Element = find("facts");
-    // The card has it all, more of it than it shows.
-    facts.set_inner_html("");
-    for part in [".about h3", ".about dl", ".about .actions"] {
-        if let Some(copy) = card.query_selector(part).ok().flatten().and_then(|e| e.clone_node_with_deep(true).ok()) {
-            facts.append_child(&copy).ok();
-        }
+    let bytes = Uint8Array::new(&JsFuture::from(response.array_buffer()?).await?).to_vec();
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string().into())
+}
+
+fn open(index: usize) {
+    if SELECTED.replace(Some(index)) == Some(index) {
+        return;
     }
+    reset_model();
+    find::<Element>("facts").set_text_content(None);
     let dialog: HtmlDialogElement = find("viewer");
     if !dialog.open() {
         dialog.show_modal().ok();
     }
-    let model = card.get_attribute("data-model").unwrap_or_default();
     say("Loading the model…");
     spawn_local(async move {
-        if let Err(error) = show(&model).await {
+        let detail = json::<Detail>(&format!("{}objects/{index}.json", assets())).await;
+        if SELECTED.get() != Some(index) {
+            return;
+        }
+        let result = match detail {
+            Ok(detail) => {
+                find::<Element>("facts").set_inner_html(&detail.facts);
+                show(&detail.model).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
             web_sys::console::error_1(&error);
-            if VIEWER.with_borrow(|v| v.as_ref().is_none_or(|v| v.model == model)) {
+            if SELECTED.get() == Some(index) {
                 say("The model can't be shown here.");
             }
         }
     });
+}
+
+fn reset_model() {
+    VIEWER.with_borrow_mut(|v| {
+        if let Some(v) = v {
+            v.orbit = v.stage.load(None);
+            v.model.clear();
+        }
+    });
+    wake();
 }
 
 fn say(text: &str) {

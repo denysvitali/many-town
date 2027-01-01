@@ -12,6 +12,7 @@ use content::{escape, fill, filter_live, options, place_options_by_country, plac
 use map_format::object::snapshot_id;
 use map_format::proto::{Channel, Snapshot};
 use map_format::{Message, FORMAT};
+use object_page::catalogue as gallery;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::error::Error;
@@ -64,6 +65,7 @@ fn main() -> Result<()> {
     }
     cities::mark(&mut places, &objects)?;
     prune_catalogue(&assets, &objects)?;
+    let cards = gallery_assets(&assets, &places, &objects)?;
 
     // For the progress bar: a compressed download doesn't say its length.
     let size = fs::metadata(&binary)?.len().to_string();
@@ -79,7 +81,7 @@ fn main() -> Result<()> {
             ("maps", MAPS.to_owned()),
             ("wasm", size.clone()),
             ("start", start.to_owned()),
-            ("count", home::number(objects.len())),
+            ("count", gallery::number(objects.len())),
             ("assets", format!("{up}{folder}/")),
             ("places_json", picker_json.clone()),
         ];
@@ -113,18 +115,22 @@ fn main() -> Result<()> {
         fs::write(dist.join(&place.id).join("index.html"), page("town.html", "../", &place.start, &values)?)?;
     }
     let assets = format!("../{folder}/");
-    let list = [
-        ("places", place_options_by_country(&places)),
-        (
-            "cards",
-            places
-                .iter()
-                .flat_map(|p| objects.iter().filter(|o| o.place == p.id).map(|o| o.card(p, &assets)))
-                .collect(),
-        ),
-    ];
-    fs::create_dir(dist.join("objects"))?;
-    fs::write(dist.join("objects/index.html"), page("objects.html", "../", start, &list)?)?;
+    let directory = dist.join("objects");
+    fs::create_dir(&directory)?;
+    let indices: Vec<_> = (0..cards.len()).collect();
+    let choices = place_options_by_country(&places);
+    for n in 1..=gallery::pages(cards.len()) {
+        let listing = gallery::render(&cards, &indices, n, &assets, "");
+        let values = [
+            ("places", choices.clone()),
+            ("cards", listing.cards),
+            ("pager", listing.pager),
+            ("range", listing.count),
+            ("title", listing.title),
+        ];
+        let file = if n == 1 { "index.html".to_string() } else { gallery::path(n) };
+        fs::write(directory.join(file), page("objects.html", "../", start, &values)?)?;
+    }
     fs::write(dist.join("join.md"), &join_prompt)?;
     fs::write(dist.join("use.md"), &use_prompt)?;
     fs::write(dist.join("llms.txt"), LLMS)?;
@@ -185,6 +191,22 @@ fn fetch(url: &str) -> Result<Vec<u8>> {
         return Err(format!("curl {url} failed: {}", stderr.trim()).into());
     }
     Ok(output.stdout)
+}
+
+/// Assign indices after live coverage filtering, in the same place/name
+/// order used by the HTML pages. The assets hash versions all three together.
+fn gallery_assets(assets: &Path, places: &[content::Place], objects: &[Object]) -> Result<Vec<gallery::Card>> {
+    let mut cards = Vec::with_capacity(objects.len());
+    let dir = assets.join("objects");
+    for place in places {
+        for object in objects.iter().filter(|o| o.place == place.id) {
+            let (card, detail) = object.listing(place);
+            fs::write(dir.join(format!("{}.json", cards.len())), serde_json::to_vec(&detail)?)?;
+            cards.push(card);
+        }
+    }
+    fs::write(dir.join("search.json"), serde_json::to_vec(&cards)?)?;
+    Ok(cards)
 }
 
 /// Drops portraits and `objects.json` entries for objects that are not on the live map.

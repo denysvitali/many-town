@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{count}} objects in 3D – many.town</title>
+<title>{{title}}</title>
 <meta name="description" content="Every object that was modelled for many.town: turn it, see where it stands and who made it, and download it.">
 <meta property="og:title" content="The objects of many.town">
 <meta property="og:description" content="Turn them, see where they stand and who made them, and download them.">
@@ -16,15 +16,19 @@
   <nav><a href="../#gallery">Explore</a><a href="../#join">Add your town</a><a href="https://github.com/many-town/many-town">GitHub</a></nav>
 </header>
 <main class="sheet">
-<section>
+<section id="gallery" data-assets="{{assets}}">
   <h1>Objects</h1>
   <p>Buildings, bridges and fountains that people modelled for the map. Open one to turn it around.</p>
   <form class="search" onsubmit="return false">
     <input id="find" type="search" aria-label="Find an object" placeholder="Find an object" autocomplete="off">
     <select id="place" aria-label="Place"><option value="">All places</option>{{places}}</select>
-    <output id="count">{{count}} objects</output>
   </form>
-  <div class="cards">{{cards}}</div>
+  <div class="results">
+    <output id="count" tabindex="-1" aria-live="polite">{{range}}</output>
+    <nav id="pages" class="pager" aria-label="Object pages">{{pager}}</nav>
+  </div>
+  <div id="cards" class="cards">{{cards}}</div>
+  <nav id="more-pages" class="pager" aria-label="More object pages">{{pager}}</nav>
 </section>
 </main>
 <dialog id="viewer" aria-label="Object">

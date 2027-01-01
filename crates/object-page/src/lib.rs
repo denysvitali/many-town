@@ -1,7 +1,6 @@
-//! The page of the map's objects. `crates/site` writes the list as plain
-//! HTML, so that it can be read without this. `page` searches it and opens an
-//! object, which `link` finds, `draw` shows its model, and `orbit` is the way
-//! around it.
+//! The site writes numbered HTML pages with the same cards and links the
+//! browser uses for search results. Only the viewer needs model details.
+pub mod catalogue;
 pub mod link;
 pub mod orbit;
 

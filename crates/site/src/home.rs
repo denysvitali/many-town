@@ -95,14 +95,6 @@ pub fn showcase(places: &[Place], objects: &[Object], coverage: &Coverage, asset
     show
 }
 
-pub fn number(n: usize) -> String {
-    if n < 1000 {
-        n.to_string()
-    } else {
-        format!("{},{:03}", number(n / 1000), n % 1000)
-    }
-}
-
 pub fn featured(places: &[Place], objects: &[Object], assets: &str) -> String {
     [
         "it/laz/roma/colosseo",

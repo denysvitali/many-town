@@ -4,6 +4,8 @@
 //! it is escaped, and addresses must be of the web.
 use map_format::proto::Snapshot;
 use map_format::{TileId, UNIT};
+pub use object_page::catalogue::escape;
+use object_page::catalogue::{Card, Detail};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -331,8 +333,8 @@ impl Object {
         )
     }
 
-    /// In the list. Opened, the viewer shows what `.about` has.
-    pub fn card(&self, place: &Place, assets: &str) -> String {
+    /// Keep the facts and model URL out of the listing and its search index.
+    pub fn listing(&self, place: &Place) -> (Card, Detail) {
         let [w, d, h] = self.size;
         let known = match self.evidence.as_str() {
             "surveyed" => "Surveyed",
@@ -342,34 +344,38 @@ impl Object {
             "invented" => "Invented",
             _ => "Partly guessed, from what is known",
         };
-        let as_of = self.observed.as_deref().map(|o| format!(", as of {}", escape(o))).unwrap_or_default();
-        let mut facts = format!(
-            "<dt>Place</dt><dd><a href=\"../{}/{}\">{}, {:.5}, {:.5}</a></dd>",
-            escape(&place.id),
-            escape(&self.link),
-            escape(&place.name),
-            self.at[0],
-            self.at[1]
-        );
+        let as_of = self.observed.as_deref().map(|o| format!(", as of {o}")).unwrap_or_default();
+        let location = format!("{}, {:.5}, {:.5}", place.name, self.at[0], self.at[1]);
+        let size = format!("{w:.0} × {d:.0} m, {h:.0} m high");
+        let model = format!("{} triangles, {:.1} MB", self.triangles, self.bytes / 1e6);
+        let card = Card {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            place: place.id.clone(),
+            picture: self.picture.clone(),
+            link: self.link.clone(),
+            location: location.clone(),
+            keywords: format!("{} {size} {known}{as_of} {} {} {model}", self.kind, self.credit, self.licence),
+        };
+        let map = format!("../{}/{}", escape(&place.id), escape(&self.link));
         let by = if self.url.starts_with("https://") {
             format!("<a href=\"{}\" rel=\"nofollow\">{}</a>", escape(&self.url), escape(&self.credit))
         } else {
             escape(&self.credit)
         };
-        let _ = write!(facts, "<dt>Kind</dt><dd>{}</dd>", escape(&self.kind));
-        let _ = write!(facts, "<dt>Size</dt><dd>{w:.0} × {d:.0} m, {h:.0} m high</dd>");
-        let _ = write!(facts, "<dt>Known</dt><dd>{known}{as_of}</dd>");
-        let _ = write!(facts, "<dt>By</dt><dd>{by}, {}</dd>", escape(&self.licence));
-        let _ = write!(facts, "<dt>Model</dt><dd>{} triangles, {:.1} MB</dd>", self.triangles, self.bytes / 1e6);
-        let (id, name, model) = (escape(&self.id), escape(&self.name), escape(&self.model));
-        format!(
-            "<article class=\"card\" id=\"{id}\" data-place=\"{}\" data-model=\"{model}\"><a href=\"#{}\" title=\"Turn it\">{}</a><div class=\"about\"><h3>{name}</h3><dl>{facts}</dl><p class=\"actions\"><a class=\"button\" href=\"../{}/{}\">See it on the map</a><a class=\"button\" href=\"{model}\" download>Download GLB</a></p></div></article>\n",
-            escape(&place.id),
-            self.anchor(),
-            self.picture(assets),
-            escape(&place.id),
-            escape(&self.link),
-        )
+        let facts = format!(
+            r#"<h3>{}</h3><dl><dt>Place</dt><dd><a href="{map}">{}</a></dd>
+<dt>Kind</dt><dd>{}</dd><dt>Size</dt><dd>{size}</dd><dt>Known</dt><dd>{known}{}</dd>
+<dt>By</dt><dd>{by}, {}</dd><dt>Model</dt><dd>{model}</dd></dl>
+<p class="actions"><a class="button" href="{map}">See it on the map</a><a class="button" href="{}" download>Download GLB</a></p>"#,
+            escape(&self.name),
+            escape(&location),
+            escape(&self.kind),
+            escape(&as_of),
+            escape(&self.licence),
+            escape(&self.model)
+        );
+        (card, Detail { model: self.model.clone(), facts })
     }
 }
 
@@ -422,10 +428,6 @@ pub fn places_json(places: &[Place], objects: &[Object]) -> String {
         })
         .collect();
     serde_json::to_string(&list).expect("JSON").replace("</", "<\\/").replace("<!--", "<\\!--")
-}
-
-pub fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// Puts values where a template says `{{name}}`. What a value contains is never
@@ -487,7 +489,10 @@ mod tests {
         );
         assert_eq!(places.iter().map(|p| &p.name[..]).collect::<Vec<_>>(), ["Rome"]);
         assert_eq!(objects.len(), 1);
-        for html in [o.card(&places[0], ""), o.small(&places[0], ""), options(&places, std::slice::from_ref(&o))] {
+        let (card, detail) = o.listing(&places[0]);
+        for html in
+            [card.html(0, ""), detail.facts, o.small(&places[0], ""), options(&places, std::slice::from_ref(&o))]
+        {
             assert!(!html.contains("<script>") && !html.contains("<img>") && !html.contains("javascript:"), "{html}");
             assert!(!html.contains("a\"b"), "{html}");
         }

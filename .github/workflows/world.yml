@@ -80,7 +80,8 @@ jobs:
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             cargo build --locked --release -p map-package --bin many-town
           else
-            cargo build --locked --release -p map-package --bin many-town -p map-builder
+            cargo build --locked --release -p map-package --bin many-town -p map-builder --bin map-builder
+            test -x target/release/map-builder
             cp scripts/maps-release.sh target/release/
           fi
       - name: Read the current OSM generation

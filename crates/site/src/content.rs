@@ -47,7 +47,7 @@ fn unit_of(lat: f64, lon: f64) -> Option<(u32, u32)> {
     })
 }
 
-pub fn link_coords(link: &str) -> Option<[f64; 2]> {
+fn link_coords(link: &str) -> Option<[f64; 2]> {
     let mut parts = link.trim().trim_start_matches('#').split(',');
     let lat: f64 = parts.next()?.trim().parse().ok()?;
     let lon: f64 = parts.next()?.trim().parse().ok()?;
@@ -616,6 +616,7 @@ mod tests {
         let coverage = coverage_of(&[at]);
         let show = crate::home::showcase(&places, &[], &coverage, "");
         assert_eq!(show.start, tower.link);
+        assert!(show.views.contains(r##"data-portrait="#47.36901,8.54264,480,29,-14""##));
         assert!(show.views.contains("fetchpriority=\"high\"") && !show.views.contains("objects/#"));
         assert!(show.choices.contains("aria-pressed=\"true\"") && !show.choices.contains("venezia"));
         let linked = crate::home::showcase(&places, &[tower], &coverage, "");

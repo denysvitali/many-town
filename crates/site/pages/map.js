@@ -46,7 +46,11 @@ function move(home) {
 function explore(link) {
   if (state.contains("failed")) return;
   const view = document.querySelector(".view:not([hidden])");
-  if (view && link === view.querySelector(".location").hash) find("still").src = view.querySelector("img").src;
+  if (view && link === view.querySelector(".location").hash) {
+    const still = find("still");
+    still.style.objectPosition = view.querySelector(".landmark")?.style.left || "center";
+    still.src = view.querySelector("img").src;
+  }
   state.remove("live");
   state.add("exploring");
   move(document.body);
@@ -68,15 +72,24 @@ for (const tile of document.querySelectorAll(".tile")) tile.querySelector("a").o
 };
 for (const button of document.querySelectorAll(".tile .whole")) button.onclick = () => explore();
 // Keep the camera link and the loading picture in sync with the chosen city.
-const choices = document.querySelectorAll(".choices button");
-for (const button of choices) button.onclick = () => {
-  for (const choice of choices) {
-    const view = find(choice.getAttribute("aria-controls"));
-    view.hidden = choice !== button;
-    choice.setAttribute("aria-pressed", String(!view.hidden));
-    if (!view.hidden) find("enter").href = view.querySelector(".location").hash;
+const portrait = matchMedia("(orientation: portrait)");
+for (const button of document.querySelectorAll(".choices button")) {
+  const view = find(button.getAttribute("aria-controls"));
+  const place = view.querySelector(".location"), wide = place.hash;
+  function aim() {
+    place.href = portrait.matches ? place.dataset.portrait : wide;
+    if (!view.hidden) find("enter").href = place.hash;
   }
-};
+  button.onclick = () => {
+    document.querySelector(".view:not([hidden])").hidden = true;
+    document.querySelector('.choices [aria-pressed="true"]').setAttribute("aria-pressed", "false");
+    view.hidden = false;
+    button.setAttribute("aria-pressed", "true");
+    aim();
+  };
+  portrait.addEventListener("change", aim);
+  aim();
+}
 
 // A link to a place on the map. The page of a town is all map.
 function linked() {

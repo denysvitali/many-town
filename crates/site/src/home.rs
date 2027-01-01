@@ -1,32 +1,45 @@
 //! The front page selects from the published places and catalogue only.
-use crate::content::{country_name, escape, link_coords, Coverage, Object, Place};
+use crate::content::{country_name, escape, Coverage, Object, Place};
 use std::fmt::Write;
 
-/// Each cover is a map-shot at this exact link. The point on the model
-/// is in percent of the uncropped picture, measured from the top left.
+/// The wide map-shot leaves room for type on the left. On a tall screen
+/// turn toward the landmark from the same spot so it stays in the frame.
 struct Cover {
     place: &'static str,
-    link: &'static str,
+    position: [f64; 3],
+    heading: u16,
+    portrait_heading: u16,
+    pitch: i16,
     model: &'static str,
+    /// Percent of the uncropped picture, measured from the top left.
     point: [f32; 2],
 }
 
 const COVERS: &[Cover] = &[
     Cover {
         place: "venezia",
-        link: "#45.43287,12.34162,74,280,-14",
+        position: [45.43287, 12.34162, 74.0],
+        heading: 280,
+        portrait_heading: 300,
+        pitch: -14,
         model: "it/ven/venezia/campanile-di-san-marco",
         point: [68.1, 36.0],
     },
     Cover {
         place: "zurich",
-        link: "#47.36901,8.54264,480,15,-14",
+        position: [47.36901, 8.54264, 480.0],
+        heading: 15,
+        portrait_heading: 29,
+        pitch: -14,
         model: "ch/zh/zurich/grossmuenster",
         point: [63.0, 43.0],
     },
     Cover {
         place: "firenze",
-        link: "#43.77171,11.25398,142,18,-17",
+        position: [43.77171, 11.25398, 142.0],
+        heading: 18,
+        portrait_heading: 52,
+        pitch: -17,
         model: "it/tos/firenze/campanile-di-giotto",
         point: [74.5, 42.0],
     },
@@ -44,14 +57,18 @@ pub fn showcase(places: &[Place], objects: &[Object], coverage: &Coverage, asset
         Showcase { views: String::new(), choices: String::new(), start: places[0].start.clone(), image: String::new() };
     for cover in COVERS {
         let Some(place) = places.iter().find(|p| p.id == cover.place) else { continue };
-        let (id, link) = (cover.place, cover.link);
-        let Some([lat, lon]) = link_coords(link).filter(|[lat, lon]| coverage.has_point(*lat, *lon)) else {
+        let id = cover.place;
+        let [lat, lon, height] = cover.position;
+        if !coverage.has_point(lat, lon) {
             continue;
-        };
+        }
+        let camera = |heading| format!("#{lat},{lon},{height},{heading},{}", cover.pitch);
+        let link = camera(cover.heading);
+        let portrait = camera(cover.portrait_heading);
         let src = format!("{assets}covers/{id}.webp");
         let first = show.views.is_empty();
         let (loading, hidden) = if first {
-            show.start = link.into();
+            show.start = link.clone();
             show.image = format!(r#"<meta property="og:image" content="https://many.town/{src}">"#);
             (r#"fetchpriority="high""#, "")
         } else {
@@ -71,7 +88,7 @@ pub fn showcase(places: &[Place], objects: &[Object], coverage: &Coverage, asset
         let lon = format!("{:.4}° {}", lon.abs(), if lon < 0. { "W" } else { "E" });
         writeln!(show.views, r##"<div class="view" id="view-{id}"{hidden}>
   <div class="frame"><img src="{src}" alt="Aerial view of {city} on the 3D map" {loading}>{tag}</div>
-  <a class="location" href="{link}"><svg aria-hidden="true"><use href="#pin"/></svg><span>{city}, {country}</span><small>{lat} &nbsp; {lon}</small></a>
+  <a class="location" href="{link}" data-portrait="{portrait}"><svg aria-hidden="true"><use href="#pin"/></svg><span>{city}, {country}</span><small>{lat} &nbsp; {lon}</small></a>
 </div>"##).unwrap();
         writeln!(show.choices, r#"<button type="button" aria-label="Show {city}" aria-controls="view-{id}" aria-pressed="{first}" title="{city}"><img src="{assets}covers/{id}-small.webp" alt=""></button>"#).unwrap();
     }

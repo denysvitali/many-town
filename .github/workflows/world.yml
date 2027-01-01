@@ -65,6 +65,8 @@ jobs:
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
       workers: ${{ steps.plan.outputs.workers }}
+      fingerprint: ${{ steps.inputs.outputs.fingerprint }}
+      unchanged: ${{ steps.inputs.outputs.unchanged }}
       towns: ${{ steps.plan.outputs.towns }}
       checksums: ${{ steps.plan.outputs.checksums }}
       refreshed: ${{ steps.plan.outputs.complete != 'false' && steps.plan.outputs.refreshed || '0' }}
@@ -112,8 +114,15 @@ jobs:
             jq -r '"\(.regions | length) regions, \(.landmarks) landmarks, \(.overlays) overlays, \(.jobs | length) parts in \(.workers | length) workers"' world/plan.json
             jq -r '.ambiguous[] | "- ambiguous: \(.key): \(.detail)"' world/blend-report.json
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Compare planned inputs with the live map
+        id: inputs
         if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/world-sources.sh fingerprint
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && steps.inputs.outputs.unchanged != 'true'
         with:
           name: map-builder
           path: |
@@ -121,12 +130,13 @@ jobs:
             target/release/maps-release.sh
           retention-days: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.inputs.outputs.unchanged != 'true'
         with:
           name: world
           path: world
           retention-days: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.inputs.outputs.unchanged != 'true'
         with:
           name: osm-changes
           path: inputs
@@ -135,7 +145,7 @@ jobs:
 
   osm:
     needs: plan
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.plan.outputs.unchanged != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency: osm-publish
@@ -161,7 +171,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 16
       matrix:
         worker: ${{ fromJSON(needs.plan.outputs.workers) }}
     env:
@@ -249,6 +259,7 @@ jobs:
       # A partial update must not tell follow.yml that all inputs are live.
       - if: steps.merge.outputs.complete == 'true'
         env:
+          FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
           TOWNS: ${{ needs.plan.outputs.towns }}
           CHECKSUMS: ${{ needs.plan.outputs.checksums }}
           REFRESHED: ${{ needs.plan.outputs.refreshed }}
@@ -257,8 +268,10 @@ jobs:
           if [[ $REFRESHED == 0 ]] && gh release download maps -p osm.json; then
             REFRESHED=$(jq -er '.refreshed | numbers' osm.json)
           fi
+          channel=$(sha256sum release/rolling.fsdmap)
           jq -n --argjson extracts "$CHECKSUMS" --argjson refreshed "$REFRESHED" \
-            '{extracts: $extracts, refreshed: $refreshed}' > osm.json
+            --arg fingerprint "$FINGERPRINT" --arg channel "${channel%% *}" \
+            '{extracts: $extracts, refreshed: $refreshed, fingerprint: $fingerprint, channel: $channel}' > osm.json
           gh release upload maps towns.json osm.json --clobber
 
   report:

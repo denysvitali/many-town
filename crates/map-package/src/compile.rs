@@ -590,6 +590,8 @@ fn pack_workers(weighted_jobs: &[(Vec<String>, String, usize)]) -> Vec<PlannedWo
         packed.push((jobs, weight));
     }
 
+    // Start the largest batches first when there are fewer runners than batches.
+    packed.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
     let width = if packed.len() >= 100 { 3 } else { 2 };
     packed
         .into_iter()
@@ -1185,6 +1187,9 @@ fn worker_packing_groups_by_extract_balances_and_coalesces_small_groups() {
     assert!(workers.iter().any(|w| w.name == "it-roma 1-4/8"));
     assert!(workers.iter().any(|w| w.name == "it-roma 5-8/8"));
     assert!(workers.iter().any(|w| w.name == "ch-switzerland 1-2/6"));
+    let weights: BTreeMap<_, _> = weighted.iter().map(|(_, job, weight)| (job, weight)).collect();
+    let loads = workers.iter().map(|w| w.jobs.iter().map(|job| weights[job]).sum::<usize>());
+    assert_eq!(loads.collect::<Vec<_>>(), [244, 244, 240, 240, 240, 129]);
     // Deterministic across runs.
     assert_eq!(pack_workers(&weighted), workers);
 }

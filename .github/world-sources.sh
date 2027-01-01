@@ -112,7 +112,32 @@ plan() {
   cp md5.json geofabrik.json inputs/
 }
 
+# A workspace lockfile change can be confined to the website. Compare the
+# compiled builder and the actual plan, including overlays and model geometry.
+# Only a complete publication records a match for its exact rolling channel.
+fingerprint() {
+  local key channel
+  key=$(
+    {
+      sha256sum target/release/map-builder towns.json md5.json scripts/{world-worker.sh,maps-release.sh,osm-release.mjs} .github/workflows/world.yml &&
+      find world assets/landscape regions -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    } | sha256sum
+  )
+  key=${key%% *}
+  echo "fingerprint=$key" >> "$GITHUB_OUTPUT"
+  # Dispatches also refresh surveys and imagery without local version stamps.
+  [[ $GITHUB_EVENT_NAME == push ]] || return 0
+  if gh release download maps -p osm.json -p rolling.fsdmap -D live &&
+     channel=$(sha256sum live/rolling.fsdmap) &&
+     jq -e --arg key "$key" --arg channel "${channel%% *}" \
+       '.fingerprint == $key and .channel == $channel' live/osm.json >/dev/null; then
+    echo "unchanged=true" >> "$GITHUB_OUTPUT"
+    echo "The live map already matches this plan. Skipping region builds and publication." >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+
 case "$1" in
+  fingerprint) fingerprint ;;
   follow) follow ;;
   probe) probe ;;
   prepare) plan ;;

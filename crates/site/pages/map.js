@@ -45,6 +45,8 @@ function move(home) {
 /** The whole window for the map, at that place or where it is. */
 function explore(link) {
   if (state.contains("failed")) return;
+  const view = document.querySelector(".view:not([hidden])");
+  if (view && link === view.querySelector(".location").hash) find("still").src = view.querySelector("img").src;
   state.remove("live");
   state.add("exploring");
   move(document.body);
@@ -65,7 +67,16 @@ for (const tile of document.querySelectorAll(".tile")) tile.querySelector("a").o
   show(event.currentTarget.hash);
 };
 for (const button of document.querySelectorAll(".tile .whole")) button.onclick = () => explore();
-for (const button of document.querySelectorAll(".explore")) button.onclick = () => explore();
+// Keep the camera link and the loading picture in sync with the chosen city.
+const choices = document.querySelectorAll(".choices button");
+for (const button of choices) button.onclick = () => {
+  for (const choice of choices) {
+    const view = find(choice.getAttribute("aria-controls"));
+    view.hidden = choice !== button;
+    choice.setAttribute("aria-pressed", String(!view.hidden));
+    if (!view.hidden) find("enter").href = view.querySelector(".location").hash;
+  }
+};
 
 // A link to a place on the map. The page of a town is all map.
 function linked() {
@@ -80,9 +91,14 @@ else if (state.contains("town")) explore();
 if (find("world")) {
   const search = find("city-search"), list = find("cities"), reset = find("reset");
   if (!state.contains("exploring")) {
-    Promise.all([import(folder + "globe.js"), find("earth-image").decode()])
-      .then(async ([globe]) => { await globe.default(); globe.start(); })
-      .catch(error => console.warn("Using the flat world map", error));
+    const nearby = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      nearby.disconnect();
+      Promise.all([import(folder + "globe.js"), find("earth-image").decode()])
+        .then(async ([globe]) => { await globe.default(); globe.start(); })
+        .catch(error => console.warn("Using the flat world map", error));
+    }, { rootMargin: "240px" });
+    nearby.observe(find("earth"));
   }
   const selection = find("selection"), missing = find("missing");
   const fold = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();

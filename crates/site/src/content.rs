@@ -47,7 +47,7 @@ fn unit_of(lat: f64, lon: f64) -> Option<(u32, u32)> {
     })
 }
 
-fn link_coords(link: &str) -> Option<[f64; 2]> {
+pub fn link_coords(link: &str) -> Option<[f64; 2]> {
     let mut parts = link.trim().trim_start_matches('#').split(',');
     let lat: f64 = parts.next()?.trim().parse().ok()?;
     let lon: f64 = parts.next()?.trim().parse().ok()?;
@@ -77,7 +77,7 @@ pub struct Place {
 #[derive(Deserialize)]
 pub struct Scene {
     /// `scenes/<id>.webp`
-    id: String,
+    pub id: String,
     name: String,
     link: String,
 }
@@ -310,17 +310,24 @@ impl Object {
     }
 
     /// The id in an address. It may be any text.
-    fn anchor(&self) -> String {
+    pub fn anchor(&self) -> String {
         escape(&self.id.replace('%', "%25"))
     }
 
     /// For the home page.
-    pub fn small(&self, assets: &str) -> String {
+    pub fn small(&self, place: &Place, assets: &str) -> String {
+        let [w, d, h] = self.size;
+        let shape = if w.max(d) > 2.0 * h { "wide" } else { "tall" };
         format!(
-            "<a href=\"objects/#{}\">{}<span>{}</span></a>\n",
+            r##"<a href="objects/#{}">
+  <div class="portrait {shape}">{}<svg aria-hidden="true"><use href="#orbit"/></svg></div>
+  <h3>{}</h3><span>{}, {}</span>
+</a>"##,
             self.anchor(),
             self.picture(assets),
-            escape(&self.name)
+            escape(&self.name),
+            escape(&place.name),
+            escape(&country_name(&place.country))
         )
     }
 
@@ -480,7 +487,7 @@ mod tests {
         );
         assert_eq!(places.iter().map(|p| &p.name[..]).collect::<Vec<_>>(), ["Rome"]);
         assert_eq!(objects.len(), 1);
-        for html in [o.card(&places[0], ""), o.small(""), options(&places, std::slice::from_ref(&o))] {
+        for html in [o.card(&places[0], ""), o.small(&places[0], ""), options(&places, std::slice::from_ref(&o))] {
             assert!(!html.contains("<script>") && !html.contains("<img>") && !html.contains("javascript:"), "{html}");
             assert!(!html.contains("a\"b"), "{html}");
         }
@@ -597,6 +604,32 @@ mod tests {
             assert!(ids.insert(&scene.id), "duplicate scene {}", scene.id);
             let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/pages/scenes/").to_owned() + &scene.id + ".webp";
             assert!(std::path::Path::new(&picture).is_file(), "{picture}");
+        }
+    }
+
+    #[test]
+    fn home_views_launch_at_the_rendered_camera_and_only_link_live_objects() {
+        let places: Vec<Place> = serde_json::from_str(include_str!("../pages/places.json")).unwrap();
+        let at = [47.36901, 8.54264];
+        let mut tower = object_at("zurich", at, "#47.36901,8.54264,480,15,-14");
+        tower.id = "ch/zh/zurich/grossmuenster".into();
+        let coverage = coverage_of(&[at]);
+        let show = crate::home::showcase(&places, &[], &coverage, "");
+        assert_eq!(show.start, tower.link);
+        assert!(show.views.contains("fetchpriority=\"high\"") && !show.views.contains("objects/#"));
+        assert!(show.choices.contains("aria-pressed=\"true\"") && !show.choices.contains("venezia"));
+        let linked = crate::home::showcase(&places, &[tower], &coverage, "");
+        assert!(linked.views.contains("objects/#ch/zh/zurich/grossmuenster"));
+        assert!(linked.views.contains("&lt;script&gt;") && !linked.views.contains("<script>"));
+    }
+
+    #[test]
+    fn gallery_discloses_every_view_once() {
+        let places: Vec<Place> = serde_json::from_str(include_str!("../pages/places.json")).unwrap();
+        let html = crate::home::gallery(&places, "");
+        assert_eq!(html.split_once("<details>").unwrap().0.matches("<figure").count(), 6);
+        for scene in places.iter().flat_map(|p| &p.scenes) {
+            assert_eq!(html.matches(&format!("scenes/{}.webp", scene.id)).count(), 1);
         }
     }
 }

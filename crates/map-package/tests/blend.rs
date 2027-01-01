@@ -664,6 +664,13 @@ fn the_catalogue_names_each_object_and_where_to_see_it() {
     assert_eq!(first["name"], "Town hall");
     assert_eq!(first["size"], json!([20.0, 10.0, 12.0]));
     assert_eq!(first["model"], "https://raw.githubusercontent.com/ann/town/abc/models/ch/zh/zurich/town-hall.glb");
+    let png = fs::read(out.join("objects/town-hall.png")).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut data).unwrap();
+    assert_eq!((info.width, info.height, info.color_type), (480, 320, png::ColorType::Rgba));
+    let alpha = |a| data.chunks_exact(4).any(|px| px[3] == a);
+    assert!(alpha(0) && alpha(255) && alpha(127), "transparent background, solid roof and smooth edges");
     for object in list.as_array().unwrap() {
         assert!(out.join(format!("objects/{}.png", object["picture"].as_str().unwrap())).is_file());
         // South-east of it, looking down at it. The one without a height stands on its neighbour's.

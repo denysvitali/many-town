@@ -80,14 +80,34 @@ pub fn render_glb_file(glb_path: &Path, out: &Path) -> Result<RenderSummary, Str
     Ok(RenderSummary { images: vec![dest], objects: 1, cities: 0, skipped: 0 })
 }
 
-/// A picture of one object without any text, from the south-east as [`PORTRAIT_FROM`] says.
+/// An isolated object on a transparent background for the site's model cards.
 pub fn portrait(shape: &glb::Shape, heading: f64, path: &Path) -> Result<(), String> {
     let placed = place_model_local(&shape.triangles, heading, [0.0, 0.0], 0.0);
-    let mut canvas = Canvas::new(PORTRAIT[0] * 2, PORTRAIT[1] * 2, [0; 3]);
-    canvas.fill_sky();
+    let [w, h] = PORTRAIT;
+    let mut canvas = Canvas::new(w * 2, h * 2, [0; 3]);
     let [azimuth, elevation] = PORTRAIT_FROM;
-    render_scene_3d(&mut canvas, &placed, &shape.paints, &[], azimuth, elevation, true);
-    canvas.downsample_2x().save_png(path)
+    let depth = render_scene_3d(&mut canvas, &placed, &shape.paints, &[], azimuth, elevation, false);
+    // Only samples covered by the model contribute colour at its silhouette.
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    let stride = canvas.width as usize;
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let i = 2 * (y * stride + x);
+            let mut sum = [0u16; 3];
+            let mut count = 0;
+            for j in [i, i + 1, i + stride, i + stride + 1] {
+                if depth[j].is_finite() {
+                    count += 1;
+                    for (k, ch) in sum.iter_mut().enumerate() {
+                        *ch += u16::from(canvas.pixels[j * 3 + k]);
+                    }
+                }
+            }
+            rgba.extend(sum.map(|c| (c / count.max(1)) as u8));
+            rgba.push((count * 255 / 4) as u8);
+        }
+    }
+    save_png(path, w, h, png::ColorType::Rgba, &rgba)
 }
 
 struct LoadedFeature {
@@ -570,7 +590,7 @@ fn render_scene_3d(
     azim_deg: f64,
     elev_deg: f64,
     show_ground: bool,
-) {
+) -> Vec<f32> {
     let mut b = bounds_3d(tris);
     for ring in ground_outlines {
         for [e, n] in *ring {
@@ -674,6 +694,7 @@ fn render_scene_3d(
     for (t, paint) in tris.iter().zip(paints.iter()) {
         raster_tri(canvas, &mut zbuf, t, [0, 0, 0], &project, paint.double_sided, eye, sun, Some(paint.color));
     }
+    zbuf
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1234,13 +1255,17 @@ impl Canvas {
     }
 
     fn save_png(&self, path: &Path) -> Result<(), String> {
-        let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut encoder = png::Encoder::new(BufWriter::new(file), self.width, self.height);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|e| format!("{}: {e}", path.display()))?;
-        writer.write_image_data(&self.pixels).map_err(|e| format!("{}: {e}", path.display()))
+        save_png(path, self.width, self.height, png::ColorType::Rgb, &self.pixels)
     }
+}
+
+fn save_png(path: &Path, width: u32, height: u32, color: png::ColorType, pixels: &[u8]) -> Result<(), String> {
+    let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
+    encoder.set_color(color);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| format!("{}: {e}", path.display()))?;
+    writer.write_image_data(pixels).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Minimal 5×7 bitmap font (uppercase ASCII + digits + punctuation).

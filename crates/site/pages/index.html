@@ -3,34 +3,65 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>many.town – the real world in 3D, open to every game</title>
-<meta name="description" content="many.town is building one 3D copy of the real world that games, simulations and other software may use freely. Bring your town with one prompt.">
-<meta property="og:title" content="many.town">
-<meta property="og:description" content="One 3D copy of the real world, open to every game and every other software.">
+<title>many.town – help build an open 3D map of the world</title>
+<meta name="description" content="Together we’re building one open 3D map of the entire world. Contribute a landmark or your whole town, explore real cities and use the models in your own projects.">
+<meta name="theme-color" content="#0c1d2c">
+<meta property="og:title" content="One map. Built together.">
+<meta property="og:description" content="Help build an open 3D map of the entire world. Add a single landmark or your whole town.">
+{{image}}
 <link rel="icon" href="icon.svg">
 <link rel="alternate" type="text/markdown" href="join.md" title="Contribute your town">
 <link rel="alternate" type="text/markdown" href="use.md" title="Use the map in your project">
 <link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{assets}}index.css">
+<link rel="stylesheet" href="{{assets}}home.css">
 </head>
 <body data-maps="{{maps}}" data-wasm="{{wasm}}" data-start="{{start}}">
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></symbol>
+  <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+  <symbol id="forward" viewBox="0 0 24 24"><path d="M3 12h18m-8-8 8 8-8 8"/></symbol>
+  <symbol id="pin" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12s-8-7-8-12a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></symbol>
+  <symbol id="orbit" viewBox="0 0 24 24"><path d="m12 2 5.5 3.2v6.3L12 15l-5.5-3.5V5.2zM6.5 5.2 12 8.5l5.5-3.3M12 8.5V15M4 13c-6 3 0 7 9 7m4-.5c5-1 7-4 3-6.5M10 17l3 3-3 3"/></symbol>
+</svg>
 <header>
-  <a class="sign" href="./">many.town</a>
-  <nav><a href="objects/">Objects</a><a href="#use">Use</a><a href="#join">Add your town</a></nav>
+  <a class="brand" href="./">many<span>.</span>town</a>
+  <nav aria-label="Main">
+    <a href="#world" aria-label="World map"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg><span>World map</span></a>
+    <a href="#gallery">Gallery</a>
+    <a href="#use">Use the map</a>
+    <a href="https://github.com/many-town/many-town">GitHub <svg aria-hidden="true"><use href="#out"/></svg></a>
+    <a href="objects/"><svg aria-hidden="true"><use href="#cube"/></svg>3D models</a>
+  </nav>
 </header>
 
 {{map}}
 <main>
-<section class="hero">
-  <h1>The real world in 3D, open to every game.</h1>
-  <p class="actions">
-    <a class="button" href="{{start}}">Explore in 3D</a>
-    <a class="button" href="#world">World map ↓</a>
-  </p>
+<section class="hero" aria-labelledby="title">
+  <div class="intro">
+    <h1 id="title">One map.<br><em>Built together.</em></h1>
+    <p>Help create an open 3D map of the entire world. Contribute a single landmark or your whole town.</p>
+    <div class="actions">
+      <a class="button primary" href="#join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Add your town</a>
+      <a class="button" id="enter" href="{{start}}"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m21 3-8 18-2-8-8-2z"/></svg>Explore the map</a>
+    </div>
+  </div>
+  <div class="views" aria-live="polite">{{views}}</div>
+  <div class="choices" role="group" aria-label="Preview a city">{{choices}}</div>
+  <small class="sources">© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, swisstopo and others</small>
 </section>
+
+<section id="models">
+  <div class="heading">
+    <h2>Featured models</h2>
+    <a href="objects/">View all {{count}} models <svg aria-hidden="true"><use href="#forward"/></svg></a>
+  </div>
+  <div class="few">{{few}}</div>
+</section>
+
 <section id="world">
-  <h2>World map</h2>
-  <p>Choose a city to explore in 3D.</p>
+  <h2>The world so far</h2>
+  <p>Pick a city to explore in 3D. Missing yours? <a href="#join">Put it on the map.</a></p>
   <div class="atlas">
     <div class="earth" id="earth">
       <canvas id="globe" tabindex="0" aria-label="Earth. Drag or use arrow keys to rotate. Use plus and minus to zoom, Home to reset."></canvas>
@@ -43,7 +74,7 @@
       <img id="detail" data-src="{{assets}}earth-detail.jpg" hidden alt="">
       <div id="projection">
         <button id="satellite" aria-label="Choose an unmarked area">
-          <img id="earth-image" src="{{assets}}earth.jpg" width="2048" height="1024" alt="Satellite view of the world">
+          <img id="earth-image" loading="lazy" src="{{assets}}earth.jpg" width="2048" height="1024" alt="Satellite view of the world">
         </button>
         {{pins}}
       </div>
@@ -54,124 +85,110 @@
       <input id="city-search" type="search" placeholder="Find a city or country" aria-label="Find a city or country">
       <div id="cities">{{cities}}</div>
       <p id="missing" role="status" hidden></p>
-      <a class="add-city" href="#join">+ Add your city</a>
+      <a class="add-city" href="#join">+ Add your town</a>
     </div>
   </div>
   <div class="key">
-    <span>Drag to spin, scroll or pinch to zoom, select a marker to explore</span>
+    <span>Drag to spin the globe. Scroll or pinch to zoom.</span>
     <small>Satellite imagery by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></small>
   </div>
 </section>
 
-<div class="sheet">
 <section id="gallery">
-  <h2>Look around</h2>
-  <p>Choose a view to open the live map. Drag to look around or right-drag to move.</p>
-  <div class="tiles">{{tiles}}</div>
+  <h2>Street to skyline</h2>
+  <p>Pick a view to open the live map. Drag to look around.</p>
+  {{tiles}}
   <p class="note">Map data © OpenStreetMap contributors, swisstopo and others</p>
-  <p class="actions"><button class="explore" type="button">Explore the map</button></p>
 </section>
 
-<section class="feature">
-  <div>
-    <h2>{{count}} objects, one by one</h2>
-    <p>Each was modelled for the map and has a place in the real world. Turn it in your hand, see who made it and how it is known, download it, or go and stand in front of it.</p>
-    <p class="actions"><a class="button" href="objects/">See all objects</a></p>
-  </div>
-  <div class="few">{{few}}</div>
-</section>
-
-<section id="goal">
-  <h2>One world, built once</h2>
-  <div class="pair">
-    <p>Every game, simulator and city project that is set in a real place rebuilds the same streets from nothing. The commercial 3D maps can't be downloaded, changed or shipped inside a game. So the work is done again and again, and most of it is lost.</p>
-    <p>many.town joins that work into one map of the real world: true places, true sizes, one look. Everyone may use it, also commercially, for games, navigation, simulation and research. Every building says who made it and how it is known.</p>
-  </div>
-</section>
-
-<section class="pair" id="use">
-  <div>
+<section id="use" class="pair">
+  <div id="goal">
     <h2>Use the map</h2>
-    <p>Paste <a href="use.md">the import prompt</a> into your coding agent and tell it which area you want. It brings the streets, terrain, buildings and credits into your project as a GLB, 3D Tiles or GeoParquet.</p>
+    <p>People who model their towns bring them together on one map. Use a street or a whole city in a game, a simulation or a research project, including commercial work.</p>
+    <p>Give your coding agent the import prompt and tell it where to go. It brings the terrain, streets, buildings and credits into your project as GLB, 3D Tiles or GeoParquet.</p>
+    <a class="button" href="use.md">Open import prompt <svg aria-hidden="true"><use href="#forward"/></svg></a>
   </div>
-  <div>
-    <h2 id="examples">Examples</h2>
-    <ul>
-      <li>The <a href="skate/">skate demo</a> streams streets into a Three.js game. <a href="https://github.com/many-town/many-town/tree/main/examples/skate">View source</a></li>
-      <li>The <a href="objects/">object viewer</a> displays individual models in WebGL. <a href="https://github.com/many-town/many-town/tree/main/crates/object-page">View source</a></li>
-    </ul>
+  <div id="examples">
+    <h2>Try it in action</h2>
+    <p><a href="skate/">Skate the streets <svg aria-hidden="true"><use href="#out"/></svg></a> in a Three.js game that streams the map as you ride. <a href="https://github.com/many-town/many-town/tree/main/examples/skate">View source</a></p>
+    <p><a href="objects/">Turn a model in 3D <svg aria-hidden="true"><use href="#out"/></svg></a> to see how it was built, who made it and where it stands. Download the GLB to use it yourself. <a href="https://github.com/many-town/many-town/tree/main/crates/object-page">View source</a></p>
   </div>
 </section>
 
 <section id="join">
   <h2>Add your town</h2>
-  <p>You have built a real place in 3D, perhaps with an AI agent? One prompt brings it in.</p>
+  <p>Already modelled a real place? Use this prompt to submit it for review. Accepted models join the shared map with credit to their creators.</p>
   <ol class="steps">
     <li>
       <h3>Copy the prompt</h3>
-      <p>It is plain text and works with Claude Code, Codex and other coding agents. <a href="#prompt">Read it first</a> if you like.</p>
+      <p>It works with Claude Code, Codex and other coding agents. You can <a href="#prompt">read it first</a>.</p>
     </li>
     <li>
       <h3>Paste it into your agent</h3>
-      <p>Open the agent in your project's folder. It works out where your buildings stand, checks them against open maps and writes a package beside your code. Your project itself isn't changed.</p>
+      <p>Open your project. The agent locates your buildings, checks them against open maps and writes a package alongside your code.</p>
     </li>
     <li>
-      <h3>Answer five questions</h3>
-      <p>Whose work is it? Was Google Maps a model for any of it? Which licence, which name for the credit, and may it be published? Until you say yes, nothing leaves your computer.</p>
+      <h3>Check the credits</h3>
+      <p>Confirm the sources, authorship, licence and credit. Your agent needs your permission to publish.</p>
     </li>
     <li>
-      <h3>Your agent opens a pull request</h3>
-      <p>The package goes into a public repository of yours, and one small file with its address comes to ours. A person looks at the first package of every author.</p>
+      <h3>Submit for review</h3>
+      <p>Your agent publishes the package in your repository and opens a pull request here. A person reviews every author’s first package.</p>
     </li>
   </ol>
-  <p class="actions"><button class="copy" type="button">Copy the prompt</button></p>
-</section>
-
-<section class="pair">
-  <div>
-    <h2>What the map takes</h2>
-    <ul>
-      <li>Buildings, landmarks, bridges and statues made for your project</li>
-      <li>Facts you found out: a height, a wall colour, a year, a house that is gone</li>
-      <li>Invented details too, as long as they say so</li>
-    </ul>
+  <div class="actions">
+    <button class="copy primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>Copy the prompt</button>
+    <a class="button" href="join.md">Open as text <svg aria-hidden="true"><use href="#out"/></svg></a>
   </div>
-  <div>
-    <h2>What stays out</h2>
-    <ul>
-      <li>Anything copied from Google, Bing, Apple or Yandex maps</li>
-      <li>Models whose licence forbids sharing or commercial use</li>
-      <li>Streets, terrain, light and shaders. The map makes those once, for everyone</li>
-      <li>Fictional places</li>
-    </ul>
-  </div>
-</section>
-
-<section>
-  <h2>What happens to your work</h2>
-  <dl>
-    <dt>It stays yours</dt>
-    <dd>Models are shared under CC BY 4.0 or CC0, whichever you choose. With CC BY, your name goes wherever the building goes.</dd>
-    <dt>It competes building by building</dt>
-    <dd>If five people made the same church, the one closest to the real church is shown and the others are kept.</dd>
-    <dt>You can leave</dt>
-    <dd>Delete your file in <code>towns/</code> with a pull request, and the map drops your package. Copies that others already made keep their licence.</dd>
-  </dl>
-</section>
-
-<section id="prompt">
-  <h2>The prompt</h2>
-  <p class="actions"><button class="copy" type="button">Copy the prompt</button> <a class="button" href="join.md">Open as text</a></p>
-  <pre tabindex="0" aria-label="The prompt">{{prompt}}</pre>
+  <details>
+    <summary>What can I contribute?</summary>
+    <div class="pair">
+      <div>
+        <h3>What the map takes</h3>
+        <ul>
+          <li>Buildings, landmarks, bridges and statues made for your project</li>
+          <li>Facts you found out: a height, a wall colour, a year, a house that is gone</li>
+          <li>Invented details too, as long as they say so</li>
+        </ul>
+      </div>
+      <div>
+        <h3>What stays out</h3>
+        <ul>
+          <li>Anything copied from Google, Bing, Apple or Yandex maps</li>
+          <li>Models whose licence forbids sharing or commercial use</li>
+          <li>Streets, terrain, light and shaders. The map makes those once, for everyone</li>
+          <li>Fictional places</li>
+        </ul>
+      </div>
+    </div>
+  </details>
+  <details>
+    <summary>What happens to my work?</summary>
+    <dl>
+      <dt>It stays yours</dt>
+      <dd>Models are shared under CC BY 4.0 or CC0, whichever you choose. With CC BY, your name goes wherever the building goes.</dd>
+      <dt>It competes building by building</dt>
+      <dd>If five people made the same church, the one closest to the real church is shown and the others are kept.</dd>
+      <dt>You can leave</dt>
+      <dd>Delete your file in <code>towns/</code> with a pull request, and the map drops your package. Copies that others already made keep their licence.</dd>
+    </dl>
+  </details>
+  <details id="prompt">
+    <summary>Read the prompt</summary>
+    <pre tabindex="0" aria-label="The prompt">{{prompt}}</pre>
+    <button class="copy" type="button">Copy the prompt</button>
+  </details>
 </section>
 <footer>
   <p><a href="https://github.com/many-town/many-town">Code on GitHub</a> (<a href="https://github.com/many-town/many-town/blob/main/LICENSE">MIT</a>). Map data: <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> and the sources named on the map. Cities: <a href="https://www.geonames.org/">GeoNames</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Not for navigation.</p>
 </footer>
-</div>
 </main>
 
 <p id="copied" role="status"></p>
 <script type="module">
+  function openPrompt() { if (location.hash === "#prompt") document.getElementById("prompt").open = true; }
+  addEventListener("hashchange", openPrompt);
+  openPrompt();
   const copied = document.getElementById("copied");
   const prompt = document.querySelector("#prompt pre");
   for (const button of document.querySelectorAll(".copy")) button.onclick = async () => {
@@ -179,6 +196,7 @@
       await navigator.clipboard.writeText(prompt.textContent);
       copied.textContent = "Prompt copied. Paste it into your agent, inside your project.";
     } catch {
+      prompt.parentElement.open = true;
       getSelection().selectAllChildren(prompt);
       prompt.scrollIntoView();
       copied.textContent = "Selected. Copy it with Ctrl or ⌘ and C.";

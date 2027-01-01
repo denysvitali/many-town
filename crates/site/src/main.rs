@@ -5,6 +5,7 @@
 //! browser never mixes two versions. `content.rs` has the places and objects.
 mod cities;
 mod content;
+mod home;
 mod world;
 
 use content::{escape, fill, filter_live, options, place_options_by_country, places_json, Coverage, Object};
@@ -42,13 +43,15 @@ fn main() -> Result<()> {
         let name = format!("{picture}.webp");
         fs::copy(pictures.join(&name), assets.join(&name))?;
     }
-    for name in ["decoder.js", "map.js", "index.css", "zurich.webp", "earth.jpg", "earth-detail.jpg"] {
+    for name in ["decoder.js", "map.js", "index.css", "home.css", "earth.jpg", "earth-detail.jpg"] {
         fs::copy(pages.join(name), assets.join(name))?;
     }
-    fs::create_dir(assets.join("scenes"))?;
-    for scene in fs::read_dir(pages.join("scenes"))? {
-        let scene = scene?;
-        fs::copy(scene.path(), assets.join("scenes").join(scene.file_name()))?;
+    for dir in ["scenes", "covers"] {
+        fs::create_dir(assets.join(dir))?;
+        for file in fs::read_dir(pages.join(dir))? {
+            let file = file?;
+            fs::copy(file.path(), assets.join(dir).join(file.file_name()))?;
+        }
     }
     catalogue(&root, &assets)?;
     let snapshot = live_snapshot(fetch)?;
@@ -76,7 +79,7 @@ fn main() -> Result<()> {
             ("maps", MAPS.to_owned()),
             ("wasm", size.clone()),
             ("start", start.to_owned()),
-            ("count", objects.len().to_string()),
+            ("count", home::number(objects.len())),
             ("assets", format!("{up}{folder}/")),
             ("places_json", picker_json.clone()),
         ];
@@ -84,27 +87,20 @@ fn main() -> Result<()> {
         fill(&read(template)?.replace("{{map}}", &read("map.html")?), &values)
     };
     let assets = format!("{folder}/");
-    let few: String = [
-        "ch/zh/zurich/grossmuenster",
-        "ch/zh/zurich/opernhaus",
-        "ch/ti/lugano/lido-pavilion",
-        "ch/zh/zurich/landesmuseum",
-    ]
-    .iter()
-    .filter_map(|id| objects.iter().find(|o| o.id == *id))
-    .map(|o| o.small(&assets))
-    .collect();
+    let show = home::showcase(&places, &objects, &coverage, &assets);
     let (pins, cities) = world::overview(&places);
     let home = [
         ("pins", pins),
         ("cities", cities),
-        ("tiles", places.iter().flat_map(|p| p.scenes.iter().map(|s| s.tile(p, &assets))).collect()),
-        ("few", few),
+        ("views", show.views),
+        ("choices", show.choices),
+        ("image", show.image),
+        ("tiles", home::gallery(&places, &assets)),
+        ("few", home::featured(&places, &objects, &assets)),
         ("options", options(&places, &objects)),
         ("prompt", escape(&join_prompt)),
     ];
-    let start =
-        &places.iter().find(|p| p.id == "zurich").or_else(|| places.first()).ok_or("places.json is empty")?.start;
+    let start = &show.start;
     fs::write(dist.join("index.html"), page("index.html", "", start, &home)?)?;
     for place in &places {
         let values = [

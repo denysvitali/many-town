@@ -24,6 +24,7 @@ struct Face {
     image: Option<usize>,
     uv: [[i32; 2]; 3],
     connected: bool,
+    asphalt: bool,
 }
 
 impl Geometry {
@@ -35,6 +36,7 @@ impl Geometry {
         let mut image = None;
         let mut shell = None;
         let mut finish = None;
+        let mut asphalt = false;
         let mut smooth = false;
         let mut connected = false;
         for (i, line) in text.lines().enumerate() {
@@ -73,6 +75,7 @@ impl Geometry {
                     connected = false;
                     image = None;
                     let (name, rgb) = next()?.split_once('_').ok_or(n)?;
+                    asphalt = name == "asphalt";
                     let (kind, surface) = match name {
                         "timber" => (Material::Wall, Finish::Timber),
                         "wood" => (Material::Wall, Finish::Wood),
@@ -89,7 +92,7 @@ impl Geometry {
                         "tread" => (Material::Metal, Finish::Tread),
                         "ribbed" => (Material::Metal, Finish::Ribbed),
                         "paving" => (Material::Paving, Finish::Unspecified),
-                        "stone" => (Material::Concrete, Finish::Unspecified),
+                        "stone" | "asphalt" => (Material::Concrete, Finish::Unspecified),
                         "tiles" => (Material::RoofTile, Finish::Unspecified),
                         "ashlar" => (Material::Wall, Finish::Ashlar),
                         "showcase" => (Material::Wall, Finish::Showcase),
@@ -123,7 +126,7 @@ impl Geometry {
                     let indices = corners.map(|c| c.0);
                     let [a, b, c] = indices;
                     if a == b || a == c || b == c { return Err(n); }
-                    faces.push(Face { indices, paint, image, uv: corners.map(|c| c.1), connected });
+                    faces.push(Face { asphalt, indices, paint, image, uv: corners.map(|c| c.1), connected });
                     connected = smooth;
                 }
                 "g" if next()? == "detail" && shell.is_none() => {
@@ -170,6 +173,39 @@ impl Geometry {
         if off.abs() <= tolerance { return Ok(()); }
         Err(format!("the model ends {:.1} m {} the mapped outline in the {side}, more than the {tolerance:.1} m allowed",
             off.abs(), if off > 0. { "beyond" } else { "short of" }))
+    }
+
+    // The road owns the running surface, including its elevation and paint.
+    // Seat a flat modelled slab just below it, keeping the structure rigid.
+    // Never move a sloping or multi-level model based on a single crossing.
+    pub fn seat_bridge(&mut self, centre: P, foot: f64, decks: &[map_core::Deck]) {
+        use map_core::{geom, Polygon, Shape, Structure};
+        let mut level = None;
+        let mut triangles = vec![];
+        for face in self.faces.iter().filter(|f| f.asphalt) {
+            let corners = face.indices.map(|i| self.vertices[i]);
+            for v in corners {
+                let z = *level.get_or_insert(v.z);
+                if (z - v.z).abs() > 0.001 { return; }
+            }
+            triangles.push(Polygon::new(vec![corners.map(|v| centre + v.truncate()).to_vec()]));
+        }
+        let Some(z) = level else { return };
+        let slab = Shape::union(triangles);
+        let bounds = slab.bounds();
+        let span = (bounds[1] - bounds[0]).max_element();
+        let mut drop = 0_f64;
+        for deck in decks {
+            if deck.structure != Structure::Bridge || !geom::overlaps(bounds, deck.asphalt.bounds()) { continue; }
+            for run in slab.clip(&deck.line, true) {
+                // A road passing across the bridge cannot set its level.
+                if run[0].distance(run[run.len() - 1]) <= span * 0.5 { continue; }
+                let low = run.iter().map(|&p| deck.height(p)).fold(f64::INFINITY, f64::min);
+                // A full road clearance below the slab is another storey.
+                if foot + z - low < 5. { drop = drop.max(foot + z - low + 0.05); }
+            }
+        }
+        for v in &mut self.vertices { v.z -= drop; }
     }
 
     pub fn mapped_faces(&self) -> usize {
@@ -228,5 +264,28 @@ mod tests {
         assert_eq!(model.faces[0].uv, [[0, 0], [13107, 0], [13107, 65535]]);
         for f in ["1 2 3", "1/1 2/0 3/3", "1/1 2/2 3/4", "1/1/1 2/2 3/3"] { assert!(parse(f).is_err()); }
         assert!(Geometry::read(&format!("{panel}f 1/1 2/2 3/3").replace("0.2", "NaN")).is_err());
+    }
+
+    #[test]
+    fn a_flat_bridge_model_leaves_both_carriageways_exposed() {
+        use map_core::{geom, Bore, Deck, Structure};
+        let obj = "v -100 -10 4.76\nv 100 -10 4.76\nv 100 10 4.76\nv -100 10 4.76\nusemtl asphalt_555555\nf 1 2 3\nf 1 3 4";
+        let centre = P::new(180., 70.);
+        let deck = |a, b, z| {
+            let line = vec![centre + a, centre + b];
+            let asphalt = geom::stroke(&line, 7., geom::Cap::Butt);
+            Deck { structure: Structure::Bridge, layer: 1, line, heights: vec![z; 2], outline: asphalt.clone(), asphalt, roads: vec![], bore: Bore::default() }
+        };
+        let mut tunnel = deck(P::X * -110., P::X * 110., -5.);
+        tunnel.structure = Structure::Tunnel;
+        let below = deck(P::X * -110., P::X * 110., -1.);
+        let cross = deck(P::Y * -110., P::Y * 110., 0.);
+        let east = deck(P::new(-130., -4.), P::new(130., -4.), 4.);
+        let west = deck(P::new(130., 4.), P::new(-130., 4.), 3.);
+        let mut model = Geometry::read(obj).unwrap();
+        model.seat_bridge(centre, 1., &[tunnel, cross, below]);
+        assert_eq!(model.vertices[0].z, 4.76);
+        model.seat_bridge(centre, 1., &[east, west]);
+        assert!(model.vertices.iter().all(|v| (v.z + 1. - 2.95).abs() < 1e-6));
     }
 }

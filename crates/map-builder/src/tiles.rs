@@ -264,7 +264,7 @@ impl<'a> World<'a> {
         let pools = Pools::place(inputs, environment);
         let pitches = Pitches::place(inputs, &mut environment.notes);
         let mut grounds = Grounds::place(inputs, &mut environment.notes);
-        let landmarks = Landmarks::place(inputs, &mut environment.buildings, &mut environment.notes);
+        let landmarks = Landmarks::place(inputs, &roads.decks, &mut environment.buildings, &mut environment.notes);
         let surface = Surface { ground, stride: 1 };
         landmarks.plant(&surface, environment);
         let mut hoods: Vec<Shape> = roads.decks.iter().map(|d| solid::hood(d, &surface)).collect();

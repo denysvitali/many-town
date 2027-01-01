@@ -316,6 +316,7 @@ Detail tiles preserve embedded GLB base colour images and transformed UVs on sol
 - Each model goes into one z16 tile and the matching part of the z14 overview, where parts in a node named `detail` are left out.
 - A building takes the place of the ways and relations in `same`. `validate` says which one didn't fit and why. The ordinary building then stays.
 - What isn't a house but has a height above the sea, such as a bridge, a platform or a wall, gets a footprint that streets pass below.
+- Where a road bridge runs through a flat modelled `asphalt` surface for more than half its longest map extent, the builder lowers the model as needed to leave 5 cm below the lowest matching road surface. A vertical gap of 5 m or more below the model counts as a separate crossing. Sloped and multi-level asphalt models keep their authored height. Lane positions and evidence still come from the road builder. Inferred paint is unsuitable for precise lane guidance.
 - `site` in a feature lays out a `pool`, a `pitch`, `grounds` or a `promenade`, or adds a `layout` with furniture, planting, lamps and walks to a building, in the schema's words. The builder stops at values that make no sense, so only packages of our own repositories may use it ([site.rs](../crates/map-package/src/site.rs)).
 - The tests go through a made-up site of each kind. For the real ones set `MAP_LANDMARKS` to a planned `assets/landmarks` and run `cargo test -p map-builder landmarks`.
 

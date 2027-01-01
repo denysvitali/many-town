@@ -272,13 +272,20 @@ impl Landmarks {
         placed
     }
 
-    pub fn place(inputs: &map_core::Inputs, volumes: &mut [Building], notes: &mut Vec<Note>) -> Self {
+    pub fn place(inputs: &map_core::Inputs, decks: &[map_core::Deck], volumes: &mut [Building], notes: &mut Vec<Note>) -> Self {
         if !buildings().any(|(site, _)| site.nearby(&inputs.frame)) { return Self(vec![]); }
         let parts = Parts {
             children: inputs.features.iter().filter(|f| f.tag("building:part").is_some_and(|v| v != "no")).map(|f| f.id).collect(),
             named: buildings().flat_map(|(site, _)| site.parts.iter().copied()).collect(),
         };
-        Self::place_sites(&inputs.frame, volumes, notes, &parts, buildings())
+        let mut placed = Self::place_sites(&inputs.frame, volumes, notes, &parts, buildings());
+        for l in &mut placed.0 {
+            let Some(Anchor::Altitude(foot)) = l.building.anchor else { continue };
+            if volumes.iter().any(|b| b.usage == map_environment::MODELLED_BRIDGE && l.site.parts.contains(&b.id)) {
+                l.geometry.seat_bridge(l.centre, foot, decks);
+            }
+        }
+        placed
     }
 
     pub fn replaces(&self, b: &Building) -> bool {

@@ -5,6 +5,7 @@ uniform sampler2D atlas;
 uniform vec4 tiles[36]; // centre relative to tile, world width, arrival fade
 uniform int slots[36];
 uniform float blend;
+uniform float hiddenShare;
 uniform vec3 viewport; // width, height, projected radius
 uniform vec2 center;   // latitude, longitude in radians
 out vec4 color;
@@ -16,6 +17,7 @@ float noiseAt(vec2 p) {
 }
 
 void main() {
+    if (hiddenShare > 0. && noiseAt(gl_FragCoord.xy + 71.) < hiddenShare) { color=vec4(0.); return; }
     vec2 p = (gl_FragCoord.xy - viewport.xy * .5) / viewport.z;
     float r = length(p);
     vec3 air = vec3(.18,.65,1.);

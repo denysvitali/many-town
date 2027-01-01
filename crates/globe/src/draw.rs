@@ -13,6 +13,7 @@ pub struct Globe {
     pub gl: Gl,
     slots: Option<WebGlUniformLocation>,
     tiles: Option<WebGlUniformLocation>,
+    hidden: Option<WebGlUniformLocation>,
     blend: Option<WebGlUniformLocation>,
     viewport: Option<WebGlUniformLocation>,
     center: Option<WebGlUniformLocation>,
@@ -41,8 +42,9 @@ impl Globe {
         gl.uniform1i(gl.get_uniform_location(&program, "atlas").as_ref(), 1);
         let slots = gl.get_uniform_location(&program, "slots[0]");
         let tiles = gl.get_uniform_location(&program, "tiles[0]");
+        let hidden = gl.get_uniform_location(&program, "hiddenShare");
         let blend = gl.get_uniform_location(&program, "blend");
-        let globe = Self { canvas, gl, viewport, center, slots, tiles, blend };
+        let globe = Self { canvas, gl, viewport, center, slots, tiles, blend, hidden };
         globe.texture(image)?;
         Ok(globe)
     }
@@ -65,6 +67,10 @@ impl Globe {
             image,
         )?;
         Ok(())
+    }
+
+    pub fn reveal(&self, share: f64) {
+        self.gl.uniform1f(self.hidden.as_ref(), (1. - share) as f32);
     }
 
     pub fn map(&self, data: &[f32], slots: &[i32], zoom: f64) {

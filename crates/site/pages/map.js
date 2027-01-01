@@ -108,7 +108,7 @@ if (find("world")) {
       if (!entry.isIntersecting) return;
       nearby.disconnect();
       Promise.all([import(folder + "globe.js"), find("earth-image").decode()])
-        .then(async ([globe]) => { await globe.default(); globe.start(); })
+        .then(async ([globe]) => { await globe.default(); globe.startGlobe(); })
         .catch(error => console.warn("Using the flat world map", error));
     }, { rootMargin: "240px" });
     nearby.observe(find("earth"));

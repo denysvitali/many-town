@@ -158,6 +158,8 @@ pub struct Camera {
     /// Zooms to what is pointed at rather than to a street, and pans, twists
     /// and tilts alike at any height. Only shortcuts still land on a street.
     pub free: bool,
+    /// A host with a globe takes over from a north-up, vertical view at this height.
+    pub globe_height: Option<f64>,
     /// Controlled directly by a host (e.g. a game camera) via [`Self::set_pose`].
     pub direct: bool,
     /// Somebody chose the pitch from above, so zooming leaves it alone.
@@ -185,7 +187,7 @@ impl Camera {
     pub fn new(place: &Place, drop: bool) -> Self {
         let mut camera = Self {
             lat: 0., lon: 0., height: 0., heading: 0., pitch: 0., size: [960, 540], velocity: [0.; 2], floor: 0., owed: 0.,
-            touch: Touch::default(), home: None, ride: None, glide: None, drop: false, arrival: None, free: false, direct: false, tilted: false,
+            touch: Touch::default(), home: None, ride: None, glide: None, drop: false, arrival: None, free: false, globe_height: None, direct: false, tilted: false,
         };
         camera.go(place, drop);
         camera
@@ -401,6 +403,12 @@ impl Camera {
         t.coasting = t.speed.iter().zip(REST).any(|(v, rest)| v.abs() > rest * 12.);
     }
 
+    /// Pass the rest of the wheel gesture to the globe without losing momentum.
+    pub fn take_zoom(&mut self) -> [f64; 3] {
+        let t = &mut self.touch;
+        [t.at[0], t.at[1], std::mem::take(&mut t.pull)]
+    }
+
     /// A wheel's turn at a point: out above 0.
     pub fn wheel(&mut self, at: [f64; 2], ln: f64) {
         self.arrival = None;
@@ -497,6 +505,13 @@ impl Camera {
             // Off the street a little faster, or it would take many pinches.
             let next = tall * (if ln > 0. { grip(tall).sqrt() * ln } else { ln }).exp();
             if !self.tilted { self.lean(tall, next); }
+            if let Some(top) = self.globe_height.filter(|_| next > tall) {
+                let start = between(tall, top / 3., top);
+                let end = between(next, top / 3., top);
+                let keep = (1. - end) / (1. - start).max(1e-6);
+                self.heading = wrap(self.heading) * keep;
+                self.pitch = (self.pitch + FRAC_PI_2) * keep - FRAC_PI_2;
+            }
             let d = self.aim([to[0], to[1] - low]);
             let back = next / (-d.y).max(LEVEL);
             (self.lat, self.lon, self.height) = (anchor.0, anchor.1, anchor.2 + next);
@@ -1118,6 +1133,22 @@ mod tests {
     fn free(mut c: Camera) -> Camera {
         c.free = true;
         c
+    }
+
+    #[test]
+    fn globe_transfer_aligns_the_view_and_preserves_the_wheel() {
+        let p = Place3::new();
+        let mut c = free(above(0.5, 0.5, 900.));
+        c.globe_height = Some(3000.);
+        c.wheel([0., 0.], 3.);
+        for _ in 0..60 {
+            c.update(1. / 60., &STILL, p.world(), None);
+            if c.above(&p.0) >= 3000. { break; }
+        }
+        assert!(c.above(&p.0) >= 3000.);
+        assert!(c.heading.abs() < 1e-6 && (c.pitch + FRAC_PI_2).abs() < 1e-6);
+        assert!(c.take_zoom()[2] > 0.);
+        assert_eq!(c.take_zoom()[2], 0.);
     }
 
     #[test]

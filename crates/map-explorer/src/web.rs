@@ -220,6 +220,28 @@ impl Explorer {
         self.scene.camera.free = free;
     }
 
+    #[wasm_bindgen(js_name = globeHeight)]
+    pub fn globe_height(&mut self, metres: f64) {
+        self.scene.camera.globe_height = (metres > 0.).then_some(metres);
+    }
+
+    #[wasm_bindgen(js_name = takeZoom)]
+    pub fn take_zoom(&mut self) -> Vec<f64> {
+        self.scene.camera.take_zoom().to_vec()
+    }
+
+    /// Published street units, even when their geometry isn't resident.
+    pub fn mapped(&self, lat: f64, lon: f64) -> Option<bool> {
+        let snapshot = self.scene.map.snapshot()?;
+        let id = map_format::TileId::containing(lat.to_radians(), lon.to_radians(), map_format::UNIT);
+        Some(lat.abs() <= 85. && snapshot.regions.iter().any(|r| r.units.chunks_exact(2).any(|u| u == [id.x, id.y])))
+    }
+
+    /// Resume the street camera at the globe's scale, above the local terrain.
+    pub fn descend(&mut self, lat: f64, lon: f64, height: f64) {
+        self.scene.go(&Place { lat, lon, height, heading: 0., pitch: -90. }, true);
+    }
+
     /// The wheel at a point, or a trackpad's pinch: farther above 0.
     pub fn wheel(&mut self, x: f64, y: f64, by: f64) {
         self.scene.act(|c, _| c.wheel([x, y], by));

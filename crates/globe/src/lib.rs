@@ -1,12 +1,12 @@
 //! Orthographic globe. The shader uses the inverse of the pin projection.
 #[cfg(target_arch = "wasm32")]
-mod basemap;
+pub mod basemap;
 #[cfg(target_arch = "wasm32")]
-mod draw;
+pub mod draw;
 #[cfg(target_arch = "wasm32")]
 mod page;
 #[cfg(any(target_arch = "wasm32", test))]
-mod tiles;
+pub mod tiles;
 #[cfg(any(target_arch = "wasm32", test))]
 mod vector;
 
@@ -25,7 +25,7 @@ fn wrap(angle: f64) -> f64 {
 
 impl View {
     pub const HOME: Self = Self { lat: 0.42, lon: 0.04, zoom: 1. };
-    pub const MAX: f64 = 8192.;
+    pub const MAX: f64 = 48.;
 
     /// East and down in multiples of the apparent radius. Cull the far side.
     pub fn project(self, lat: f64, lon: f64) -> Option<[f64; 2]> {
@@ -66,7 +66,10 @@ impl View {
     }
 
     pub fn magnify(self, factor: f64, at: [f64; 2]) -> Self {
-        let zoom = (self.zoom * factor).clamp(1., Self::MAX);
+        self.magnify_to((self.zoom * factor).clamp(1., Self::MAX), at)
+    }
+
+    pub fn magnify_to(self, zoom: f64, at: [f64; 2]) -> Self {
         let mut next = Self { zoom, ..self };
         // Keep the point under the cursor fixed as the sphere grows.
         if let Some([lat, lon]) = self.pick(at) {

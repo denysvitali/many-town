@@ -61,12 +61,11 @@
 
 <section id="world">
   <h2>The world so far</h2>
-  <p>Zoom anywhere to see the map. Pick a city to explore in 3D. Missing yours? <a href="#join">Put it on the map.</a></p>
+  <p>Pick a city to explore in 3D. Missing yours? <a href="#join">Put it on the map.</a></p>
   <div class="atlas">
     <div class="earth" id="earth">
-      <canvas data-coverage="{{coverage}}" id="globe" tabindex="0" aria-label="Earth. Drag or use arrow keys to rotate. Use plus and minus to zoom, Home to reset."></canvas>
+      <canvas id="globe" tabindex="0" aria-label="Earth. Drag or use arrow keys to rotate. Use plus and minus to zoom, Home to reset."></canvas>
       <div id="markers"></div>
-      <div id="coverage" hidden><span role="status" id="area"></span> <a id="area-link" href="#join">Add your town</a></div>
       <div class="globe-tools">
         <button id="closer" aria-label="Zoom in" title="Zoom in">+</button>
         <button id="farther" aria-label="Zoom out" title="Zoom out">−</button>
@@ -91,7 +90,6 @@
   </div>
   <div class="key">
     <span>Drag to spin the globe. Scroll or pinch to zoom.</span>
-    <small><a href="https://openfreemap.org/">OpenFreeMap</a> · © <a href="https://www.openmaptiles.org/">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></small>
     <small>Satellite imagery by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></small>
   </div>
 </section>

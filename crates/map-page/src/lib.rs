@@ -5,3 +5,6 @@ pub mod pace;
 #[cfg(target_arch = "wasm32")]
 mod page;
 pub mod places;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod orbit;

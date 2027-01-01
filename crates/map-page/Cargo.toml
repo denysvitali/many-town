@@ -10,6 +10,9 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[dependencies]
+globe = { path = "../globe" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 map-explorer = { path = "../map-explorer" }
 js-sys = "0.3"

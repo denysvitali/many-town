@@ -5,6 +5,11 @@
 
 <!-- For those who took the controls. On a phone the views are a bar at the thumb, #go is a sheet above it. -->
 <div id="controls">
+<div class="bar zoom-tools" role="group" aria-label="Zoom">
+  <button id="zoom-in" aria-label="Zoom in" title="Zoom in (+)">+</button>
+  <button id="zoom-out" aria-label="Zoom out" title="Zoom out (−)">−</button>
+  <button id="zoom-world" aria-label="Zoom out to the whole Earth" title="World view"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg></button>
+</div>
 <nav class="bar modes" aria-label="View">
   <button id="ride" title="Ride along the street, from any height (1 or Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l2-5h10l2 5M3 11h18v6H3zM6 17v2M18 17v2M6.5 14h1M16.5 14h1"/></svg><span>Ride</span></button>
   <button id="street" title="Down to the street (2)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1.5 1.5 0 1 0 .01 0M12 8v6M8 11l4-3 4 3M9 21l3-7 3 7"/></svg><span>Street</span></button>
@@ -45,7 +50,7 @@
 <details id="help" class="bar">
   <summary aria-label="Controls">?</summary>
   <dl>
-    <dt>Wheel, pinch</dt><dd>zoom in or out</dd>
+    <dt>Wheel, pinch</dt><dd>zoom from the street to the whole Earth</dd>
     <dt>Drag</dt><dd>look around</dd>
     <dt>Right-drag</dt><dd>move the map, above the roofs</dd>
     <dt>W A S D</dt><dd>move, or pick the turn on a ride</dd>
@@ -60,6 +65,6 @@
 </div>
 <div id="where"></div>
 <div id="message" class="bar" role="status" hidden><span id="message-text"></span> <a id="contribute" hidden href="https://many.town/#join" target="_blank" rel="noopener">Add your city ↗</a></div>
-<details id="credits"><summary>© OpenStreetMap contributors, swisstopo and others</summary><p id="sources"></p></details>
+<details id="credits"><summary>© OpenStreetMap contributors, swisstopo and others</summary><p id="sources"></p><p id="earth-sources"><a href="https://openfreemap.org/">OpenFreeMap</a> · © <a href="https://www.openmaptiles.org/">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a><br>Satellite imagery by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p></details>
 
 <script type="module" src="{{assets}}map.js"></script>

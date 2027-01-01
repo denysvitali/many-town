@@ -250,20 +250,20 @@ body:not(.exploring) #credits { display:none; }
   #stick { bottom:40px; }
 }
 
-/* Continue the globe's pixel dissolve over its last frame until 3D takes over.
-   The oblique repeat gives adjacent pixels different reveal thresholds. */
-@property --reveal { syntax:"<length>"; inherits:false; initial-value:0px; }
-@keyframes resolve-map {
-  0%,100% { mask-image:repeating-linear-gradient(31deg,#000 0 var(--reveal),transparent var(--reveal) 1.75px); }
-  from { --reveal:0px; }
-  to { --reveal:1.75px; }
+/* Explore keeps the same stage and controls from street to space. */
+#stage #orbit { position:absolute; inset:0; pointer-events:none; transition:none; }
+.zoom-tools { right:12px; bottom:76px; display:grid; gap:4px; padding:5px; }
+.zoom-tools button { display:grid; place-items:center; font-size:24px; width:40px; height:40px; padding:0; }
+.zoom-tools svg { width:22px; stroke:currentColor; fill:none; stroke-width:1.6; }
+.orbit :is(#ride,#street,#above,#light,#stick),body:not(.orbit) #earth-sources { display:none; }
+.orbit #message { top:auto; bottom:76px; transform:translateX(-50%); font-size:15px; padding:8px 12px; }
+@media (min-width:701px) and (pointer:fine) {
+  .orbit .modes { display:none; }
+  .orbit #message { left:12px; transform:none; }
 }
-@media (prefers-reduced-motion:no-preference) {
-  .exploring.shown #still[src^="data:"] ~ #stage canvas {
-    transition:none;
-    animation:resolve-map .48s;
-  }
-}
-@media (prefers-reduced-motion:reduce) {
-  #stage canvas { transition:none; }
+@media (pointer:coarse),(max-width:700px) {
+  .zoom-tools { right:10px; bottom:112px; }
+  .orbit .modes { width:76px; left:auto; right:10px; transform:none; }
+  .orbit #message { bottom:auto; top:66px; }
+  .more .zoom-tools { display:none; }
 }

@@ -93,7 +93,6 @@ fn main() -> Result<()> {
     let (pins, cities) = world::overview(&places);
     let home = [
         ("pins", pins),
-        ("coverage", coverage.globe_units()),
         ("cities", cities),
         ("views", show.views),
         ("choices", show.choices),

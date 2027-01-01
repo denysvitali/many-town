@@ -1,4 +1,6 @@
+mod world;
 use crate::gesture::{stick, Change, Gesture, Point};
+use crate::orbit::{Orbit, EXIT};
 use crate::pace::{Effects, Pace};
 use crate::places::{self, PlaceItem};
 use js_sys::{Array, Reflect, Uint8Array, JSON};
@@ -63,6 +65,16 @@ extern "C" {
     #[wasm_bindgen(method, structural)]
     fn pinch(this: &View, x: f64, y: f64, to_x: f64, to_y: f64, spread: f64, twist: f64);
     #[wasm_bindgen(method, structural)]
+    fn fov(this: &View) -> f64;
+    #[wasm_bindgen(method, structural, js_name = globeHeight)]
+    fn globe_height(this: &View, height: f64);
+    #[wasm_bindgen(method, structural, js_name = takeZoom)]
+    fn take_zoom(this: &View) -> Vec<f64>;
+    #[wasm_bindgen(method, structural)]
+    fn mapped(this: &View, lat: f64, lon: f64) -> Option<bool>;
+    #[wasm_bindgen(method, structural)]
+    fn descend(this: &View, lat: f64, lon: f64, height: f64);
+    #[wasm_bindgen(method, structural)]
     fn wheel(this: &View, x: f64, y: f64, by: f64);
     #[wasm_bindgen(method, structural)]
     fn approach(this: &View, x: f64, y: f64) -> bool;
@@ -126,6 +138,8 @@ struct Page {
     maps: String,
     pictures: Array,
     view: Option<View>,
+    earth: Option<world::Earth>,
+    orbit: Option<Orbit>,
     held: BTreeSet<String>,
     fingers: Vec<(i32, Point)>,
     gesture: Option<Gesture>,
@@ -305,7 +319,14 @@ impl Page {
         if let ([(_, to)], Some(from)) = (&self.fingers[..], self.drag) {
             let to = *to;
             let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
-            if let Some(about) = self.zoom {
+            if let Some(o) = &mut self.orbit {
+                o.landing = false;
+                if let Some(about) = self.zoom {
+                    o.gesture(stage_size(), on_screen(about), on_screen(about), (dy / 130.).exp());
+                } else {
+                    o.gesture(stage_size(), on_screen(from), on_screen(to), 1.);
+                }
+            } else if let Some(about) = self.zoom {
                 let [x, y] = on_screen(about);
                 // Down is closer, as on other maps. 90 pixels double it.
                 view.pinch(x, y, x, y, (dy / 130.0).exp(), 0.0);
@@ -323,10 +344,21 @@ impl Page {
         }
         let [(_, a), (_, b)] = self.fingers[..] else { return };
         match self.gesture.as_mut().and_then(|g| g.step([a, b])) {
-            Some(Change::Tilt(down)) => view.look(0.0, down * 1.8 / stage_size()[1]),
+            Some(Change::Tilt(down)) => {
+                if let Some(o) = &mut self.orbit {
+                    o.view = o.view.rotate(0., down / (crate::orbit::radius(stage_size()) * o.view.zoom));
+                } else {
+                    view.look(0.0, down * 1.8 / stage_size()[1])
+                }
+            }
             Some(Change::Pinch { from, to, spread, turn }) => {
                 let ([x, y], [u, v]) = (on_screen(from), on_screen(to));
-                view.pinch(x, y, u, v, spread, turn);
+                if let Some(o) = &mut self.orbit {
+                    o.landing = false;
+                    o.gesture(stage_size(), [x, y], [u, v], spread)
+                } else {
+                    view.pinch(x, y, u, v, spread, turn);
+                }
             }
             None => {}
         }
@@ -357,7 +389,9 @@ impl Page {
         } else if still(self.tapped, 420.0) {
             self.tapped = None;
             let [x, y] = on_screen(at);
-            if !view.approach(x, y) {
+            if self.orbit.is_some() {
+                self.zoom_by(view, [x, y], -std::f64::consts::LN_2);
+            } else if !view.approach(x, y) {
                 self.mention("Nothing to stand on there");
             }
         } else {
@@ -580,25 +614,34 @@ fn tick(time: f64) {
         let Some(page) = page else { return };
         let Some(view) = page.view.clone() else { return };
         if view.lost() {
-            lost = Some(view.link());
+            lost = Some(page.link(&view));
             page.view = None;
             view.free();
             return;
         }
-        page.keep_pace(&view, time);
         page.flush(&view);
-        again = view.frame(time);
-        if !again {
-            page.pace.skip();
-            // Until it has stood still long enough for the sharp picture.
-            again = !page.resting && !page.software && view.view_shown();
+        if page.orbit.is_none() || page.earth.is_none() {
+            page.keep_pace(&view, time);
+            again = view.frame(time);
+            if page.orbit.is_none() {
+                page.enter_world(&view);
+            }
         }
-        if !again || time - page.described > 150.0 {
-            page.described = time;
-            page.describe(&view);
+        if page.orbit.is_some() && page.earth.is_some() {
+            page.pace.skip();
+            again = page.world_frame(&view, time);
+        } else {
+            if !again {
+                page.pace.skip();
+                again = !page.resting && !page.software && view.view_shown();
+            }
+            if !again || time - page.described > 150.0 {
+                page.described = time;
+                page.describe(&view);
+            }
         }
         if !again && page.introduced && whole() {
-            let link = view.link();
+            let link = page.link(&view);
             window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&link))).ok();
         }
     });
@@ -685,6 +728,12 @@ async fn open(link: String) -> Result<(), JsValue> {
     canvas.set_width(w);
     canvas.set_height(h);
     find::<Element>("stage").replace_children_with_node_1(&canvas);
+    let link = if let Some(o) = Orbit::parse(&link) {
+        let [lat, lon] = o.coords();
+        format!("#{},{lon},1500,0,-90", lat.clamp(-85., 85.))
+    } else {
+        link
+    };
     match class.open(&canvas, &maps, &link, false, &worker, &pictures).await {
         Ok(view) => {
             let view: View = view.unchecked_into();
@@ -694,6 +743,9 @@ async fn open(link: String) -> Result<(), JsValue> {
             PAGE.with_borrow_mut(|page| {
                 if let Some(page) = page {
                     progress(READY);
+                    if page.earth.is_some() {
+                        view.globe_height(EXIT);
+                    }
                     page.software = view.status().software();
                     if page.software {
                         page.pace.least();
@@ -721,8 +773,12 @@ async fn fetch(url: &str) -> Result<Uint8Array, JsValue> {
 /// Goes to a link's place.
 #[wasm_bindgen]
 pub fn go(link: String) {
-    with(|_, view| {
-        view.go(&link);
+    with(|page, view| {
+        if let Some(o) = Orbit::parse(&link) {
+            page.orbit = Some(o);
+        } else if view.go(&link) {
+            page.leave_world();
+        }
     });
 }
 
@@ -765,12 +821,15 @@ pub async fn start(class: Class, assets: String, maps: String, link: String) -> 
         pictures.push(&JsFuture::from(load).await?);
     }
     let curated = read_curated_places();
+    world::load(assets.clone());
     PAGE.set(Some(Page {
         class,
         assets,
         maps,
         pictures,
         view: None,
+        earth: None,
+        orbit: Orbit::parse(&link),
         held: BTreeSet::new(),
         fingers: vec![],
         gesture: None,
@@ -824,6 +883,9 @@ fn pointers() {
             target.set_pointer_capture(e.pointer_id()).ok();
             let at = place(&e);
             p.flush(view);
+            if let Some(o) = &mut p.orbit {
+                o.pull = 0.;
+            }
             p.fingers.push((e.pointer_id(), at));
             if let [(_, a), (_, b)] = p.fingers[..] {
                 (p.pressed, p.tapped, p.drag, p.zoom) = (None, None, None, None);
@@ -873,7 +935,7 @@ fn pointers() {
                 let [x, y] = on_screen(place(&e));
                 // The camera applies the wheel during the next frame. Leave rest before sizing it.
                 p.at.clear();
-                view.wheel(x, y, turn * if e.ctrl_key() { 0.01 } else { 0.0022 });
+                p.zoom_by(view, [x, y], turn * if e.ctrl_key() { 0.01 } else { 0.0022 });
             }
         });
     });
@@ -923,6 +985,12 @@ fn keys() {
         if code == "Space" && within("button,summary,a") {
             return;
         }
+        if matches!(code.as_str(), "Equal" | "Minus" | "NumpadAdd" | "NumpadSubtract") {
+            e.prevent_default();
+            let by = if matches!(code.as_str(), "Equal" | "NumpadAdd") { -0.6 } else { 0.6 };
+            with(|p, view| p.zoom_by(view, [0.; 2], by));
+            return;
+        }
         let ours = code.starts_with("Arrow") || code.starts_with("Shift") || {
             matches!(&code[..], "KeyW" | "KeyA" | "KeyS" | "KeyD" | "KeyQ" | "KeyE" | "KeyR" | "Space")
                 || matches!(&code[..], "Digit1" | "Digit2" | "Digit3" | "Digit4")
@@ -932,6 +1000,7 @@ fn keys() {
         }
         e.prevent_default();
         with(|p, view| match &code[..] {
+            "Space" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "KeyR" if p.orbit.is_some() => {}
             "Space" if e.repeat() => {}
             "Space" | "Digit1" => p.ride(view),
             "Digit2" => p.street(view),
@@ -984,6 +1053,29 @@ fn more(open: bool) {
 }
 
 fn buttons() {
+    on(&find::<EventTarget>("zoom-world"), "click", |_: Event| {
+        with(|p, v| {
+            if p.earth.is_none() {
+                p.mention("The globe is still loading");
+                return;
+            }
+            let at = v.whereabouts();
+            let orbit = p.orbit.get_or_insert_with(|| {
+                Orbit::new(at[0], at[1], crate::orbit::scale(stage_size(), v.fov()) / at[2].max(EXIT))
+            });
+            orbit.landing = false;
+            orbit.pull = orbit.view.zoom.ln();
+            p.riding = false;
+            orbit.at = [0.; 2];
+            if p.earth.as_ref().is_some_and(|e| e.reduced) {
+                orbit.pull = 0.;
+                orbit.view.zoom = 1.;
+            }
+        })
+    });
+    for (id, by) in [("zoom-in", -0.69), ("zoom-out", 0.69)] {
+        on(&find::<EventTarget>(id), "click", move |_: Event| with(|p, v| p.zoom_by(v, [0.; 2], by)));
+    }
     type Act = fn(&mut Page, &View);
     let acts: [(&str, Act); 3] =
         [("ride", |p, view| p.ride(view)), ("street", |p, view| p.street(view)), ("above", |_, view| view.rise(0.0))];
@@ -1064,6 +1156,7 @@ fn buttons() {
         with(|p, view| {
             let field: HtmlInputElement = find("coordinates");
             if view.go(&field.value()) {
+                p.leave_world();
                 // Puts a phone's keyboard away.
                 field.blur().ok();
                 more(false);
@@ -1075,7 +1168,8 @@ fn buttons() {
     on(&find::<EventTarget>("copy"), "click", |_: Event| {
         with(|p, view| {
             let address = window().location();
-            address.set_hash(&view.link()).ok();
+            let link = p.link(view);
+            window().history().and_then(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&link))).ok();
             let copied = address.href().map(|link| window().navigator().clipboard().write_text(&link));
             p.mention(if copied.is_ok() { "Link copied" } else { "The address bar has the link" });
         });

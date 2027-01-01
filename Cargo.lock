@@ -536,7 +536,11 @@ dependencies = [
 name = "globe"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
+ "map-format",
+ "prost",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

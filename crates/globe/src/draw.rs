@@ -10,7 +10,10 @@ void main(){
 
 pub struct Globe {
     pub canvas: HtmlCanvasElement,
-    gl: Gl,
+    pub gl: Gl,
+    slots: Option<WebGlUniformLocation>,
+    tiles: Option<WebGlUniformLocation>,
+    blend: Option<WebGlUniformLocation>,
     viewport: Option<WebGlUniformLocation>,
     center: Option<WebGlUniformLocation>,
 }
@@ -35,7 +38,11 @@ impl Globe {
         gl.use_program(Some(&program));
         let center = gl.get_uniform_location(&program, "center");
         let viewport = gl.get_uniform_location(&program, "viewport");
-        let globe = Self { canvas, gl, viewport, center };
+        gl.uniform1i(gl.get_uniform_location(&program, "atlas").as_ref(), 1);
+        let slots = gl.get_uniform_location(&program, "slots[0]");
+        let tiles = gl.get_uniform_location(&program, "tiles[0]");
+        let blend = gl.get_uniform_location(&program, "blend");
+        let globe = Self { canvas, gl, viewport, center, slots, tiles, blend };
         globe.texture(image)?;
         Ok(globe)
     }
@@ -58,6 +65,12 @@ impl Globe {
             image,
         )?;
         Ok(())
+    }
+
+    pub fn map(&self, data: &[f32], slots: &[i32], zoom: f64) {
+        self.gl.uniform1iv_with_i32_array(self.slots.as_ref(), slots);
+        self.gl.uniform4fv_with_f32_array(self.tiles.as_ref(), data);
+        self.gl.uniform1f(self.blend.as_ref(), ((zoom - 5.) / 3.).clamp(0., 1.) as f32);
     }
 
     pub fn render(&self, view: View, w: f64, h: f64, r: f64) {

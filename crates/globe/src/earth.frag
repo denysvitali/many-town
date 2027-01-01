@@ -1,6 +1,10 @@
 #version 300 es
 precision highp float;
 uniform sampler2D earth;
+uniform sampler2D atlas;
+uniform vec4 tiles[36]; // centre relative to tile, world width, arrival fade
+uniform int slots[36];
+uniform float blend;
 uniform vec3 viewport; // width, height, projected radius
 uniform vec2 center;   // latitude, longitude in radians
 out vec4 color;
@@ -27,7 +31,29 @@ void main() {
     }
     vec3 n = vec3(p,sqrt(max(0.,1.-dot(p,p))));
     float s=sin(center.x), c=cos(center.x);
-    float lon = center.y + atan(n.x, c*n.z - s*n.y);
+    float east = atan(n.x, c*n.z - s*n.y);
+    float lon = center.y + east;
+    // A fixed threshold per display pixel keeps the dissolve still on pause.
+    float threshold = noiseAt(gl_FragCoord.xy);
+    if (threshold < blend) {
+        // Subtract in local coordinates to retain street precision at high zoom.
+        float ds = c*n.y - s*dot(p,p)/(1.+n.z);
+        float north = atanh(clamp(ds/(c*c-s*ds),-.999999,.999999));
+        vec2 offset = vec2(east,-north)/6.2831853;
+        for (int i=0; i<36; i++) {
+            vec4 tile = tiles[i];
+            if (tile.z == 0.) break;
+            if (threshold >= blend*tile.w) continue;
+            vec2 local = tile.xy + offset*tile.z;
+            local.x = mod(local.x,tile.z);
+            if (all(greaterThanEqual(local,vec2(0.))) && all(lessThan(local,vec2(1.)))) {
+                int slot = slots[i];
+                vec2 sampleAt = (vec2(slot%6,slot/6)+clamp(local,0.5/512.,1.-0.5/512.))/6.;
+                color = textureLod(atlas,sampleAt,0.);
+                return;
+            }
+        }
+    }
     float lat = asin(clamp(c*n.y + s*n.z,-1.,1.));
     vec2 uv = vec2(.5 + lon/6.2831853, .5 - lat/3.14159265);
     vec3 surface = texture(earth,uv).rgb;

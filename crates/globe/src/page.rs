@@ -1,7 +1,13 @@
 //! On-demand frames only. The 3D street viewer is loaded after a destination flight.
-use crate::{draw::Globe, View};
+use crate::{
+    basemap::{self, Basemap},
+    draw::Globe,
+    tiles, View,
+};
+use map_format::{TileId, UNIT};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::spawn_local;
 use web_sys::{Event, EventTarget, HtmlElement, HtmlImageElement, KeyboardEvent, MouseEvent, PointerEvent, WheelEvent};
 
 fn window() -> web_sys::Window {
@@ -30,6 +36,8 @@ struct Flight {
 }
 struct Page {
     globe: Globe,
+    map: Basemap,
+    coverage: Vec<u32>,
     cities: Vec<City>,
     view: View,
     flight: Option<Flight>,
@@ -79,6 +87,69 @@ impl Page {
         let h = self.globe.canvas.client_height() as f64;
         (w, h, 0.45 * w.min(h) * self.view.zoom)
     }
+    fn update_map(&mut self, time: f64, w: f64, h: f64, r: f64) {
+        let target = self.target();
+        if target.zoom > 2. && time >= self.map.retry {
+            self.map.failed.retain(|(_, until)| *until > time);
+            if let Some(url) = &self.map.url {
+                for id in
+                    self.map.request(target, w, h, r * target.zoom / self.view.zoom, target.zoom > self.view.zoom * 4.)
+                {
+                    self.map.pending.push(id);
+                    let url = url.clone();
+                    spawn_local(async move {
+                        let result = basemap::load(&url, id).await;
+                        with_page(|page| {
+                            page.map.pending.retain(|i| *i != id);
+                            let now = window().performance().unwrap().now();
+                            if result.and_then(|canvas| page.map.insert(&page.globe.gl, id, &canvas, now)).is_err() {
+                                page.map.failed.push((id, now + 5000.));
+                            }
+                            page.schedule();
+                        });
+                    });
+                }
+            } else {
+                self.map.retry = f64::INFINITY;
+                spawn_local(async {
+                    let result = basemap::source().await;
+                    with_page(|page| {
+                        page.map.url = result.ok();
+                        page.map.retry =
+                            if page.map.url.is_some() { 0. } else { window().performance().unwrap().now() + 5000. };
+                        page.schedule();
+                    });
+                });
+            }
+        }
+        let ids = tiles::visible(self.view, w, h, r);
+        let (data, slots, animate) = self.map.uniforms(&ids, self.view, time, self.reduced);
+        self.globe.map(&data, &slots, self.view.zoom);
+        if animate {
+            self.schedule()
+        }
+    }
+    fn area(&self) {
+        let panel = el("coverage");
+        panel.set_hidden(self.selection.is_none() && self.view.zoom < 256.);
+        if panel.hidden() {
+            return;
+        }
+        let [lat, lon] = self.selection.unwrap_or([self.view.lat, self.view.lon]);
+        let unit = TileId::containing(lat, lon, UNIT);
+        let mapped = lat.to_degrees().abs() <= 85. && self.coverage.binary_search(&((unit.y << UNIT) | unit.x)).is_ok();
+        let link = el("area-link");
+        let (message, label, href) = if mapped {
+            ("Mapped in 3D", "Explore", format!("#{:.7},{:.7},above,0,-38", lat.to_degrees(), lon.to_degrees()))
+        } else {
+            ("Not mapped in 3D yet", "Add your town", "#join".to_string())
+        };
+        if link.get_attribute("href").as_ref() != Some(&href) || el("area").text_content().as_deref() != Some(message) {
+            el("area").set_text_content(Some(message));
+            link.set_text_content(Some(label));
+            let _ = link.set_attribute("href", &href);
+        }
+    }
     fn frame(&mut self, time: f64) {
         self.pending = false;
         let (w, h, _) = self.size();
@@ -102,6 +173,7 @@ impl Page {
             self.detail = Some(image);
         }
         let (_, _, r) = self.size();
+        self.update_map(time, w, h, r);
         self.globe.render(self.view, w, h, r);
         if let Some(link) = arrival {
             // Keep the last frame behind the 3D loading bar instead of switching cities.
@@ -146,9 +218,9 @@ impl Page {
             place(&city.marker, x, y);
         }
         let selection = el("selection");
-        if el("missing").hidden() {
-            self.selection = None;
-        }
+        self.selection =
+            self.selection.filter(|[a, b]| project(*a, *b).is_some_and(|[x, y]| x >= 0. && y >= 0. && x < w && y < h));
+        self.area();
         if let Some([x, y]) = self.selection.and_then(|[a, b]| project(a, b)) {
             place(&selection, x, y);
         } else {
@@ -163,6 +235,7 @@ impl Page {
         self.flight.as_ref().map_or(self.view, |f| f.to)
     }
     fn zoom(&mut self, factor: f64, at: [f64; 2]) {
+        self.selection = None;
         let target = (self.target().zoom * factor).clamp(1., View::MAX);
         self.fly(self.view.magnify(target / self.view.zoom, at), 280., None);
     }
@@ -214,9 +287,9 @@ impl Page {
             self.fingers.remove(i);
             if !self.moved && e.type_() == "pointerup" {
                 self.selection = self.view.pick(self.point(e.client_x(), e.client_y()));
-                if self.selection.is_some() {
-                    el("satellite").click();
-                    self.schedule();
+                if let Some([lat, lon]) = self.selection {
+                    let zoom = self.view.zoom.max(512.);
+                    self.fly(View { lat, lon, zoom }, 850., None);
                 }
             }
             return;
@@ -224,6 +297,7 @@ impl Page {
         if !self.moved && distance(p, self.down) < 4. {
             return;
         }
+        self.selection = None;
         self.moved = true;
         let old = std::mem::replace(&mut self.fingers[i].1, p);
         let (_, _, r) = self.size();
@@ -284,6 +358,7 @@ pub fn start() -> Result<(), JsValue> {
         page.zoom((-amount.clamp(-1., 1.)).exp(), page.point(e.client_x(), e.client_y()));
     });
     on(&canvas, "keydown", |page, e: KeyboardEvent| {
+        page.selection = None;
         let step = 0.25 / page.view.zoom;
         match e.key().as_str() {
             "+" | "=" => page.zoom(2., [0., 0.]),
@@ -300,6 +375,16 @@ pub fn start() -> Result<(), JsValue> {
     for (id, factor) in [("closer", 2.), ("farther", 0.5)] {
         on(&el(id), "click", move |page, _: Event| page.zoom(factor, [0., 0.]));
     }
+    on(&el("area-link"), "click", |page, e: MouseEvent| {
+        if e.ctrl_key() || e.meta_key() || e.shift_key() || e.alt_key() {
+            return;
+        }
+        if let Some(link) = el("area-link").get_attribute("href").filter(|s| s != "#join") {
+            e.prevent_default();
+            let [lat, lon] = page.selection.unwrap_or([page.view.lat, page.view.lon]);
+            page.fly(View { lat, lon, zoom: View::MAX }, 650., Some(link));
+        }
+    });
     on(&el("home"), "click", |page, _: Event| {
         el("reset").click();
         page.selection = None;
@@ -316,7 +401,15 @@ pub fn start() -> Result<(), JsValue> {
         let _ = el("earth").class_list().remove_1("ready");
     });
     el("earth").class_list().add_1("ready")?;
+    let coverage = canvas
+        .get_attribute("data-coverage")
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|s| s.parse().ok())
+        .collect();
     let mut page = Page {
+        map: Basemap::default(),
+        coverage,
         globe,
         cities,
         view: View::HOME,

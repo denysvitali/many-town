@@ -1,8 +1,14 @@
 //! Orthographic globe. The shader uses the inverse of the pin projection.
 #[cfg(target_arch = "wasm32")]
+mod basemap;
+#[cfg(target_arch = "wasm32")]
 mod draw;
 #[cfg(target_arch = "wasm32")]
 mod page;
+#[cfg(any(target_arch = "wasm32", test))]
+mod tiles;
+#[cfg(any(target_arch = "wasm32", test))]
+mod vector;
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -19,7 +25,7 @@ fn wrap(angle: f64) -> f64 {
 
 impl View {
     pub const HOME: Self = Self { lat: 0.42, lon: 0.04, zoom: 1. };
-    pub const MAX: f64 = 48.;
+    pub const MAX: f64 = 8192.;
 
     /// East and down in multiples of the apparent radius. Cull the far side.
     pub fn project(self, lat: f64, lon: f64) -> Option<[f64; 2]> {
@@ -41,7 +47,11 @@ impl View {
     }
 
     pub fn rotate(self, dx: f64, dy: f64) -> Self {
-        Self { lat: (self.lat + dy).clamp(-FRAC_PI_2, FRAC_PI_2), lon: wrap(self.lon - dx), ..self }
+        Self {
+            lat: (self.lat + dy).clamp(-FRAC_PI_2, FRAC_PI_2),
+            lon: wrap(self.lon - dx / self.lat.cos().max(0.087)),
+            ..self
+        }
     }
 
     pub fn towards(self, to: Self, t: f64) -> Self {

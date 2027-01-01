@@ -29,6 +29,12 @@ impl Coverage {
         Ok(Self { units })
     }
 
+    pub fn globe_units(&self) -> String {
+        let mut ids: Vec<_> = self.units.iter().map(|&(x, y)| (y << UNIT) | x).collect();
+        ids.sort_unstable();
+        ids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")
+    }
+
     pub fn has_point(&self, lat: f64, lon: f64) -> bool {
         unit_of(lat, lon).is_some_and(|u| self.units.contains(&u))
     }
@@ -469,6 +475,15 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn globe_coverage_is_sorted_and_unique() {
+        let cov = coverage_of(&[[0., 0.], [45., 10.], [0., 0.]]);
+        let ids: Vec<u32> = cov.globe_units().split_whitespace().map(|s| s.parse().unwrap()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids[0] < ids[1]);
+        assert_eq!(ids[1], (8192 << UNIT) | 8192);
     }
 
     #[test]

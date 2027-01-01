@@ -249,3 +249,21 @@ body:not(.exploring) #credits { display:none; }
 @media (pointer:coarse) and (max-height:500px) and (min-width:720px) {
   #stick { bottom:40px; }
 }
+
+/* Continue the globe's pixel dissolve over its last frame until 3D takes over.
+   The oblique repeat gives adjacent pixels different reveal thresholds. */
+@property --reveal { syntax:"<length>"; inherits:false; initial-value:0px; }
+@keyframes resolve-map {
+  0%,100% { mask-image:repeating-linear-gradient(31deg,#000 0 var(--reveal),transparent var(--reveal) 1.75px); }
+  from { --reveal:0px; }
+  to { --reveal:1.75px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .exploring.shown #still[src^="data:"] ~ #stage canvas {
+    transition:none;
+    animation:resolve-map .48s;
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  #stage canvas { transition:none; }
+}

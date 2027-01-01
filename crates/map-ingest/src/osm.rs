@@ -420,6 +420,7 @@ impl Extract {
             broken += usize::from(!whole || members.len() < o.refs.len());
             items.extend(areas);
         }
+        spans::building_passages(&mut items);
         items.sort_by_key(|i| i.id);
         (items, broken)
     }

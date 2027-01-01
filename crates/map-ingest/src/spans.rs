@@ -42,6 +42,59 @@ pub fn highway<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Str
     }
 }
 
+/// Some motorway restaurants span the carriageways. The short "tunnel"
+/// between their facades is a passage at road level. Resolve it before
+/// both the long-span profiles and the local road graph see these ways.
+pub fn building_passages(items: &mut [Item]) {
+    let mut buildings = vec![];
+    let mut open = BTreeSet::new();
+    for item in items.iter() {
+        match &item.shape {
+            Shape::Area(rings) if item.tags.get("building").is_some_and(|v| v == "retail") => {
+                let raised = item.tags.get("layer").is_some_and(|v| v.parse::<i32>().is_ok_and(|l| l > 0));
+                if let Some(walls) = rings.first() { buildings.push((item, raised, walls)); }
+            }
+            Shape::Line(line) if item.tags.get("highway").is_some_and(|h| h == "motorway")
+                && !item.tags.contains_key("tunnel") && !item.tags.contains_key("bridge") => {
+                open.extend(line.first().into_iter().chain(line.last()).map(|n| n.0));
+            }
+            _ => {}
+        }
+    }
+    if buildings.is_empty() { return; }
+    let mut passages = vec![];
+    for (i, item) in items.iter().enumerate() {
+        let Shape::Line(nodes) = &item.shape else { continue };
+        let tag = |key: &str| item.tags.get(key).map(String::as_str);
+        if tag("highway") != Some("motorway") || tag("tunnel") != Some("yes") || tag("layer") != Some("-1")
+            || tag("location") == Some("underground") || tag("bridge").is_some() || tag("tunnel:name").is_some() { continue; }
+        let (Some(&(start, [lat, lon])), Some(&(end, last))) = (nodes.first(), nodes.last()) else { continue };
+        if !open.contains(&start) || !open.contains(&end) { continue; }
+        let frame = Frame::new(TileId::containing(lat.to_radians(), lon.to_radians(), UNIT));
+        let path: Vec<_> = nodes.iter().map(|n| frame.project(n.1[0], n.1[1])).collect();
+        let length = geom::length(&path);
+        if !(10. ..=50.).contains(&length) { continue; }
+        // Ends can sit a few metres outside the walls. Require one
+        // footprint across the road and along the length between facades.
+        let (middle, along) = geom::at(&path, length / 2.).unwrap();
+        if buildings.iter().any(|&(b, raised, walls)| {
+            // Without a positive layer, require both ends to be mapped
+            // directly on the building outline (as at Serravalle).
+            if !(raised || walls.contains(&nodes[0].1) && walls.contains(&last)) { return false; }
+            let Some(feature) = b.feature(&frame, 0, map_core::Evidence::Mapped) else { return false };
+            let map_core::Geometry::Area(area) = feature.geometry else { return false };
+            [-6., 0., 6.].iter().all(|&d| area.contains(middle + along.perp() * d))
+                && [4., length - 4.].iter().all(|&s| area.contains(geom::at(&path, s).unwrap().0))
+        }) {
+            passages.push(i);
+        }
+    }
+    for i in passages {
+        items[i].tags.insert("tunnel".into(), "building_passage".into());
+        items[i].tags.remove("layer");
+    }
+}
+
 pub struct Run {
     ramp: bool,
     kind: Structure,
@@ -302,6 +355,50 @@ pub fn profiles(items: &[Item], cache: &Path, lock: &Lock) -> Result<BTreeMap<(S
 mod tests {
     use super::*;
     use map_core::fixture;
+
+    #[test]
+    fn a_motorway_restaurant_keeps_both_carriageways_at_grade() {
+        let frame = fixture::town().frame;
+        let point = |x, y| {
+            let (lat, lon) = frame.unproject(map_core::P::new(x, y));
+            [lat, lon]
+        };
+        let mut items = vec![Item::way(1, [("building".into(), "retail".into()), ("layer".into(), "1".into())].into(),
+            vec![(1, point(-7., -30.)), (2, point(6., -30.)), (3, point(6., 30.)), (4, point(-7., 30.)), (1, point(-7., -30.))]).unwrap()];
+        for (id, y, sign) in [(10, -7., 1.), (20, 7., -1.)] {
+            let road = |n: u64, x, end| Item::way(id + n, [("highway".into(), "motorway".into())].into(),
+                vec![(id + n, point(sign * x, y)), (id + n + 1, point(sign * end, y))]).unwrap();
+            let mut passage = road(1, -9., 9.);
+            passage.tags.insert("tunnel".into(), "yes".into());
+            passage.tags.insert("layer".into(), "-1".into());
+            items.extend([road(0, -100., -9.), passage, road(2, 9., 100.)]);
+        }
+        let mut ordinary = items.clone();
+        ordinary[0].tags.remove("layer");
+        building_passages(&mut ordinary);
+        for i in [2, 5] { assert_eq!(ordinary[i].tags["tunnel"], "yes"); }
+
+        // On the A11 the polygon shares both portal positions with the
+        // road, so the building needs no explicit positive layer.
+        ordinary[0] = Item::way(1, [("building".into(), "retail".into())].into(),
+            vec![(1, point(-9., -30.)), (2, point(9., -30.)), (3, point(9., -7.)), (4, point(9., 30.)),
+                 (5, point(-9., 30.)), (6, point(-9., -7.)), (1, point(-9., -30.))]).unwrap();
+        building_passages(&mut ordinary);
+        assert_eq!(ordinary[2].tags["tunnel"], "building_passage");
+        assert_eq!(ordinary[5].tags["tunnel"], "yes");
+
+        let mut buried = items.clone();
+        buried[2].tags.insert("location".into(), "underground".into());
+        buried[6].tags.insert("tunnel".into(), "yes".into());
+        building_passages(&mut buried);
+        for i in [2, 5] { assert_eq!(buried[i].tags["tunnel"], "yes"); }
+
+        building_passages(&mut items);
+        for i in [2, 5] {
+            assert_eq!(items[i].tags["tunnel"], "building_passage");
+            assert!(!items[i].tags.contains_key("layer"));
+        }
+    }
 
     fn way(from: u64, to: u64, class: &str) -> Item {
         let frame = fixture::town().frame;

@@ -110,6 +110,19 @@ fn a_selected_building_can_anchor_objects_across_the_unit_edge() {
 }
 
 #[test]
+fn square_paving_leaves_mapped_lawns_and_walks_visible() {
+    let mut inputs = fixture::town();
+    inputs.features.clear();
+    add(&mut inputs, 1, &[("place", "square")], area(0., 0., 100., 100.));
+    add(&mut inputs, 2, &[("landuse", "grass")], area(10., 10., 80., 80.));
+    add(&mut inputs, 3, &[("highway", "pedestrian"), ("surface", "sett")], area(45., 0., 10., 100.));
+    let land = land::land(&inputs, &Roads::default());
+    assert_eq!(land.at(P::new(5., 50.)), Some(Material::Paving));
+    assert_eq!(land.at(P::new(25., 50.)), Some(Material::Grass));
+    assert_eq!(land.at(P::new(50., 50.)), Some(Material::Paving));
+}
+
+#[test]
 fn outdoor_baths_leave_room_for_lawns_and_their_mapped_surfaces() {
     let mut inputs = fixture::town();
     inputs.features.clear();

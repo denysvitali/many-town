@@ -51,10 +51,15 @@ fn area_cover(f: &Feature) -> Option<(u8, Material)> {
         Some("grave_yard") => return Some((2, Grass)),
         _ => {}
     }
-    if one_of(f, "highway", &["pedestrian", "footway", "path", "steps", "corridor", "platform"]) || f.is("place", "square")
+    if one_of(f, "highway", &["pedestrian", "footway", "path", "steps", "corridor", "platform"])
         || f.is("railway", "platform") || f.is("public_transport", "platform")
         || one_of(f, "area:highway", &["footway", "pedestrian", "cycleway", "plaza", "steps", "path"]) {
         return Some((5, surface.unwrap_or(Paving)));
+    }
+    // A square can name an entire precinct, including the lawns of Pisa's
+    // Piazza del Duomo. Let smaller planted areas cover inferred paving.
+    if f.is("place", "square") {
+        return Some(surface.map_or((2, Paving), |m| (5, m)));
     }
     if one_of(f, "highway", &["service", "rest_area", "services"]) { return Some((4, surface.unwrap_or(Asphalt))); }
     if one_of(f, "aeroway", &["runway", "taxiway", "apron", "helipad"]) { return Some((4, surface.unwrap_or(Asphalt))); }

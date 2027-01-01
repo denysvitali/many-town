@@ -1,4 +1,4 @@
-//! Optional base colour maps for the object viewer and map compiler. Geometry-only clients never
+//! Optional base colour maps for the viewer, portraits and map compiler. Geometry-only clients never
 //! allocate UVs or copy image data. Unsupported maps retain their material tint.
 use super::{index, Column, Reader};
 use serde_json::Value;
@@ -187,6 +187,31 @@ mod tests {
         assert_eq!(maps.faces[0].as_ref().unwrap().uv, [[0.5, 1.], [0.5, 0.], [2.5, 0.]]);
         assert_eq!(shape.paints[0].color, [1.; 3]);
         assert!(maps.faces[1].is_none());
+    }
+
+    #[test]
+    fn portrait_samples_the_embedded_image_and_falls_back_on_truncation() {
+        let (shape, mut maps) = read_for_viewer(&model(16, 12), 2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("portrait.png");
+        let draw = |maps: &Albedo| {
+            crate::render::portrait(&shape, maps, 0., &path).unwrap();
+            let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
+            let mut reader = png::Decoder::new(file).read_info().unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut pixels).unwrap();
+            pixels
+        };
+        let fallback = draw(&maps);
+        assert!(fallback.chunks_exact(4).any(|p| p[1] > 100 && p[3] == 255));
+        let bytes = &mut maps.images[0].bytes;
+        bytes.clear();
+        let mut encoder = png::Encoder::new(bytes, 16, 8);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&[255, 0, 0].repeat(16 * 8)).unwrap();
+        let textured = draw(&maps);
+        assert!(textured.chunks_exact(4).any(|p| p[0] > 100 && p[1..] == [0, 0, 255]));
+        assert!(textured.iter().skip(3).step_by(4).eq(fallback.iter().skip(3).step_by(4)));
     }
 
     #[test]

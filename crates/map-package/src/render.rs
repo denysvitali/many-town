@@ -8,7 +8,9 @@
 //! Treats all package input as hostile: follows no links, reads no network,
 //! bounds triangles, files, and image dimensions, and sanitizes drawn text.
 
+mod texture;
 use crate::geo::{area, bounds, inside, Plane};
+use crate::glb::albedo::Albedo;
 use crate::glb::{self, Paint, Triangle};
 use crate::rules::{MAX_FEATURES, MAX_LINE, MAX_MODEL, MAX_TOTAL, MAX_TRIANGLES};
 use serde_json::Value;
@@ -16,6 +18,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
+use texture::Texture;
 
 const MAX_RENDER_OBJECTS: usize = 64;
 const MAX_CITIES: usize = 8;
@@ -63,9 +66,9 @@ pub fn render_glb_file(glb_path: &Path, out: &Path) -> Result<RenderSummary, Str
         return Err(format!("{}: over 20 MB", glb_path.display()));
     }
     let bytes = fs::read(glb_path).map_err(|e| format!("{}: {e}", glb_path.display()))?;
-    let shape = glb::read(&bytes, MAX_TRIANGLES)?;
+    let (shape, maps) = glb::read_for_viewer(&bytes, MAX_TRIANGLES)?;
     let label = glb_path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
-    let card = render_object_card(label, &shape.triangles, &shape.paints, None);
+    let card = render_object_card(label, &shape.triangles, &shape.paints, None, Some(&maps));
 
     let dest = if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
         if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -81,12 +84,11 @@ pub fn render_glb_file(glb_path: &Path, out: &Path) -> Result<RenderSummary, Str
 }
 
 /// An isolated object on a transparent background for the site's model cards.
-pub fn portrait(shape: &glb::Shape, heading: f64, path: &Path) -> Result<(), String> {
+pub fn portrait(shape: &glb::Shape, maps: &Albedo, heading: f64, path: &Path) -> Result<(), String> {
     let placed = place_model_local(&shape.triangles, heading, [0.0, 0.0], 0.0);
     let [w, h] = PORTRAIT;
     let mut canvas = Canvas::new(w * 2, h * 2, [0; 3]);
-    let [azimuth, elevation] = PORTRAIT_FROM;
-    let depth = render_scene_3d(&mut canvas, &placed, &shape.paints, &[], azimuth, elevation, false);
+    let depth = render_scene_3d(&mut canvas, &placed, &shape.paints, &[], PORTRAIT_FROM, false, Some(maps));
     // Only samples covered by the model contribute colour at its silhouette.
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     let stride = canvas.width as usize;
@@ -155,7 +157,7 @@ pub fn render_package(folder: &Path, out: &Path) -> Result<RenderSummary, String
             feat.rings.iter().map(|r| r.iter().map(|[la, lo]| plane.metres(*la, *lo)).collect()).collect();
         let rings_opt = (!rings_en.is_empty()).then_some(rings_en.as_slice());
 
-        let card = render_object_card(&feat.id, &world_tris, &model.paints, rings_opt);
+        let card = render_object_card(&feat.id, &world_tris, &model.paints, rings_opt, None);
         let mut rel_stem = safe_rel_stem(&feat.id);
         if !used_names.insert(rel_stem.clone()) {
             rel_stem = format!("{rel_stem}-{}", summary.objects + 1);
@@ -411,7 +413,13 @@ fn cluster_features(features: &[LoadedFeature]) -> Vec<Vec<usize>> {
 }
 
 /// Renders one object card (`880 × 440`): left 3D perspective, right 2D top-down fit plan.
-fn render_object_card(id: &str, tris: &[Triangle], paints: &[Paint], rings_en: Option<&[Vec<[f64; 2]>]>) -> Canvas {
+fn render_object_card(
+    id: &str,
+    tris: &[Triangle],
+    paints: &[Paint],
+    rings_en: Option<&[Vec<[f64; 2]>]>,
+    maps: Option<&Albedo>,
+) -> Canvas {
     let header_h = 28u32;
     let body_h = CARD_H - header_h;
     let left_w = 520u32;
@@ -422,7 +430,7 @@ fn render_object_card(id: &str, tris: &[Triangle], paints: &[Paint], rings_en: O
     // 3D hero view (left)
     let mut left = Canvas::new(left_w, body_h, [205, 222, 242]);
     left.fill_sky();
-    render_scene_3d(&mut left, tris, paints, &[], 34.0, 26.0, true);
+    render_scene_3d(&mut left, tris, paints, &[], PORTRAIT_FROM, true, maps);
     card.blit(&left, 0, header_h);
 
     // 2D top-down footprint fit view (right)
@@ -514,7 +522,7 @@ fn render_city_cluster(features: &[LoadedFeature], cluster: &[usize], place_tag:
     let mut left = Canvas::new(left_w, body_h, [205, 222, 242]);
     left.fill_sky();
     let flat_outers: Vec<&[[f64; 2]]> = all_rings.iter().filter_map(|r| r.first().map(Vec::as_slice)).collect();
-    render_scene_3d(&mut left, &all_tris, &all_paints, &flat_outers, 32.0, 28.0, true);
+    render_scene_3d(&mut left, &all_tris, &all_paints, &flat_outers, [32.0, 28.0], true, None);
     canvas.blit(&left, 0, header_h);
 
     // Right panel: 2D cluster plan
@@ -587,9 +595,9 @@ fn render_scene_3d(
     tris: &[Triangle],
     paints: &[Paint],
     ground_outlines: &[&[[f64; 2]]],
-    azim_deg: f64,
-    elev_deg: f64,
+    [azim_deg, elev_deg]: [f64; 2],
     show_ground: bool,
+    maps: Option<&Albedo>,
 ) -> Vec<f32> {
     let mut b = bounds_3d(tris);
     for ring in ground_outlines {
@@ -620,7 +628,7 @@ fn render_scene_3d(
     let h = canvas.height as usize;
     let fov_y = 38.0_f64.to_radians();
     let focal = 0.5 * (h as f64) / (0.5 * fov_y).tan();
-    let sun = norm3([0.55, 0.72, 0.42]);
+    let sun = norm3(if maps.is_some() { [-0.34, 0.93, 1.0] } else { [0.55, 0.72, 0.42] });
 
     // Fit all 8 bounding-box corners comfortably inside both horizontal and vertical frustum bounds.
     let half_w = 0.44 * (w as f64);
@@ -664,7 +672,11 @@ fn render_scene_3d(
         let ground_tris =
             [[[gx0, 0.0, gz0], [gx0, 0.0, gz1], [gx1, 0.0, gz1]], [[gx0, 0.0, gz0], [gx1, 0.0, gz1], [gx1, 0.0, gz0]]];
         for t in &ground_tris {
-            raster_tri(canvas, &mut zbuf, t, [218, 224, 214], &project, false, eye, sun, None);
+            if let [Some(a), Some(b), Some(c)] = t.map(project) {
+                rasterize([w, h], [a, b, c], &mut zbuf, true, |idx, _| {
+                    canvas.pixels[idx * 3..idx * 3 + 3].copy_from_slice(&[218, 224, 214]);
+                });
+            }
         }
         // Subtle ground grid lines at y = 0.02
         let span = (gx1 - gx0).max(gz1 - gz0);
@@ -690,53 +702,121 @@ fn render_scene_3d(
         }
     }
 
-    // Model triangles
-    for (t, paint) in tris.iter().zip(paints.iter()) {
-        raster_tri(canvas, &mut zbuf, t, [0, 0, 0], &project, paint.double_sided, eye, sun, Some(paint.color));
+    // Only a single object at a time carries decoded textures. Package
+    // overviews with hundreds of models keep the material colours.
+    let details = maps.map(|maps| {
+        let textures: Vec<_> = maps.images.iter().map(Texture::decode).collect();
+        (&maps.faces, textures, Shadow::new(tris, [cx, cy, cz], radius, sun))
+    });
+    for (i, (t, paint)) in tris.iter().zip(paints).enumerate() {
+        let [a, b, c] = *t;
+        let mut n = norm3(cross3(sub(b, a), sub(c, a)));
+        if dot3(n, sub(eye, a)) <= 0. {
+            if !paint.double_sided {
+                continue;
+            }
+            n = n.map(|x| -x);
+        }
+        let [Some(p), Some(q), Some(r)] = t.map(project) else { continue };
+        let projected = [p, q, r];
+        let beam = dot3(n, sun).max(0.) as f32;
+        let Some((faces, textures, shadow)) = &details else {
+            let shade = 0.30 + 0.18 * n[1].max(0.) as f32 + 0.72 * beam;
+            let rgb = paint.color.map(|c| linear_to_srgb(c * shade));
+            rasterize([w, h], projected, &mut zbuf, true, |idx, _| {
+                canvas.pixels[idx * 3..idx * 3 + 3].copy_from_slice(&rgb);
+            });
+            continue;
+        };
+        let sample = faces.get(i).and_then(Option::as_ref).and_then(|f| {
+            let texture = textures.get(f.image)?.as_ref()?;
+            Some(texture.sampler(f, area2(projected)))
+        });
+        let sky = 0.34 + 0.16 * n[1] as f32;
+        let light = t.map(|point| shadow.project(point));
+        rasterize([w, h], projected, &mut zbuf, true, |idx, weights| {
+            let direct = if beam > 0. { beam * shadow.visibility(light, weights, beam) } else { 0. };
+            let texel = sample.as_ref().map_or([1.; 3], |f| f(weights));
+            let rgb = [0, 1, 2].map(|k| {
+                let shade = sky * [0.91, 1., 1.14][k] + direct * [1.14, 1.06, 0.95][k];
+                linear_to_srgb(paint.color[k] * texel[k] * shade)
+            });
+            canvas.pixels[idx * 3..idx * 3 + 3].copy_from_slice(&rgb);
+        });
     }
     zbuf
 }
 
-#[allow(clippy::too_many_arguments)]
-fn raster_tri(
-    canvas: &mut Canvas,
-    zbuf: &mut [f32],
-    t: &Triangle,
-    flat_rgb: [u8; 3],
-    project: &impl Fn([f64; 3]) -> Option<[f64; 3]>,
-    double_sided: bool,
-    eye: [f64; 3],
-    sun: [f64; 3],
-    lit_linear: Option<[f32; 3]>,
-) {
-    let [pa, pb, pc] = *t;
-    let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-    let v = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-    let n_raw = cross3(u, v);
-    let nl = (n_raw[0] * n_raw[0] + n_raw[1] * n_raw[1] + n_raw[2] * n_raw[2]).sqrt();
-    if nl < 1e-12 {
-        return;
-    }
-    let mut n = [n_raw[0] / nl, n_raw[1] / nl, n_raw[2] / nl];
-    let view = [eye[0] - pa[0], eye[1] - pa[1], eye[2] - pa[2]];
-    let facing = dot3(n, view);
-    if facing <= 0.0 {
-        if double_sided {
-            n = [-n[0], -n[1], -n[2]];
-        } else {
-            return;
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|k| a[k] - b[k])
+}
+
+fn area2([a, b, c]: Triangle) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Orthographic depth from the sun. Keep shadows off the texture itself.
+struct Shadow {
+    centre: [f64; 3],
+    axes: Triangle,
+    depth: Vec<f32>,
+}
+
+impl Shadow {
+    const SIDE: usize = 1024;
+
+    fn new(tris: &[Triangle], centre: [f64; 3], radius: f64, sun: [f64; 3]) -> Self {
+        let right = norm3(cross3(sun, [0., 1., 0.]));
+        let scale = (Self::SIDE - 2) as f64 / (2. * radius);
+        let axes = [right, cross3(right, sun), sun.map(|x| -x)].map(|axis| axis.map(|x| x * scale));
+        let mut map = Self { centre, axes, depth: vec![f32::INFINITY; Self::SIDE * Self::SIDE] };
+        for t in tris {
+            let points = t.map(|p| map.project(p));
+            rasterize([Self::SIDE; 2], points, &mut map.depth, false, |_, _| {});
         }
+        map
     }
 
-    let (Some(s0), Some(s1), Some(s2)) = (project(pa), project(pb), project(pc)) else { return };
-    let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
+    fn project(&self, p: [f64; 3]) -> [f64; 3] {
+        self.axes.map(|v| dot3(v, sub(p, self.centre)) + Self::SIDE as f64 * 0.5)
+    }
+
+    fn visibility(&self, [a, b, c]: Triangle, [u, v, w]: [f64; 3], beam: f32) -> f32 {
+        let [x, y, z] = [0, 1, 2].map(|k| (a[k] * u + b[k] * v + c[k] * w) as f32);
+        // The camera's bounds can omit deep foundations.
+        let interior = 0.5..Self::SIDE as f32 - 0.5;
+        if !interior.contains(&x) || !interior.contains(&y) {
+            return 1.;
+        }
+        // Filter the four nearest visibility tests, with a slope bias in texels.
+        let z = z - 0.55 / beam.max(0.15);
+        let row = |y: usize| {
+            let i = y * Self::SIDE + (x - 0.5) as usize;
+            let lit = |j: usize| if z <= self.depth[j] { 1. } else { 0. };
+            let f = (x - 0.5).fract();
+            lit(i) * (1. - f) + lit(i + 1) * f
+        };
+        let y = y - 0.5;
+        row(y as usize) * (1. - y.fract()) + row(y as usize + 1) * y.fract()
+    }
+}
+
+/// Return perspective-correct barycentric weights for visible samples.
+/// In the orthographic shadow pass the screen weights already suffice.
+fn rasterize(
+    [width, height]: [usize; 2],
+    points: Triangle,
+    zbuf: &mut [f32],
+    perspective: bool,
+    mut draw: impl FnMut(usize, [f64; 3]),
+) {
+    let [s0, s1, s2] = points;
+    let area = area2(points);
     if area.abs() < 1e-4 {
         return;
     }
-    let inv_a = 1.0 / area;
-
-    let w = canvas.width as i32;
-    let h = canvas.height as i32;
+    let inv_a = 1. / area;
+    let (w, h) = (width as i32, height as i32);
     let min_x = s0[0].min(s1[0]).min(s2[0]).floor().max(0.0) as i32;
     let max_x = s0[0].max(s1[0]).max(s2[0]).ceil().min((w - 1) as f64) as i32;
     let min_y = s0[1].min(s1[1]).min(s2[1]).floor().max(0.0) as i32;
@@ -745,34 +825,23 @@ fn raster_tri(
         return;
     }
 
-    let color = match lit_linear {
-        Some(col) => {
-            let ndotl = dot3(n, sun).max(0.0) as f32;
-            let hemi = 0.30 + 0.18 * (n[1].max(0.0) as f32);
-            let shade = hemi + 0.72 * ndotl;
-            [linear_to_srgb(col[0] * shade), linear_to_srgb(col[1] * shade), linear_to_srgb(col[2] * shade)]
-        }
-        None => flat_rgb,
-    };
-
-    let wu = canvas.width as usize;
+    let z = points.map(|p| if perspective { 1. / p[2] } else { p[2] });
     for py in min_y..=max_y {
         let cy = py as f64 + 0.5;
-        let row = (py as usize) * wu;
+        let row = (py as usize) * width;
         for px in min_x..=max_x {
             let cx = px as f64 + 0.5;
             let w0 = ((s1[0] - cx) * (s2[1] - cy) - (s1[1] - cy) * (s2[0] - cx)) * inv_a;
             let w1 = ((s2[0] - cx) * (s0[1] - cy) - (s2[1] - cy) * (s0[0] - cx)) * inv_a;
             let w2 = 1.0 - w0 - w1;
             if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
-                let z = (w0 * s0[2] + w1 * s1[2] + w2 * s2[2]) as f32;
+                let d = w0 * z[0] + w1 * z[1] + w2 * z[2];
+                let depth = if perspective { 1. / d } else { d };
                 let idx = row + px as usize;
-                if z < zbuf[idx] {
-                    zbuf[idx] = z;
-                    let o = idx * 3;
-                    canvas.pixels[o] = color[0];
-                    canvas.pixels[o + 1] = color[1];
-                    canvas.pixels[o + 2] = color[2];
+                if (depth as f32) < zbuf[idx] {
+                    zbuf[idx] = depth as f32;
+                    let weights = [w0, w1, w2];
+                    draw(idx, if perspective { [0, 1, 2].map(|i| weights[i] * z[i] * depth) } else { weights });
                 }
             }
         }
@@ -798,7 +867,7 @@ fn draw_3d_segment(
         let x = (p0[0] + t * (p1[0] - p0[0])).round() as i32;
         let y = (p0[1] + t * (p1[1] - p0[1])).round() as i32;
         if x >= 0 && x < w && y >= 0 && y < h {
-            let z = (p0[2] + t * (p1[2] - p0[2])) as f32;
+            let z = (1. / ((1. - t) / p0[2] + t / p1[2])) as f32;
             let idx = (y as usize) * (canvas.width as usize) + (x as usize);
             if z <= zbuf[idx] + 0.05 {
                 canvas.put_pixel(x as u32, y as u32, color);
@@ -1319,5 +1388,30 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         '+' => [0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00],
         _ => [0x00; 7],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texture_coordinates_follow_perspective_depth() {
+        let mut depth = [f32::INFINITY];
+        let points = [[0., 0., 1.], [2., 0., 2.], [0., 2., 2.]];
+        rasterize([1, 1], points, &mut depth, true, |_, weights| {
+            assert_eq!(weights, [2. / 3., 1. / 6., 1. / 6.]);
+        });
+        assert_eq!(depth[0], 4. / 3.);
+    }
+
+    #[test]
+    fn shadow_only_reaches_samples_behind_the_surface() {
+        let wall = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]];
+        let shadow = Shadow::new(&[wall], [0.; 3], 2., [0., 0., 1.]);
+        let lit = |p| shadow.visibility([shadow.project(p); 3], [1., 0., 0.], 1.);
+        assert_eq!(lit([0., 0., 0.]), 1.);
+        assert_eq!(lit([0., 0., -1.]), 0.);
+        assert_eq!(lit([0., -5., -1.]), 1.);
     }
 }

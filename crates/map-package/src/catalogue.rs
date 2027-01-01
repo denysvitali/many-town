@@ -44,7 +44,8 @@ pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Pa
         let origin = origins.get(&model.package).ok_or(format!("towns.json lacks \"{}\"", model.package))?;
         let path = model.package_folder.join(&model.file);
         let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let shape = glb::read(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (shape, maps) =
+            glb::read_for_viewer(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
 
         let (place, stem) = place_of(model);
         let mut picture = stem.clone();
@@ -54,7 +55,7 @@ pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Pa
             }
             picture = format!("{stem}-{n}");
         }
-        portrait(&shape, model.heading, &pictures.join(format!("{picture}.png")))?;
+        portrait(&shape, &maps, model.heading, &pictures.join(format!("{picture}.png")))?;
         let size = Size::of(&shape, model.heading);
         let ground = ground(blended, feature, model);
         list.push(json!({

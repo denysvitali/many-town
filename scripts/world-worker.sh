@@ -2,6 +2,8 @@
 # Runs one batched worker of world.yml: builds each planned region part in
 # JOBS, reuses shared OSM/terrain/register caches across parts, clears heavy
 # per-part caches between parts, and keeps completed tars on partial failure.
+# Beside the tars it leaves the seconds each part took, for the next plan, and
+# the findings of laser scans that were of use, for the next build.
 set -euo pipefail
 
 MAP_BUILDER=${MAP_BUILDER:-bin/map-builder}
@@ -16,7 +18,8 @@ if (( ! ${#jobs[@]} )); then
   exit 1
 fi
 
-mkdir -p out
+mkdir -p out/times out/scanned
+touch started
 
 fetch_one() {
   local job=$1 pause
@@ -34,6 +37,7 @@ fetch_one() {
 failed=()
 for job in "${jobs[@]}"; do
   echo "::group::$job"
+  begun=$SECONDS
   ok=true
   name="region-${job//\//-of-}"
   if fetch_one "$job" \
@@ -63,7 +67,9 @@ for job in "${jobs[@]}"; do
     ok=false
   fi
 
-  if ! $ok; then
+  if $ok; then
+    echo $((SECONDS - begun)) > "out/times/$name"
+  else
     echo "::error title=$job::Failed to build $job"
     failed+=("$job")
   fi
@@ -73,6 +79,10 @@ for job in "${jobs[@]}"; do
   rm -rf "$CACHE/maps" "$CACHE/built" "$CACHE/photo" "$CACHE/scan" "$CACHE/regions"
   echo "::endgroup::"
 done
+
+if [[ -d $CACHE/scanned ]]; then
+  find "$CACHE/scanned" -name '*.tsv' -newer started -exec cp -t out/scanned {} +
+fi
 
 if ((${#failed[@]})); then
   echo "::error::Worker $WORKER_ID failed for: ${failed[*]}"

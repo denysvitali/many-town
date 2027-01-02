@@ -93,6 +93,8 @@ jobs:
         run: node scripts/osm-release.mjs restore
       - id: plan
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           REFRESH: ${{ inputs.refresh || 'false' }}
           MANY: target/release/many-town
         run: |
@@ -102,7 +104,9 @@ jobs:
           bash .github/world-sources.sh prepare
           cat extracts.txt
           echo "checksums=$(jq -c . md5.json)" >> "$GITHUB_OUTPUT"
-          "$MANY" plan pkgs geofabrik.json md5.json world > /dev/null
+          # How long each part took last time. Without it the plan guesses.
+          gh release download maps -p times.json || echo '{}' > times.json
+          "$MANY" plan pkgs geofabrik.json md5.json times.json world > /dev/null
           jq . world/blend-report.json | sed -n '1,60p' # not head: closing the pipe early fails the job
           {
             echo "jobs=$(jq -c .jobs world/plan.json)"
@@ -189,6 +193,13 @@ jobs:
         with:
           name: world
           path: world
+      # What the laser scans show, each under the digest of its inputs (scan.rs).
+      # All workers share one pool, which publish puts together.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .maps/scanned
+          key: scanned-latest
+          restore-keys: scanned-
       - name: Fetch pinned extracts and build batch
         env:
           GH_REPO: ${{ github.repository }}
@@ -240,6 +251,29 @@ jobs:
           pattern: worker-*
           path: in
           merge-multiple: true
+      - id: old
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .maps/scanned
+          key: scanned-latest
+          restore-keys: scanned-
+      # After a complete build only the findings it used remain.
+      - name: Collect the laser scan findings
+        id: scanned
+        env:
+          COMPLETE: ${{ needs.region.result == 'success' }}
+        run: |
+          if [ "$COMPLETE" = true ]; then rm -rf .maps/scanned; fi
+          mkdir -p .maps/scanned in/scanned
+          find in/scanned -name '*.tsv' -exec mv -t .maps/scanned {} +
+          names=$(ls .maps/scanned)
+          echo "key=scanned-$(sha256sum <<< "$names" | cut -c1-32)" >> "$GITHUB_OUTPUT"
+          echo "$(wc -w <<< "$names") laser scan sheets evaluated, $(du -sh .maps/scanned | cut -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: steps.scanned.outputs.key != steps.old.outputs.cache-matched-key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .maps/scanned
+          key: ${{ steps.scanned.outputs.key }}
       - name: Merge the regions and move the rolling channel
         id: merge
         env:
@@ -251,6 +285,18 @@ jobs:
           bash maps-release.sh merge
           bash maps-release.sh publish
           echo "published=true" >> "$GITHUB_OUTPUT"
+      - name: Record how long each part took
+        run: |
+          gh release download maps -p times.json || echo '{}' > times.json
+          for file in in/times/*; do
+            job=${file#in/times/region-}
+            jq -n --arg job "${job/-of-//}" --argjson seconds "$(cat "$file")" '{($job): $seconds}'
+          done | jq -s --slurpfile old times.json --argjson jobs "$JOBS" \
+            '($old[0] + add) | with_entries(select(.key | IN($jobs[])))' > new.json
+          mv new.json times.json
+          gh release upload maps times.json --clobber
+        env:
+          JOBS: ${{ needs.plan.outputs.jobs }}
       - name: Flag incomplete publication
         if: steps.merge.outputs.complete == 'false'
         run: |

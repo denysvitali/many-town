@@ -466,7 +466,7 @@ fn synthetic_town_blends_five_authors_splits_decisions_and_shuffled_orders() {
         "0123456789abcdef0123456789abcdef".to_owned(),
     )]);
     let plan_dir = tmp.path().join("world-plan");
-    let plan = plan_world(&baseline, &geofabrik, &md5s, &BTreeMap::new(), &[], &plan_dir).unwrap();
+    let plan = plan_world(&baseline, &geofabrik, &md5s, &BTreeMap::new(), &[], &BTreeMap::new(), &plan_dir).unwrap();
     assert_eq!(plan.regions.len(), 1);
     assert_eq!(plan.regions[0].id, "ch-zh");
     assert_eq!(plan.landmarks, 3);
@@ -514,7 +514,7 @@ fn standing_and_package_regions_share_one_indexed_extract() {
     assert_eq!(needed_extracts(&blended, &index, &standing).unwrap(), [url]);
     let md5s = BTreeMap::from([(url.to_owned(), "0".repeat(32))]);
     let out = tmp.path().join("plan");
-    let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
+    let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &BTreeMap::new(), &out).unwrap();
     assert_eq!(plan.regions.len(), 2);
     assert_eq!(plan.extracts.len(), 1);
     for name in ["bern", "zh"] {
@@ -546,13 +546,13 @@ fn a_bridge_gets_a_footprint_of_its_own() {
     let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
     let with_bounds = |bounds: &str| {
         let decisions = BTreeMap::from([("bbox:ch-zh".to_owned(), bounds.to_owned())]);
-        plan_world(&blended, &geofabrik, &md5s, &decisions, &[], &out)
+        plan_world(&blended, &geofabrik, &md5s, &decisions, &[], &BTreeMap::new(), &out)
     };
     // Bounds of our own replace the planned 3 × 3 tiles, but may not lose anything.
     assert_eq!(with_bounds("8.53, 47.37, 8.55, 47.38").unwrap().regions[0].units, 2);
     assert!(with_bounds("8.60, 47.37, 8.61, 47.38").unwrap_err().contains("leaves out \"ch/zh/zurich/bridge\""));
     assert!(with_bounds("47.37, 8.53, 47.38").is_err());
-    let plan = plan_world(&blended, &geofabrik, &md5s, &BTreeMap::new(), &[], &out).unwrap();
+    let plan = plan_world(&blended, &geofabrik, &md5s, &BTreeMap::new(), &[], &BTreeMap::new(), &out).unwrap();
     assert_eq!(plan.regions[0].units, 9);
     // One way for its footprint, and one that takes the place of the tracks.
     assert_eq!((plan.landmarks, plan.overlays), (1, 2));
@@ -588,7 +588,7 @@ fn a_ground_model_keeps_its_relation_and_a_freestanding_model_needs_no_fake_wall
     let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
     let out = tmp.path().join("plan");
     let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
-    let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &[], &out).unwrap();
+    let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &[], &BTreeMap::new(), &out).unwrap();
     let catalog = fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap();
     assert_eq!((plan.landmarks, plan.overlays), (2, 0));
     assert!(catalog.contains("relation: [12]") && !catalog.contains("way:"), "{catalog}");
@@ -617,7 +617,7 @@ fn a_building_in_several_ways_gets_one_footprint() {
         let out = tmp.path().join(format!("{name}-plan"));
         let blended = blend(&[pkg], &BTreeMap::new()).unwrap();
         let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
-        let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &[], &out).unwrap();
+        let plan = plan_world(&blended, &geofabrik(), &md5s, &BTreeMap::new(), &[], &BTreeMap::new(), &out).unwrap();
         (plan.overlays, fs::read_to_string(out.join("assets/landmarks/catalog.textproto")).unwrap())
     };
     // The outline and the tower make way for one footprint.
@@ -720,7 +720,7 @@ fn auto_cluster_halo_carves_around_standing_region() {
     let md5s = BTreeMap::from([(SWITZERLAND.to_owned(), "0".repeat(32))]);
     let out = tmp.path().join("plan");
 
-    let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
+    let plan = plan_world(&blended, &index, &md5s, &BTreeMap::new(), &standing, &BTreeMap::new(), &out).unwrap();
     let motorway = plan.regions.iter().find(|r| r.id == "ch-switzerland").unwrap();
     // 3×3 halo minus the 1 standing tile = 8 carved units, emitted as columns.
     assert_eq!(motorway.units, 8);
@@ -731,7 +731,7 @@ fn auto_cluster_halo_carves_around_standing_region() {
 
     // An explicit bbox in decisions.toml that overlaps a standing region is still refused.
     let bad = BTreeMap::from([("bbox:ch-switzerland".to_owned(), "8.50, 47.36, 8.56, 47.39".to_owned())]);
-    assert!(plan_world(&blended, &index, &md5s, &bad, &standing, &out)
+    assert!(plan_world(&blended, &index, &md5s, &bad, &standing, &BTreeMap::new(), &out)
         .unwrap_err()
         .contains("shares tiles with ch-city"));
 }
@@ -872,7 +872,7 @@ fn thematic_maps_merge_by_features_across_shared_tiles_and_standing_cities() {
 
     let md5s = BTreeMap::from([(it_nw.to_owned(), "a".repeat(32)), (it_centro.to_owned(), "b".repeat(32))]);
     let out = tmp.path().join("plan");
-    let plan = plan_world(&a, &index, &md5s, &BTreeMap::new(), &standing, &out).unwrap();
+    let plan = plan_world(&a, &index, &md5s, &BTreeMap::new(), &standing, &BTreeMap::new(), &out).unwrap();
 
     // Only 3 regions total: the 2 standing cities + ONE merged `it-nord-ovest` region
     // containing the rural church, both post offices, and both Autogrills.

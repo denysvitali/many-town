@@ -11,7 +11,9 @@ export MAP_BUILDER="$tmp/map-builder"
 export WORKER_ID="worker-01"
 export FETCH_PAUSES="0"
 
-mkdir -p "$FSDVIZ_MAP_CACHE"/{osm,terrain,imagery,survey,registers}
+mkdir -p "$FSDVIZ_MAP_CACHE"/{osm,terrain,imagery,survey,registers,scanned}
+echo old > "$FSDVIZ_MAP_CACHE/scanned/unused.tsv"
+touch -d '1 hour ago' "$FSDVIZ_MAP_CACHE/scanned/unused.tsv"
 echo pbf > "$FSDVIZ_MAP_CACHE/osm/ch.osm.pbf"
 echo dem > "$FSDVIZ_MAP_CACHE/terrain/tile.webp"
 
@@ -25,6 +27,7 @@ case "$cmd" in
   fetch)
     mkdir -p "$FSDVIZ_MAP_CACHE"/{photo,scan,regions}
     echo x > "$FSDVIZ_MAP_CACHE/photo/${1//\//-}.png"
+    echo new > "$FSDVIZ_MAP_CACHE/scanned/${1//\//-}.tsv"
     [[ $1 != "bad@1/2" ]]
     ;;
   build)
@@ -61,6 +64,14 @@ test -s paint-review/region-ch-ticino-south@1-of-8/index.html
 grep -Fq "Inspect paint-worker-01 (region-ch-ticino-south@1-of-8)" log
 grep -Fq "Failed to build bad@1/2" log
 grep -Fq "Failed to build ch-ticino-south@2/8" log
+
+# Only parts that worked have a time, and only findings of use are passed on.
+grep -Eqx '[0-9]+' out/times/region-it-roma@1-of-8
+test ! -e out/times/region-bad@1-of-2
+test ! -e out/times/region-ch-ticino-south@2-of-8
+test -s out/scanned/it-roma@1-8.tsv
+test -s out/scanned/bad@1-2.tsv
+test ! -e out/scanned/unused.tsv
 
 # Shared caches survive; heavy per-part caches are cleared.
 test -f "$FSDVIZ_MAP_CACHE/osm/ch.osm.pbf"

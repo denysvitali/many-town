@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         ["towns", root] => run_towns(root),
         ["unpack", archive, out] => run_unpack(archive, out),
         ["extracts", packages, index] => done(run_extracts(packages, index)),
-        ["plan", packages, index, md5s, out] => done(run_plan(packages, index, md5s, out)),
+        ["plan", packages, index, md5s, times, out] => done(run_plan(packages, index, md5s, times, out)),
         ["catalogue", packages, towns, out] => done(run_catalogue(packages, towns, out)),
         _ => {
             println!(
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
                  \n\
                  In a checkout of many-town, with its towns/, regions/ and decisions.toml:\n\
                  many-town extracts <pkgs> <index.json>  lists the OSM extracts a plan needs\n\
-                 many-town plan <pkgs> <index.json> <md5.json> <out>\n\
+                 many-town plan <pkgs> <index.json> <md5.json> <times.json> <out>\n\
                  many-town catalogue <pkgs> <towns.json> <out>  lists and draws the map's objects"
             );
             ExitCode::from(u8::from(!args.is_empty()))
@@ -183,11 +183,11 @@ fn run_catalogue(packages_dir: &str, towns: &str, out: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn run_plan(packages_dir: &str, index: &str, md5s: &str, out: &str) -> Result<(), String> {
+fn run_plan(packages_dir: &str, index: &str, md5s: &str, times: &str, out: &str) -> Result<(), String> {
     let decisions = decisions()?;
     let blended = blend(&packages(packages_dir)?, &decisions)?;
     let standing = regions::read(Path::new("regions"))?;
-    let plan = plan_world(&blended, &load(index)?, &load(md5s)?, &decisions, &standing, Path::new(out))?;
+    let plan = plan_world(&blended, &load(index)?, &load(md5s)?, &decisions, &standing, &load(times)?, Path::new(out))?;
     println!("{}", plan.to_json());
     Ok(())
 }

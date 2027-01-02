@@ -111,6 +111,7 @@ export GITHUB_STEP_SUMMARY="$tmp/summary" GITHUB_EVENT_NAME=push
 mkdir -p target/release world/assets regions assets/landscape scripts .github/workflows maps
 touch target/release/map-builder scripts/{world-worker.sh,maps-release.sh,osm-release.mjs} .github/workflows/world.yml
 echo geometry > world/assets/model.obj
+echo '{"jobs":["a"],"workers":[["a"]]}' > world/plan.json
 gh() {
   [[ $* == 'release download maps -p osm.json -p rolling.fsdmap -D live' ]] || return 1
   mkdir live && cp maps/{osm.json,rolling.fsdmap} live/
@@ -142,5 +143,10 @@ echo change >> world/assets/model.obj
 check_build build
 echo geometry > world/assets/model.obj
 check_build skip
+echo '{"jobs":["a"],"workers":[[],["a"]]}' > world/plan.json
+check_build skip
+echo '{"jobs":["b"],"workers":[["a"]]}' > world/plan.json
+check_build build
+echo '{"jobs":["a"],"workers":[["a"]]}' > world/plan.json
 echo change >> target/release/map-builder
 check_build build

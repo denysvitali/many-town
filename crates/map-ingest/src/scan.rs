@@ -5,12 +5,16 @@
 //! A crown is where that is highest and farthest from
 //! its edge. Each decision looks at most [`APRON`] cells around, so trees near
 //! a sheet's edge come out the same whoever asks.
+//!
+//! Sheets are 200 MB and their findings a few kilobytes, so `scanned/` keeps
+//! those under the digest of all they rest on ([`key`]).
 use crate::areas::{Item, Shape};
 use crate::cache::{hash, write, Check, Store};
 use crate::crs::Crs;
 use crate::stac;
 use crate::survey::window;
 use crate::{Error, SourceInfo};
+use sha2::Digest;
 use flate2::read::DeflateDecoder;
 use map_core::{Frame, Id, Tags, P};
 use map_format::TileId;
@@ -61,6 +65,12 @@ struct Tree {
     shine: f32,
 }
 
+impl Tree {
+    fn line(&self) -> String {
+        format!("{:.2}\t{:.2}\t{:.1}\t{:.1}\t{:.1}\t{:.0}\n", self.east, self.north, self.height, self.width, self.foot, self.shine)
+    }
+}
+
 pub fn known(id: &str) -> bool {
     id == "swisssurface3d"
 }
@@ -73,7 +83,11 @@ pub fn fetch(store: &Store, region: &str, units: &[TileId], items: &[Item], cata
     let mut sheets = stac::Flights::new();
     for &unit in units { flights(store, unit, catalogue, &mut sheets)?; }
     if sheets.is_empty() { return Err(Error("no coverage".into())); }
-    let path = |cell: &Cell, sheet: &stac::Flight| format!("scan/{}/{}-{}-v{RASTER}.png", sheet.0, cell.0, cell.1);
+    let path = |cell: &Cell, sheet: &stac::Flight| format!("scan/{}/{}-{}-{}-v{RASTER}.png", sheet.0, cell.0, cell.1, &sheet.2[..12]);
+    let outlines = roofs::outlines(items);
+    let found = |cell: Cell| store.root.join(format!("scanned/{}.tsv", key(&sheets, cell, outlines.get(&cell).map_or(&[], Vec::as_slice))));
+    let missing: BTreeSet<Cell> = sheets.keys().copied().filter(|&c| !used(&found(c))).collect();
+    println!("{region}: {} of {} laser scan sheets already evaluated", sheets.len() - missing.len(), sheets.len());
     // Each sheet takes up to 200 MB on disk and in memory. Keep at most
     // three in flight, even when the download pool has more workers.
     let prepare = |(cell, sheet): (&Cell, &stac::Flight)| -> Result<(), Error> {
@@ -88,27 +102,37 @@ pub fn fetch(store: &Store, region: &str, units: &[TileId], items: &[Item], cata
         let _ = std::fs::remove_file(archive);
         Ok(())
     };
-    let work: Vec<_> = sheets.iter().collect();
-    work.par_chunks(work.len().div_ceil(3)).try_for_each(|chunk| chunk.iter().copied().try_for_each(prepare))?;
+    let work: Vec<_> = sheets.iter().filter(|s| missing.iter().any(|&c| touch(c, *s.0))).collect();
+    work.par_chunks(work.len().div_ceil(3).max(1)).try_for_each(|chunk| chunk.iter().copied().try_for_each(prepare))?;
     // A sheet at a time with those around it: all of a canton's would take
     // tens of gigabytes.
     let mut near: BTreeMap<Cell, Raster> = BTreeMap::new();
-    let mut trees: Vec<Tree> = vec![];
-    let outlines = roofs::outlines(items);
-    let mut heights = String::new();
-    for &cell in sheets.keys() {
-        let around = |c: &Cell| (c.0 - cell.0).abs() <= 1 && (c.1 - cell.1).abs() <= 1;
-        near.retain(|c, _| around(c));
-        for (c, sheet) in sheets.iter().filter(|s| around(s.0)) {
+    for &cell in &missing {
+        near.retain(|c, _| touch(cell, *c));
+        for (c, sheet) in sheets.iter().filter(|s| touch(cell, *s.0)) {
             if !near.contains_key(c) { near.insert(*c, Raster::read(&store.root.join(path(c, sheet)))?); }
         }
-        trees.extend(find(&near, cell));
-        if let Some(houses) = outlines.get(&cell) { roofs::measure(houses, &near, &mut heights); }
+        let mut text: String = find(&near, cell).iter().map(Tree::line).collect();
+        text.push_str(ROOFS);
+        if let Some(houses) = outlines.get(&cell) { roofs::measure(houses, &near, &mut text); }
+        write(&found(cell), text.as_bytes())?;
     }
-    trees.sort_by(|a, b| a.east.total_cmp(&b.east).then(a.north.total_cmp(&b.north)));
+    let (mut trees, mut heights) = (vec![], String::new());
+    for &cell in sheets.keys() {
+        let path = found(cell);
+        let text = std::fs::read_to_string(&path).map_err(Error::at(&path))?;
+        let bad = || Error(format!("{}: unexpected content", path.display()));
+        let (crowns, roofs) = text.split_once(ROOFS).ok_or_else(bad)?;
+        for line in crowns.lines() {
+            let mut at = line.split('\t').map(|v| v.parse::<f64>().ok());
+            trees.push((at.next().flatten().ok_or_else(bad)?, at.next().flatten().ok_or_else(bad)?, line.to_owned()));
+        }
+        heights.push_str(roofs);
+    }
+    trees.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut text = String::new();
     for (e, n) in sheets.keys() { text += &format!("sheet\t{e}\t{n}\n"); }
-    for t in &trees { text += &format!("{:.2}\t{:.2}\t{:.1}\t{:.1}\t{:.1}\t{:.0}\n", t.east, t.north, t.height, t.width, t.foot, t.shine); }
+    for (_, _, line) in &trees { text += line; text.push('\n'); }
     write(&store.root.join(list(region)), text.as_bytes())?;
     store.made(&list(region))?;
     let path = roofs::list(region);
@@ -119,6 +143,30 @@ pub fn fetch(store: &Store, region: &str, units: &[TileId], items: &[Item], cata
         credit: "© swisstopo".into(), license: "https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices".into(),
         url: "https://www.swisstopo.admin.ch/en/height-model-swisssurface3d".into(),
     })
+}
+
+/// Between the trees and the roofs of a sheet.
+const ROOFS: &str = "roofs\n";
+
+fn touch(a: Cell, b: Cell) -> bool {
+    (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1
+}
+
+/// Of all that decides what is found on a sheet: the scans on and around it,
+/// the houses, and this code itself, so that nobody has to raise a number.
+fn key(sheets: &stac::Flights, cell: Cell, houses: &[(Id, map_core::Polygon)]) -> String {
+    const CODE: [&str; 4] = [include_str!("scan.rs"), include_str!("scan/roofs.rs"), include_str!("crs.rs"), include_str!("../../map-core/src/geom.rs")];
+    let mut all = Sha256::new();
+    for code in CODE { all.update(code); }
+    let near: Vec<_> = sheets.iter().filter(|s| touch(cell, *s.0)).map(|(c, sheet)| (c, &sheet.2)).collect();
+    all.update(format!("{cell:?} {near:?} {houses:?}"));
+    crate::cache::hex(&all.finalize()[..16])
+}
+
+/// Whether there is such a file. Its time says when it last was of use, for
+/// whoever clears out the rest.
+fn used(path: &Path) -> bool {
+    File::options().append(true).open(path).and_then(|f| f.set_modified(std::time::SystemTime::now())).is_ok()
 }
 
 /// Trees as in OpenStreetMap, and where the scan would have shown any.
@@ -457,5 +505,27 @@ mod tests {
             assert!((f64::from(t.height) - h).abs() < 0.8 && (f64::from(t.width) - 2. * r).abs() < 1.6, "{t:?}");
         }
         assert!(rasterise(&mut &b"LASF"[..], cell).is_err());
+    }
+
+    #[test]
+    fn findings_last_until_something_they_rest_on_changes() {
+        let sheet = |sha: &str| ("2018".to_string(), String::new(), sha.to_string());
+        let sheets = |around: &str, far: &str| stac::Flights::from([((5, 5), sheet("a")), ((6, 4), sheet(around)), ((7, 5), sheet(far))]);
+        let house = |x: f64| vec![(Id(1), map_core::Polygon::rectangle([P::ZERO, P::new(x, 9.)]))];
+        let base = key(&sheets("b", "c"), (5, 5), &house(9.));
+        assert_eq!(base, key(&sheets("b", "other"), (5, 5), &house(9.)), "two sheets away");
+        assert_ne!(base, key(&sheets("new", "c"), (5, 5), &house(9.)), "a neighbour was flown again");
+        assert_ne!(base, key(&stac::Flights::from([((5, 5), sheet("a"))]), (5, 5), &house(9.)), "no neighbour");
+        assert_ne!(base, key(&sheets("b", "c"), (5, 5), &house(9.5)), "a house was mapped better");
+        assert_ne!(base, key(&sheets("b", "c"), (6, 4), &house(9.)));
+
+        let temp = crate::cache::tests::Temp::new("scanned");
+        let path = temp.0.join("found.tsv");
+        assert!(!used(&path) && !path.exists());
+        std::fs::write(&path, ROOFS).unwrap();
+        File::options().append(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert!(used(&path));
+        assert!(std::fs::metadata(&path).unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 60);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ROOFS);
     }
 }

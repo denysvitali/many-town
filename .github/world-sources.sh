@@ -113,14 +113,16 @@ plan() {
 }
 
 # A workspace lockfile change can be confined to the website. Compare the
-# compiled builder and the actual plan, including overlays and model geometry.
+# compiled builder and the actual plan, including overlays and model geometry,
+# but not how its parts are shared out, which follows the time each took.
 # Only a complete publication records a match for its exact rolling channel.
 fingerprint() {
   local key channel
   key=$(
     {
       sha256sum target/release/map-builder towns.json md5.json scripts/{world-worker.sh,maps-release.sh,osm-release.mjs} .github/workflows/world.yml &&
-      find world assets/landscape regions -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+      jq -cS 'del(.workers)' world/plan.json &&
+      find world assets/landscape regions -type f ! -path world/plan.json -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
     } | sha256sum
   )
   key=${key%% *}

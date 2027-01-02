@@ -23,10 +23,12 @@ const UNITS_PER_JOB_PLAIN: usize = 64;
 /// scans or cantonal surveys.
 const UNITS_PER_JOB_HEAVY: usize = 32;
 
-/// Target weighted units packed into each CI worker batch.
-/// Plain units weigh 1, full-coverage aerial/scan units weigh 4, and bbox
-/// aerial/scan units (where roadless tiles are skipped) weigh 2.
-const TARGET_WORKER_WEIGHT: usize = 320;
+/// Target seconds packed into each CI worker batch. Parts take as long as they
+/// did last time. New ones are guessed from their units: plain units weigh 1,
+/// full-coverage aerial/scan units weigh 4, and bbox aerial/scan units (where
+/// roadless tiles are skipped) weigh 2.
+const TARGET_WORKER_SECONDS: usize = 1920;
+const SECONDS_PER_WEIGHT: usize = 6;
 
 /// `map-ingest` caps a single region file at 4096 z14 units.
 const MAX_UNITS_PER_REGION: usize = 4096;
@@ -116,6 +118,7 @@ pub fn plan_world(
     osm_md5s: &BTreeMap<String, String>,
     decisions: &BTreeMap<String, String>,
     standing: &[Standing],
+    seconds: &BTreeMap<String, usize>,
     out_dir: &Path,
 ) -> Result<WorldPlan, String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
@@ -493,6 +496,9 @@ pub fn plan_world(
 
     fs::write(landmarks_dir.join("catalog.textproto"), catalog).map_err(|e| format!("catalog.textproto: {e}"))?;
 
+    for (_, job, weight) in &mut weighted_jobs {
+        *weight = seconds.get(job).map_or(*weight * SECONDS_PER_WEIGHT, |&s| s.max(1));
+    }
     let workers = pack_workers(&weighted_jobs);
     let plan = WorldPlan {
         regions: planned_regions,
@@ -542,7 +548,7 @@ fn pack_workers(weighted_jobs: &[(Vec<String>, String, usize)]) -> Vec<PlannedWo
     let mut raw: Vec<(Vec<String>, usize)> = Vec::new();
     for items in by_extract.into_values() {
         let total: usize = items.iter().map(|(_, w)| *w).sum();
-        let count = total.div_ceil(TARGET_WORKER_WEIGHT).max(1).min(items.len());
+        let count = total.div_ceil(TARGET_WORKER_SECONDS).max(1).min(items.len());
         let mut idx = 0;
         let mut remaining = total;
         for slot in 0..count {
@@ -577,11 +583,12 @@ fn pack_workers(weighted_jobs: &[(Vec<String>, String, usize)]) -> Vec<PlannedWo
     // Coalesce small extract groups so tiny single-region extracts don't each
     // spin up a dedicated runner, without adding extra PBF downloads to already
     // well-filled workers.
-    let small = TARGET_WORKER_WEIGHT / 2;
+    let small = TARGET_WORKER_SECONDS / 2;
     let mut packed: Vec<(Vec<String>, usize)> = Vec::new();
     for (jobs, weight) in raw {
         if weight <= small {
-            if let Some(slot) = packed.iter_mut().find(|(_, bw)| *bw <= small && *bw + weight <= TARGET_WORKER_WEIGHT) {
+            if let Some(slot) = packed.iter_mut().find(|(_, bw)| *bw <= small && *bw + weight <= TARGET_WORKER_SECONDS)
+            {
                 slot.0.extend(jobs);
                 slot.1 += weight;
                 continue;
@@ -1173,6 +1180,10 @@ fn worker_packing_groups_by_extract_balances_and_coalesces_small_groups() {
         weighted.push((ch.clone(), format!("ch-switzerland@{i}/6"), 120));
     }
 
+    for (_, _, weight) in &mut weighted {
+        *weight *= SECONDS_PER_WEIGHT;
+    }
+
     let workers = pack_workers(&weighted);
     // Exact partition of all jobs without drops or duplicates.
     let flat: BTreeSet<String> = workers.iter().flat_map(|w| w.jobs.iter().cloned()).collect();
@@ -1189,7 +1200,7 @@ fn worker_packing_groups_by_extract_balances_and_coalesces_small_groups() {
     assert!(workers.iter().any(|w| w.name == "ch-switzerland 1-2/6"));
     let weights: BTreeMap<_, _> = weighted.iter().map(|(_, job, weight)| (job, weight)).collect();
     let loads = workers.iter().map(|w| w.jobs.iter().map(|job| weights[job]).sum::<usize>());
-    assert_eq!(loads.collect::<Vec<_>>(), [244, 244, 240, 240, 240, 129]);
+    assert_eq!(loads.collect::<Vec<_>>(), [244, 244, 240, 240, 240, 129].map(|w| w * SECONDS_PER_WEIGHT));
     // Deterministic across runs.
     assert_eq!(pack_workers(&weighted), workers);
 }

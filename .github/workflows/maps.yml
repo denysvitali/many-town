@@ -99,11 +99,15 @@ jobs:
           fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
+  # main.yml tests and lints every push and pull request. Here only what builds
+  # or publishes a map repeats that, since it can't wait for the other workflow.
   check:
     needs: plan
     if: needs.plan.outputs.changed == 'true' || needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      TEST: ${{ needs.plan.outputs.jobs != '[]' || needs.plan.outputs.publish == 'true' }}
     concurrency:
       # Check-only pushes share the ref group; publish runs share their exact
       # region-set key so rebuilding the same region supersedes the old run
@@ -114,8 +118,11 @@ jobs:
       - *checkout
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: snapshot
       - run: python3 scripts/maps-highways.test.py
-      - run: cargo test --locked --workspace
+      - if: env.TEST == 'true'
+        run: cargo test --locked --workspace
       # Reuse the test executable from the workspace run. Only plaza jobs
       # have the orthophotos and OSM needed by the ignored real-data test.
       - name: Collect the plaza checks
@@ -132,8 +139,10 @@ jobs:
           path: map-plaza-tests
           if-no-files-found: error
           retention-days: 5
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo clippy --locked -p map-explorer --lib --target wasm32-unknown-unknown --features inspector -- -D warnings
+      - if: env.TEST == 'true'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: env.TEST == 'true'
+        run: cargo clippy --locked -p map-explorer --lib --target wasm32-unknown-unknown --features inspector -- -D warnings
       - run: cargo build --locked --release -p map-builder
       - name: The same input gives the same snapshot
         run: |

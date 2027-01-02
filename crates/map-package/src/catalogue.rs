@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 /// Where a package came from: `https://github.com/<owner>/<name>` and the commit.
 pub struct Origin {
@@ -38,15 +40,10 @@ pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Pa
     let pictures = out.join("objects");
     fs::create_dir_all(&pictures).map_err(|e| format!("{}: {e}", pictures.display()))?;
     let mut taken = BTreeSet::new();
-    let mut list = Vec::new();
+    let mut work = Vec::new();
     for feature in &blended.features {
         let Some(model) = feature.model.as_ref().filter(|_| !feature.gone) else { continue };
         let origin = origins.get(&model.package).ok_or(format!("towns.json lacks \"{}\"", model.package))?;
-        let path = model.package_folder.join(&model.file);
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (shape, maps) =
-            glb::read_for_viewer(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
-
         let (place, stem) = place_of(model);
         let mut picture = stem.clone();
         for n in 2.. {
@@ -55,13 +52,20 @@ pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Pa
             }
             picture = format!("{stem}-{n}");
         }
+        work.push((feature, model, origin, place, stem, picture));
+    }
+    let list = spread(&work, |(feature, model, origin, place, stem, picture)| {
+        let path = model.package_folder.join(&model.file);
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (shape, maps) =
+            glb::read_for_viewer(&bytes, MAX_TRIANGLES).map_err(|e| format!("{}: {e}", path.display()))?;
         portrait(&shape, &maps, model.heading, &pictures.join(format!("{picture}.png")))?;
         let size = Size::of(&shape, model.heading);
         let ground = ground(blended, feature, model);
-        list.push(json!({
+        Ok(json!({
             "id": feature.id,
             "picture": picture,
-            "name": feature.claims.get("name").and_then(|c| c.value.as_str()).map_or_else(|| title(&stem), str::to_owned),
+            "name": feature.claims.get("name").and_then(|c| c.value.as_str()).map_or_else(|| title(stem), str::to_owned),
             "kind": feature.kind,
             "place": place,
             "at": feature.at,
@@ -76,12 +80,31 @@ pub fn write(blended: &BlendResult, origins: &BTreeMap<String, Origin>, out: &Pa
             "licence": model.licence,
             "evidence": model.evidence,
             "observed": model.observed,
-        }));
-    }
+        }))
+    })?;
     let path = out.join("objects.json");
     fs::write(&path, serde_json::to_string_pretty(&list).expect("JSON"))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(list.len())
+}
+
+/// Draws on all processors. Results keep the order of the list, and of several errors the first counts.
+fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
+    let next = AtomicUsize::new(0);
+    let run = || {
+        let mut done = Vec::new();
+        while let Some((i, item)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, items.get(i)?))) {
+            done.push((i, work(item)));
+        }
+        done
+    };
+    let threads = thread::available_parallelism().map_or(1, usize::from).min(items.len());
+    let mut all: Vec<_> = thread::scope(|scope| {
+        let started: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
+        started.into_iter().flat_map(|t| t.join().expect("drawing a portrait")).collect()
+    });
+    all.sort_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, result)| result).collect()
 }
 
 /// The place and the name in `models/<country>/<region>/<location>/<poi>.glb`

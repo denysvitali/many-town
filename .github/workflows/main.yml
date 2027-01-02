@@ -14,10 +14,48 @@ permissions:
   contents: read
 
 jobs:
+  # A new map only needs a new site. Its commit was tested when it was pushed.
+  tested:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      before: ${{ steps.runs.outputs.before }}
+    steps:
+      - id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count)
+          if [ "$passed" -gt 0 ]; then
+            echo "before=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$GITHUB_SHA passed tests and lint when it was pushed. Building only the site."
+          fi
+
+  # Compiling is nearly all of it, so two runners share the crates. The second
+  # takes whatever the first doesn't name: a new crate can't be forgotten.
   test:
-    if: &wanted github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    needs: tested
+    if: &untested >-
+      ${{ !cancelled() && needs.tested.outputs.before != 'true' &&
+          (github.event_name != 'workflow_run' || needs.tested.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: builder
+            crates: -p map-builder -p map-ingest -p map-environment -p map-core
+          - part: rest
+            crates: --workspace --exclude map-builder --exclude map-ingest --exclude map-environment --exclude map-core
+    name: test (${{ matrix.part }})
+    env:
+      # A fifth less to compile. A panic still names its line.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: 16
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,27 +63,30 @@ jobs:
           persist-credentials: false
       - &mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.part }}
+      - run: cargo test --locked ${{ matrix.crates }}
+
+  lint:
+    needs: tested
+    if: *untested
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *mise
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt -p map-export -p map-package -p globe -p map-page -p object-page -p site -- --check
       - run: bash .github/world-sources.test.sh
       - run: bash scripts/maps-release.test.sh
       - run: bash scripts/world-worker.test.sh
-      - run: cargo test --locked --workspace
-      - run: node --test scripts/osm-release.test.mjs worker/worker.test.mjs sdk/three/materials.test.mjs examples/skate/skate.test.mjs
-
-  lint:
-    if: *wanted
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *mise
-      - *cache
+      - run: node --test scripts/maps-plan.test.mjs scripts/osm-release.test.mjs worker/worker.test.mjs sdk/three/materials.test.mjs examples/skate/skate.test.mjs
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   site:
-    if: *wanted
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -53,6 +94,7 @@ jobs:
       - *mise
       - *cache
       - run: cargo run --locked -p site
+      - run: node scripts/site-smoke.mjs dist
       - run: cargo clippy --locked --release -p globe -p map-page -p object-page --target wasm32-unknown-unknown -- -D warnings
       - run: cargo clippy --locked -p map-explorer --lib --target wasm32-unknown-unknown --features inspector -- -D warnings
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
@@ -60,8 +102,11 @@ jobs:
           path: dist
 
   deploy:
-    if: github.event_name != 'pull_request'
-    needs: [test, lint, site]
+    needs: [tested, test, lint, site]
+    # Tests and lint may be skipped only for a commit that already passed them.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request' && needs.site.result == 'success' &&
+          (needs.tested.outputs.before == 'true' || (needs.test.result == 'success' && needs.lint.result == 'success')) }}
     # Lets a running deployment finish.
     concurrency: pages
     runs-on: ubuntu-24.04

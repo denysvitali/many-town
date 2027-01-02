@@ -3,8 +3,10 @@
 #   plan    compile many-town (+ map-builder on main), fetch and check each
 #           package, blend all packages and pack regions into worker batches
 #   osm     verify and publish changed inputs before any worker downloads them
-#   region  one batched worker per packed extract group (bounded max-parallel)
-#   publish join them and move the `maps` release
+#   region  one batched worker per packed extract group (bounded max-parallel),
+#           packed by the seconds each part took last time (times.json)
+#   publish join them, move the `maps` release, and keep the times and the laser
+#           scan findings (Actions cache) for the next build
 #
 # Packages are hostile input: plan has a read-only token and no secrets, and
 # only checked files (manifest, features, GLBs) ever leave it. Pull requests run
